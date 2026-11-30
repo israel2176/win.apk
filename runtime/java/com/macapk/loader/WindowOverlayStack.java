@@ -47,7 +47,7 @@ public final class WindowOverlayStack {
          *  that drives presentForGl. See RERASTER_ON_RELAYOUT. */
         final Rect lastRasterBounds = new Rect();
         boolean lastRasterDrawn;
-        Layer(View view, WindowManager.LayoutParams params) {
+        public Layer(View view, WindowManager.LayoutParams params) {
             this.view = view;
             this.params = params;
             android.app.Activity a = activityOf(view != null ? view.getContext() : null);
@@ -562,6 +562,48 @@ public final class WindowOverlayStack {
     /** Snapshot for the draw/touch pass (bottom-to-top). */
     public static List<Layer> snapshot() {
         synchronized (LOCK) { return new ArrayList<>(LAYERS); }
+    }
+
+    // ---- the windows above a window, for a view drawn outside the canvas ----------------------
+    //
+    // A WebView's page is not in the app's pixels (Windows: a WebView2 child window above them), so
+    // the WebView itself tells the host which windows cover it (WebView.macapkPushOccluders). With
+    // AOSP's views the windows are not in this stack but in their window manager
+    // (com.winapk.aospviews.AospWindows), which answers here instead, and says when its windows
+    // change: a dialog opened over a still page (nothing redraws the WebView) stayed under it.
+
+    /** Another window manager's answer: the shown windows above `root`'s window, bottom to top,
+     *  each with its params and its bounds in `root`'s window coordinates. */
+    public interface WindowsAbove {
+        List<Layer> above(View root);
+    }
+
+    public static volatile WindowsAbove sWindowsAbove;
+
+    /** The windows above `root`'s window, bottom to top. */
+    public static List<Layer> above(View root) {
+        WindowsAbove other = sWindowsAbove;
+        if (other != null) return other.above(root);
+        List<Layer> layers = snapshot();
+        int mine = -1;
+        for (int i = 0; i < layers.size(); i++) {
+            if (layers.get(i).view == root) { mine = i; break; }
+        }
+        return new ArrayList<>(layers.subList(mine + 1, layers.size()));
+    }
+
+    private static final java.util.concurrent.CopyOnWriteArrayList<Runnable> WINDOW_LISTENERS =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    public static void addWindowsListener(Runnable r) { WINDOW_LISTENERS.addIfAbsent(r); }
+
+    public static void removeWindowsListener(Runnable r) { WINDOW_LISTENERS.remove(r); }
+
+    /** A window was shown, hidden, laid out again or removed (the other window manager calls it). */
+    public static void windowsChanged() {
+        for (Runnable r : WINDOW_LISTENERS) {
+            try { r.run(); } catch (Throwable ignored) { }
+        }
     }
 
     private static WindowManager.LayoutParams asWlp(ViewGroup.LayoutParams p) {

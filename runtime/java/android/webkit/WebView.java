@@ -1145,15 +1145,9 @@ public class WebView extends android.widget.AbsoluteLayout
             boolean modalAbove = false;
             android.graphics.Rect modalBounds = null;
             try {
-                android.view.View myRoot = getRootView();
                 java.util.List<com.macapk.loader.WindowOverlayStack.Layer> layers =
-                    com.macapk.loader.WindowOverlayStack.snapshot();
-                int mine = -1;
-                for (int i = 0; i < layers.size(); i++) {
-                    if (layers.get(i).view == myRoot) { mine = i; break; }
-                }
-                for (int i = mine + 1; i < layers.size(); i++) {
-                    com.macapk.loader.WindowOverlayStack.Layer l = layers.get(i);
+                    com.macapk.loader.WindowOverlayStack.above(getRootView());
+                for (com.macapk.loader.WindowOverlayStack.Layer l : layers) {
                     if (l.view == null || l.view.getVisibility() != VISIBLE) continue;
                     int fl = l.params != null ? l.params.flags : 0;
                     if ((fl & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
@@ -1352,9 +1346,16 @@ public class WebView extends android.widget.AbsoluteLayout
         macapkPushOccluders();
     }
 
+    // A window above this one opened, moved or went (WindowOverlayStack.windowsChanged): the
+    // occluders again, on this view's thread, even when nothing redraws the page.
+    private final Runnable macapkWindowsChanged = () -> post(() -> {
+        if (macapkPeerCreated && isAttachedToWindow()) macapkPushOccluders();
+    });
+
     @Override
     public void onAttachedToWindow() {
         super.onAttachedToWindow();
+        com.macapk.loader.WindowOverlayStack.addWindowsListener(macapkWindowsChanged);
         if (macapkTrackedVto != null) return;
         try {
             android.view.ViewTreeObserver vto = getViewTreeObserver();
@@ -1367,6 +1368,7 @@ public class WebView extends android.widget.AbsoluteLayout
     @Override
     public void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        com.macapk.loader.WindowOverlayStack.removeWindowsListener(macapkWindowsChanged);
         if (macapkTrackedVto != null) {
             try {
                 macapkTrackedVto.removeOnPreDrawListener(macapkPreDraw);

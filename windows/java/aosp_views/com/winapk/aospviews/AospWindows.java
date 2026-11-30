@@ -289,6 +289,40 @@ public final class AospWindows {
     }
     static final Map<android.os.IBinder, Win> sWindows = new ConcurrentHashMap<>();
 
+    static {
+        com.macapk.loader.WindowOverlayStack.sWindowsAbove = AospWindows::above;
+    }
+
+    /** The shown windows above `root`'s window as the compositor stacks them (accessibilityRoots'
+     *  order), with their bounds in `root`'s window: what a WebView there is covered by
+     *  (com.macapk.loader.WindowOverlayStack.above). Main thread. */
+    static java.util.List<com.macapk.loader.WindowOverlayStack.Layer> above(android.view.View root) {
+        java.util.List<com.macapk.loader.WindowOverlayStack.Layer> out = new java.util.ArrayList<>();
+        android.os.IBinder token = root != null ? root.getWindowToken() : null;
+        Win mine = token != null ? sWindows.get(token) : null;
+        if (mine == null) return out;
+        java.util.List<android.view.View> roots = accessibilityRoots();
+        int at = roots.indexOf(root);
+        if (at < 0) return out;
+        for (android.view.View v : roots.subList(at + 1, roots.size())) {
+            Win w = sWindows.get(v.getWindowToken());
+            if (w == null) continue;
+            com.macapk.loader.WindowOverlayStack.Layer l = new com.macapk.loader.WindowOverlayStack.Layer(v, w.attrs);
+            l.bounds.set(w.frame);
+            l.bounds.offset(-mine.frame.left, -mine.frame.top);
+            out.add(l);
+        }
+        return out;
+    }
+
+    /** A window shown, hidden, laid out or removed: a WebView under it pushes its occluders again. */
+    static void windowsChanged() {
+        try {
+            com.macapk.loader.WindowOverlayStack.windowsChanged();
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** The windows a screen reader reads (com.macapk.loader.HostAccessibility), bottom to top as
      *  the compositor stacks them: each shown window's root view (its window token is the
      *  IWindow it was added with). Main thread. */
@@ -366,6 +400,7 @@ public final class AospWindows {
 
         public void remove(IWindow window) {
             Win w = sWindows.remove(window.asBinder());
+            windowsChanged();
             if (w == null) return;
             System.err.println(TAG + "window removed: " + w.attrs.getTitle());
             if (w.surface != null) { Compositor.detach(w); w.surface.release(); }
@@ -433,6 +468,7 @@ public final class AospWindows {
             boolean wasVisible = w.visible;
             w.visible = viewVisibility == android.view.View.VISIBLE;
             secureChanged();
+            windowsChanged();
             if (w.visible && (outSurfaceControl != null || w.surface != null)) {
                 // The layer's size: WindowLayout.computeSurfaceSize, the frame and the surface insets
                 // (a floating window's room for its shadow).
