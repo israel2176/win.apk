@@ -373,6 +373,12 @@ const wchar_t* tr(const wchar_t* en) {
          L"הישנה."},
         {L"Replace", L"החלפה"},
         {L"{0} was not replaced: the installed version is newer.", L"{0} לא הוחלפה: הגרסה המותקנת חדשה יותר."},
+        {L"Replace {0} with a copy from another developer?", L"להחליף את {0} בעותק של מפתח אחר?"},
+        {L"This file is signed by another developer than the installed {0}. It would get the app's data, sign-ins "
+         L"included. A phone does not install it over the app. Replace only if you trust where the file came from.",
+         L"הקובץ הזה חתום על ידי מפתח אחר מזה של {0} המותקנת. הוא יקבל את הנתונים של האפליקציה, כולל ההתחברויות. "
+         L"טלפון לא מתקין אותו מעל האפליקציה. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים עליו."},
+        {L"{0} was not replaced: the file is from another developer.", L"{0} לא הוחלפה: הקובץ הוא של מפתח אחר."},
         {L"The library was cleared, except {0}. Close it, then try again.",
          L"הספרייה נוקתה, מלבד {0}. יש לסגור את האפליקציה ולנסות שוב."},
         {L"The library was cleared, except {0} apps: {1}. Close them, then try again.",
@@ -5777,10 +5783,8 @@ std::wstring gms_arg(const std::wstring& a) {
 // What winapk-runtime --verify-apk says about an APK or a bundle (ApkCheck: PACKAGE, VERIFIED, SIGNER, PAST,
 // PERMISSIONS, VERSIONCODE...), by key; empty when the runtime could not be run. Starts a JVM: off the window's
 // thread where it can be, and never per paint.
-std::map<std::string, std::string> apk_facts(const fs::path& apk, const fs::path& log) {
+std::map<std::string, std::string> facts_of(const std::wstring& text) {
     std::map<std::string, std::string> out;
-    std::wstring text;
-    run_runtime_captured(L"--verify-apk " + gms_arg(apk.wstring()), &text, log);
     for (size_t at = 0; at < text.size();) {
         size_t end = text.find(L'\n', at);
         if (end == std::wstring::npos) end = text.size();
@@ -5791,6 +5795,12 @@ std::map<std::string, std::string> apk_facts(const fs::path& apk, const fs::path
         if (tab != std::wstring::npos) out[wide_to_utf8(line.substr(0, tab))] = wide_to_utf8(line.substr(tab + 1));
     }
     return out;
+}
+
+std::map<std::string, std::string> apk_facts(const fs::path& apk, const fs::path& log) {
+    std::wstring text;
+    run_runtime_captured(L"--verify-apk " + gms_arg(apk.wstring()), &text, log);
+    return facts_of(text);
 }
 
 // Whether `apk` is the third-party store `s` as its developer signed it: its package, a signature that verifies,
@@ -5815,6 +5825,10 @@ struct InstallProbe {
     fs::path file;
     std::vector<SplitFile> splits;  // a batch's other APKs of the same app (install_sets_thread)
     winapk::launcher::FileIdentity id;
+    // The installed APK of each package when the read starts (the thread does not touch g_apps), and the signers
+    // --verify-apk names: the file's, and the installed app's of its package (empty when not installed or unread).
+    std::vector<std::pair<std::wstring, fs::path>> installed;
+    std::string signer, past, installed_signer, installed_past;
 };
 
 std::deque<std::unique_ptr<InstallProbe>> g_probe_queue;
@@ -5832,6 +5846,20 @@ DWORD WINAPI install_probe_thread(void* param) {
     // answer with no package installs the file as before (its install then says what is wrong with it).
     run_runtime_captured(L"--verify-apk " + gms_arg(p->file.wstring()), &out, logs_dir() / L"install-check.log");
     p->id = winapk::launcher::parse_file_identity(out);
+    const std::map<std::string, std::string> facts = facts_of(out);
+    auto get = [](const std::map<std::string, std::string>& f, const char* k) {
+        const auto it = f.find(k);
+        return it == f.end() ? std::string() : it->second;
+    };
+    p->signer = get(facts, "SIGNER");
+    p->past = get(facts, "PAST");
+    for (const auto& [pkg, apk] : p->installed) {
+        if (p->id.package.empty() || pkg != p->id.package) continue;
+        const auto have = apk_facts(apk, logs_dir() / L"install-check.log");
+        p->installed_signer = get(have, "SIGNER");
+        p->installed_past = get(have, "PAST");
+        break;
+    }
     if (!PostMessageW(g_main, kInstallProbed, 0, reinterpret_cast<LPARAM>(p))) delete p;
     return 0;
 }
@@ -5840,6 +5868,10 @@ void probe_next() {
     if (g_probe_running || g_probe_queue.empty()) return;
     InstallProbe* p = g_probe_queue.front().release();
     g_probe_queue.pop_front();
+    for (const App& a : g_apps) {
+        const std::vector<std::string> lines = package_of(a.name);
+        if (!lines.empty() && !lines[0].empty()) p->installed.emplace_back(utf8_to_wide(lines[0]), a.apk);
+    }
     if (HANDLE t = CreateThread(nullptr, 0, install_probe_thread, p, 0, nullptr)) {
         CloseHandle(t);
         g_probe_running = true;
@@ -5880,6 +5912,20 @@ bool confirm_downgrade(const App& app, const winapk::launcher::FileIdentity& fil
     return run_dialog(p, owner()) == IDOK;
 }
 
+// The user chooses; Cancel is the answer on Enter.
+bool confirm_other_signer(const App& app) {
+    Prompt p;
+    p.caption = L"Win.apk";
+    p.question = fmt(L"Replace {0} with a copy from another developer?", {app.label});
+    p.note = fmt(L"This file is signed by another developer than the installed {0}. It would get the app's data, "
+                 L"sign-ins included. A phone does not install it over the app. Replace only if you trust where the "
+                 L"file came from.",
+                 {app.label});
+    p.buttons = {{IDOK, tr(L"Replace")}, {IDCANCEL, tr(L"Cancel")}};
+    p.default_id = IDCANCEL;
+    return run_dialog(p, owner()) == IDOK;
+}
+
 void install_probed(InstallProbe& p) {
     using winapk::launcher::Placement;
     std::vector<winapk::launcher::LibraryApp> library;
@@ -5896,6 +5942,17 @@ void install_probed(InstallProbe& p) {
     }
     const winapk::launcher::PlaceResult r = winapk::launcher::place_install(install_name(p.file), p.id, library,
                                                                             pending_names());
+    // A file from another developer over an installed app: a phone refuses it (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+    // The user opened this file, so here the user decides, warned that it gets the app's data; an app asking to
+    // install it never gets that choice (helper_main). What cannot be read on either side is not asked about.
+    if (r.how == Placement::kUpdate || r.how == Placement::kDowngrade) {
+        const App* app = find_app(r.name);
+        if (app && !winapk::launcher::signer_continues(p.installed_signer, p.installed_past, p.signer, p.past) &&
+            !confirm_other_signer(*app)) {
+            info(fmt(L"{0} was not replaced: the file is from another developer.", {app->label}), kInfo);
+            return;
+        }
+    }
     if (r.how == Placement::kDowngrade) {
         const App* app = find_app(r.name);
         if (app && !confirm_downgrade(*app, p.id)) {
