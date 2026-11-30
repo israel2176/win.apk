@@ -5,7 +5,7 @@ on:
   workflow_dispatch: {}
 jobs:
   probe:
-    runs-on: ubuntu-24.04-arm   # free arm64 Linux runner (public repos); KVM-accelerated arm64 emulator
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
