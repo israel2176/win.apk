@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(probe)
+add_library(probe SHARED probe.c)
+find_library(log-lib log)
+target_link_libraries(probe ${log-lib})
