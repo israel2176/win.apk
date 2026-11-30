@@ -1,5 +1,7 @@
 name: itsme-arm64-probe
 on:
+  push:
+    branches: [ claude/itsme-arm64-probe ]
   workflow_dispatch: {}
 jobs:
   probe:
