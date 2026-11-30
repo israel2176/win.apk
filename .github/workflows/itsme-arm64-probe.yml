@@ -6,7 +6,7 @@ on:
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -31,7 +31,8 @@ jobs:
           target: google_apis
           ram-size: 4096
           disk-size: 4096M
-          emulator-boot-timeout: 1800
+          emulator-boot-timeout: 3600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel off -no-metrics
           script: |
             set -x
             adb root || true
