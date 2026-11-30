@@ -5,10 +5,15 @@ on:
   workflow_dispatch: {}
 jobs:
   probe:
-    runs-on: macos-14   # Apple Silicon (arm64) — can run arm64 Android emulator with acceleration
+    runs-on: ubuntu-24.04-arm   # free arm64 Linux runner (public repos); KVM-accelerated arm64 emulator
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
