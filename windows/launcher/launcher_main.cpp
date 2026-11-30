@@ -379,6 +379,11 @@ const wchar_t* tr(const wchar_t* en) {
          L"included. A phone does not install it over the app. Replace only if you trust where the file came from.",
          L"הקובץ הזה חתום על ידי מפתח אחר מזה של {0} המותקנת. הוא יקבל את הנתונים של האפליקציה, כולל ההתחברויות. "
          L"טלפון לא מתקין אותו מעל האפליקציה. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים עליו."},
+        {L"This file's signature does not verify, so who made it is not known. It would get the data of the "
+         L"installed {0}, sign-ins included. A phone does not install it. Replace only if you trust where the file "
+         L"came from.",
+         L"החתימה של הקובץ הזה לא מאומתת, ולכן לא ידוע מי יצר אותו. הוא יקבל את הנתונים של {0} המותקנת, כולל "
+         L"ההתחברויות. טלפון לא מתקין אותו. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים עליו."},
         {L"{0} was not replaced: the file is from another developer.", L"{0} לא הוחלפה: הקובץ הוא של מפתח אחר."},
         {L"The library was cleared, except {0}. Close it, then try again.",
          L"הספרייה נוקתה, מלבד {0}. יש לסגור את האפליקציה ולנסות שוב."},
@@ -5851,6 +5856,7 @@ struct InstallProbe {
     // --verify-apk names: the file's, and the installed app's of its package (empty when not installed or unread).
     std::vector<std::pair<std::wstring, fs::path>> installed;
     std::string signer, past, installed_signer, installed_past;
+    bool verified = false;  // the file's signature verifies (ApkCheck's VERIFIED)
 };
 
 std::deque<std::unique_ptr<InstallProbe>> g_probe_queue;
@@ -5875,6 +5881,7 @@ DWORD WINAPI install_probe_thread(void* param) {
     };
     p->signer = get(facts, "SIGNER");
     p->past = get(facts, "PAST");
+    p->verified = get(facts, "VERIFIED") == "1";
     for (const auto& [pkg, apk] : p->installed) {
         if (p->id.package.empty() || pkg != p->id.package) continue;
         const auto have = apk_facts(apk, logs_dir() / L"install-check.log");
@@ -5935,14 +5942,19 @@ bool confirm_downgrade(const App& app, const winapk::launcher::FileIdentity& fil
 }
 
 // The user chooses; Cancel is the answer on Enter.
-bool confirm_other_signer(const App& app) {
+bool confirm_other_signer(const App& app, bool unsigned_file) {
     Prompt p;
     p.caption = L"Win.apk";
     p.question = fmt(L"Replace {0} with a copy from another developer?", {app.label});
-    p.note = fmt(L"This file is signed by another developer than the installed {0}. It would get the app's data, "
-                 L"sign-ins included. A phone does not install it over the app. Replace only if you trust where the "
-                 L"file came from.",
-                 {app.label});
+    p.note = unsigned_file
+                 ? fmt(L"This file's signature does not verify, so who made it is not known. It would get the data of "
+                       L"the installed {0}, sign-ins included. A phone does not install it. Replace only if you trust "
+                       L"where the file came from.",
+                       {app.label})
+                 : fmt(L"This file is signed by another developer than the installed {0}. It would get the app's data, "
+                       L"sign-ins included. A phone does not install it over the app. Replace only if you trust where "
+                       L"the file came from.",
+                       {app.label});
     p.buttons = {{IDOK, tr(L"Replace")}, {IDCANCEL, tr(L"Cancel")}};
     p.default_id = IDCANCEL;
     return run_dialog(p, owner()) == IDOK;
@@ -5966,11 +5978,13 @@ void install_probed(InstallProbe& p) {
                                                                             pending_names());
     // A file from another developer over an installed app: a phone refuses it (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
     // The user opened this file, so here the user decides, warned that it gets the app's data; an app asking to
-    // install it never gets that choice (helper_main). What cannot be read on either side is not asked about.
+    // install it never gets that choice (helper_main). A file whose signature does not verify is asked about too:
+    // with no signer read it would pass as any app's. An installed copy that cannot be read is not asked about.
     if (r.how == Placement::kUpdate || r.how == Placement::kDowngrade) {
         const App* app = find_app(r.name);
-        if (app && !winapk::launcher::signer_continues(p.installed_signer, p.installed_past, p.signer, p.past) &&
-            !confirm_other_signer(*app)) {
+        const bool other = !p.verified ||
+                           !winapk::launcher::signer_continues(p.installed_signer, p.installed_past, p.signer, p.past);
+        if (app && other && !confirm_other_signer(*app, !p.verified)) {
             info(fmt(L"{0} was not replaced: the file is from another developer.", {app->label}), kInfo);
             return;
         }
