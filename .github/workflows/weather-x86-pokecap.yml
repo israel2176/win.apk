@@ -1,0 +1,105 @@
+name: weather-x86-pokecap
+# Probe (issue #229): decide whether Weather XL's pairip VM forks a child that
+# ptrace-POKEs a value into the parent (the value Win.apk's VM is missing). On a
+# real kernel (redroid x86_64, same libpairipcore Win.apk runs) we trace, from the
+# HOST kernel with bpftrace, every clone by the app process (comm oid.weather.app)
+# and every ptrace against it -- in particular POKEDATA/POKETEXT (the addr + the
+# word written back) and process_vm_writev. If it forks and pokes, we capture the
+# address+value to inject on Win.apk. If it never forks, the Win.apk fork is a
+# symptom of an earlier divergence and capture+inject is a dead end. Host-side
+# probe; the app is not touched.
+on:
+  push:
+    branches: [ claude/weather-x86-pokecap ]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  pokecap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot redroid x86_64, trace Weather XL clone + ptrace POKE
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -x; set +e
+          PKG=com.exovoid.weather.app
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip jq bpftrace binutils >/dev/null 2>&1
+          A="adb -s 127.0.0.1:5555"
+
+          mkdir -p /tmp/wx && cd /tmp/wx
+          curl -sS --max-time 60 -o v.json -H "x-cv: 3172501" -H "x-sv: 29" \
+            -H "x-abis: x86_64,x86,arm64-v8a" -H "x-gp: 1" \
+            "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=${PKG}"
+          XURL=$(strings -n 8 v.json | grep -o 'https://download.pureapk.com/b/XAPK/[^" ]*' | head -1)
+          [ -z "$XURL" ] && XURL=$(strings -n 8 v.json | grep -o 'https://download.pureapk.com/b/APK/[^" ]*' | head -1)
+          curl -sSL --max-time 300 -o app.xapk "$XURL"; unzip -o -q app.xapk -d xapk 2>/dev/null || cp app.xapk xapk/base.apk
+
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+          adb connect 127.0.0.1:5555
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
+            [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+          $A install-multiple -r -i com.android.vending /tmp/wx/xapk/*.apk 2>&1 | tr -d '\r' | tail -2
+          LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
+
+          # host-kernel trace. ptrace(request,pid,addr,data): POKETEXT=4 POKEDATA=5 POKEUSER=6 carry the
+          # written word in `data`; PEEK* (1/2/3) return it in sys_exit ret. Capture all ptrace (rare),
+          # all forks (clone exit, childret>0) with comm, and every clone by the app process by name.
+          cat > /tmp/poke.bt <<'BT'
+          tracepoint:syscalls:sys_enter_ptrace {
+            @r[tid]=args->request; @t[tid]=args->pid; @a[tid]=args->addr; @d[tid]=args->data;
+            printf("PT_ENTER comm=%s pid=%d tid=%d req=%ld target=%ld addr=0x%lx data=0x%lx\n",
+                   comm, pid, tid, args->request, args->pid, args->addr, args->data);
+          }
+          tracepoint:syscalls:sys_exit_ptrace {
+            printf("PT_EXIT  comm=%s tid=%d req=%ld target=%ld addr=0x%lx data=0x%lx ret=0x%lx\n",
+                   comm, tid, @r[tid], @t[tid], @a[tid], @d[tid], args->ret);
+            delete(@r[tid]); delete(@t[tid]); delete(@a[tid]); delete(@d[tid]);
+          }
+          tracepoint:syscalls:sys_enter_process_vm_writev {
+            printf("VM_WRITEV comm=%s pid=%d target=%ld rvec=0x%lx riovcnt=%lu\n",
+                   comm, pid, args->pid, (uint64)args->rvec, args->riovcnt);
+          }
+          tracepoint:syscalls:sys_enter_clone { @cf[tid]=args->clone_flags; }
+          tracepoint:syscalls:sys_exit_clone {
+            if (args->ret > 0 && (@cf[tid] & 0x10000) == 0) {
+              printf("FORK comm=%s pid=%d tid=%d flags=0x%lx child=%ld\n", comm, pid, tid, @cf[tid], args->ret);
+            }
+            if (comm == "oid.weather.app") {
+              printf("WCLONE comm=%s pid=%d tid=%d flags=0x%lx ret=%ld\n", comm, pid, tid, @cf[tid], args->ret);
+            }
+            delete(@cf[tid]);
+          }
+          BT
+          sudo bpftrace /tmp/poke.bt > /tmp/poke.log 2>/tmp/poke.err &
+          BPFPID=$!
+          sleep 3; echo "bpftrace err:"; tail -5 /tmp/poke.err
+
+          # launch twice, watch ~2 min each, to be sure we catch the early fork
+          for round in 1 2; do
+            $A shell am force-stop $PKG; sleep 1; $A logcat -c
+            $A shell am start -W "$LC" 2>&1 | tr -d '\r' | tail -2
+            for i in $(seq 1 12); do
+              PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
+              echo "round $round t=$((i*5))s weatherpid=$PID bpflines=$(wc -l < /tmp/poke.log 2>/dev/null)"
+              sleep 5
+            done
+            echo "=== round $round weather pid = $PID ===" ; echo "$PID" >> /tmp/pids.txt
+          done
+          sudo kill "$BPFPID" 2>/dev/null; sleep 2
+
+          echo "=== weather pids seen ==="; cat /tmp/pids.txt
+          echo "=== WCLONE: did the app process clone at all? ==="; grep -E "WCLONE" /tmp/poke.log | head -40
+          echo "=== FORK by comm oid.weather.app ==="; grep -E "FORK .*oid.weather.app" /tmp/poke.log | head
+          echo "=== ptrace where TARGET is a weather pid (the child tracing the parent) ==="
+          for p in $(sort -u /tmp/pids.txt); do grep -E "target=$p( |$)" /tmp/poke.log; done | head -80
+          echo "=== POKEDATA/POKETEXT/POKEUSER (req 4/5/6) -- the value written into a process ==="
+          grep -E "PT_ENTER.*req=[456] " /tmp/poke.log | head -80
+          echo "=== all ptrace by comm oid.weather.app ==="; grep -E "PT_(ENTER|EXIT) comm=oid.weather.app" /tmp/poke.log | head -80
+          echo "=== process_vm_writev by weather ==="; grep -E "VM_WRITEV comm=oid.weather.app" /tmp/poke.log | head
+          echo "=== total bpf lines: $(wc -l < /tmp/poke.log) ==="
