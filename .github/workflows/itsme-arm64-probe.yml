@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Hide root (resetprop) on redroid, run itsme
+      - name: Capture itsme's 21-byte scan value on real arm64 (frida)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -26,35 +26,48 @@ jobs:
           A="adb -s 127.0.0.1:5555"
           emit() {
             { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
-              echo "--- top activity ---"; $A shell dumpsys activity activities 2>/dev/null | grep -iE "ResumedActivity|RootedDevice|SecureWindow|be.bmid" | tr -d '\r' | head -3;
               echo "--- pid ---"; $A shell pidof be.bmid.itsme 2>&1 | tr -d '\r';
-              echo "--- log ---"; cat /tmp/out.log 2>/dev/null | tail -28; } > "$LIVE/telemetry.txt"
+              echo "--- capture ---"; cat /tmp/cap.out 2>/dev/null | tail -60;
+              echo "--- log ---"; cat /tmp/out.log 2>/dev/null | tail -20; } > "$LIVE/telemetry.txt"
             ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
           }
-          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip >/dev/null 2>&1
-          curl -sL --max-time 120 -o /tmp/magisk.apk "$MAGISK_URL" && unzip -o -q /tmp/magisk.apk -d /tmp/magisk 'lib/arm64-v8a/*' && ls -l /tmp/magisk/lib/arm64-v8a/
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip xz-utils python3-pip >/dev/null 2>&1
+          python3 -m pip install -q --break-system-packages frida-tools 2>&1 | tail -2
+          FVER=$(frida --version 2>/dev/null | tr -d '\r'); echo "frida core version: $FVER"
+          curl -sL --max-time 120 -o /tmp/magisk.apk "$MAGISK_URL" && unzip -o -q /tmp/magisk.apk -d /tmp/magisk 'lib/arm64-v8a/*'
           mkdir -p /tmp/itsme && curl -sL --max-time 300 -o /tmp/itsme/itsme.tar "$ITSME_TAR_URL" && tar -xf /tmp/itsme/itsme.tar -C /tmp/itsme
+          # frida-server matching the installed frida-tools, for android arm64
+          curl -sL --max-time 180 -o /tmp/fs.xz "https://github.com/frida/frida/releases/download/${FVER}/frida-server-${FVER}-android-arm64.xz" && unxz -f /tmp/fs.xz && ls -l /tmp/fs
           sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
           docker run -d --rm --privileged --name redroid -p 5555:5555 redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
           adb connect 127.0.0.1:5555
           for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
           $A install-multiple -r /tmp/itsme/*.apk 2>&1 | tail -1
           $A root 2>&1 | tr -d '\r'; sleep 2; adb connect 127.0.0.1:5555 >/dev/null 2>&1
-          # push magisk binary for resetprop
           $A push /tmp/magisk/lib/arm64-v8a/libmagisk64.so /data/local/tmp/magisk 2>&1 | tail -1
           $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/magisk'"
-          { echo "=== BEFORE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') type=$($A shell getprop ro.build.type|tr -d '\r') selinux=$($A shell getenforce|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } > /tmp/out.log
-          # hide root: remove su, resetprop the read-only props, try enforcing selinux. NO framework restart.
-          $A shell "su 0 sh -c 'mount -o remount,rw /system 2>/dev/null; for p in /system/bin/su /system/xbin/su /sbin/su /su/bin/su /system/sbin/su /vendor/bin/su; do rm -f \$p; done; M=/data/local/tmp/magisk; \$M resetprop -n ro.debuggable 0; \$M resetprop -n ro.secure 1; \$M resetprop -n ro.build.tags release-keys; \$M resetprop -n ro.build.type user; \$M resetprop -n ro.build.selinux 1; \$M resetprop -n ro.boot.verifiedbootstate green; \$M resetprop -n ro.boot.flash.locked 1; \$M resetprop -n ro.boot.vbmeta.device_state locked; mount -o remount,rw /sys/fs/selinux 2>/dev/null; echo 1 > /sys/fs/selinux/enforce 2>/dev/null; setenforce 1 2>/dev/null; rm -f /data/local/tmp/magisk; echo done'" 2>&1 | tr -d '\r' | tail -3
-          { echo "=== AFTER HIDE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') type=$($A shell getprop ro.build.type|tr -d '\r') selinux=$($A shell getenforce|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } >> /tmp/out.log
-          emit "ROOT HIDDEN; launching itsme"
+          # Start frida-server as root BEFORE hiding root (hiding removes su). Default port 27042.
+          $A push /tmp/fs /data/local/tmp/fs 2>&1 | tail -1
+          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/fs; nohup /data/local/tmp/fs >/dev/null 2>&1 &'"
+          sleep 4
+          echo "frida-server procs:"; $A shell "su 0 sh -c 'ps -A | grep -i fs'" 2>&1 | tr -d '\r' | head
+          { echo "=== BEFORE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') selinux=$($A shell getenforce|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } > /tmp/out.log
+          # Hide root: remove su, resetprop the read-only props. frida-server already running keeps root.
+          $A shell "su 0 sh -c 'mount -o remount,rw /system 2>/dev/null; for p in /system/bin/su /system/xbin/su /sbin/su /su/bin/su /system/sbin/su /vendor/bin/su; do rm -f \$p; done; M=/data/local/tmp/magisk; \$M resetprop -n ro.debuggable 0; \$M resetprop -n ro.secure 1; \$M resetprop -n ro.build.tags release-keys; \$M resetprop -n ro.build.type user; \$M resetprop -n ro.boot.verifiedbootstate green; \$M resetprop -n ro.boot.flash.locked 1; \$M resetprop -n ro.boot.vbmeta.device_state locked; rm -f /data/local/tmp/magisk; echo done'" 2>&1 | tr -d '\r' | tail -2
+          { echo "=== AFTER HIDE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') selinux=$($A shell getenforce|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } >> /tmp/out.log
+          cat /tmp/out.log
+          emit "frida-server up, root hidden; spawning itsme under frida"
+          # frida should see the redroid device over adb
+          frida-ps -U 2>&1 | head -5
           $A shell am force-stop be.bmid.itsme
-          $A logcat -c
-          $A shell am start -W -n be.bmid.itsme/be.bmid.bootstrap.impl.ui.BootstrapActivity 2>&1 | tr -d '\r' | tail -4 >> /tmp/out.log
-          for i in $(seq 1 30); do
-            $A logcat -d 2>/dev/null | grep -ivE "bluetooth|HwBinder|android.hardware" | grep -iE "RootedDevice|SecureWindow|nextauth|AndroidRuntime: (FATAL|Shutting)|OutOfMemory|Displayed be.bmid|internal error|at be.bmid|at o\." | tail -40 >> /tmp/out.log
-            emit "WATCHING ($((i*5))s)"
-            sleep 5
-          done
+          cp "$GITHUB_WORKSPACE/probe/capture.js" /tmp/capture.js
+          cp "$GITHUB_WORKSPACE/probe/frida_cap.py" /tmp/frida_cap.py
+          # background emitter so we see progress live
+          ( for k in $(seq 1 20); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
+          EMPID=$!
+          python3 /tmp/frida_cap.py /tmp/capture.js 70 > /tmp/cap.out 2>&1
+          kill $EMPID 2>/dev/null
+          echo "=== CAPTURE OUTPUT ==="; cat /tmp/cap.out
+          cp /tmp/cap.out "$LIVE/capture.txt" 2>/dev/null
+          ( cd "$LIVE" && git add -A && git commit -q -m "final capture" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
           emit "DONE"
-          echo "=== FINAL ==="; cat /tmp/out.log
