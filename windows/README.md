@@ -3132,6 +3132,23 @@ every such change is listed here:
   class name: Appdome's `libloader.so` passed `java.base/java.lang.Thread` to
   `Class.forName` and the app (Clalit, #211) closed with `ClassNotFoundException`.
   The module and class loader are still reported by their own getters.
+- `windows/java/java_base_patch/java/lang/Runtime.java`: libcore's
+  `loadLibrary0(ClassLoader, String)`, which HotSpot's `Runtime` lacks (it has
+  `loadLibrary0(Class, String)`). Firebase Sessions calls it by reflection to
+  load DataStore's shared counter, and its `NoSuchMethodException` ended
+  ITSME's `FirebaseInitProvider` (#359). The library is the one the loader's
+  `findLibrary` names, loaded for the nearest caller that loader defined, as
+  `System.loadLibrary` from that class loads it; a loader with none of its
+  classes on the stack gets libcore's "couldn't find" `UnsatisfiedLinkError`.
+  `windows/test/java/RuntimeLoadLibraryTest.java` (CI's "Runtime.loadLibrary0
+  test" step, which also compares the overlay with the JDK's own file).
+- `runtime/java/com/android/org/conscrypt/OpenSSLX509Certificate.java`: the
+  platform's X.509 certificate class, which every device has on its boot class
+  path (AOSP's Conscrypt, relocated, as `SSLParametersImpl` beside it): a
+  certificate the JDK's X.509 factory parses, with Conscrypt's public
+  factories. ITSME's start loads it by name and reads its methods; its
+  `ClassNotFoundException` ended the app (#359). The platform's
+  `CertificateFactory` still makes the JDK's certificates.
 - `runtime/java/dalvik/system/VMDebug.java`: ART's debugging and profiling API,
   which native code reaches from JNI (`android.os.Debug` is its public face),
   answered as an app process with no debugger attached. Appdome's `libloader.so`
