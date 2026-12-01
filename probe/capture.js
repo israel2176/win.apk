@@ -1,55 +1,58 @@
-// capture.js -- hook libb714's 21-byte-window scan loop (libb714+0x6802c) and, on the iteration
-// whose window hashes to the protector's target 0x12c87c2e, dump the value and its surroundings.
-// The scan reads [x20], stepping x20 by 1 each iteration; on a genuine arm64 device the match is
-// found, so this fires once. We compute the same polynomial hash the loop does to catch the match
-// regardless of the obfuscated control flow.
-const K = 0x1003f, START = 0x9e77e, TARGET = 0x12c87c2e;
-let k21 = 1;
-for (let i = 0; i < 21; i++) k21 = Math.imul(k21, K) >>> 0;
+// capture.js -- capture itsme's integrity-scan value using the protector's OWN comparison, not a
+// re-implemented hash. Confirmed by disassembly of libb714:
+//   0x68cdc  mov x2, x20          ; x20 = window pointer (callee-saved, preserved across the call)
+//   0x68ce0  mov w4, #0x15 (21)   ; length
+//   0x68ce4  blr x9               ; hash(window=x2, len=21) -> w0
+//   0x68ce8  w8 = 0x12c87c2e      ; the target hash
+//   0x68cf0  cmp w0, w8
+//   0x68cf4  b.eq 0x6734c         ; on match, branch here -- x20 still points at the 21-byte value
+// So: a light hook on 0x68cf0 confirms the scan runs (and prints the target), and a hook on the
+// match target 0x6734c fires once, where x20 is the found window.
+function hex(a) { return Array.from(a).map(x => ('0' + (x & 0xff).toString(16)).slice(-2)).join(' '); }
 
-function hashMatch(a) {
-  let h = 0;
-  for (let i = 0; i < 21; i++) h = (Math.imul(h, K) + a[i]) >>> 0;
-  return ((h + Math.imul(START, k21)) >>> 0) === TARGET;
+let firstCmp = false, matched = false, cmpN = 0, firstScan = false;
+
+function dumpWindow(tag, ctx) {
+  const x20 = ctx.x20;
+  console.log('[CAP] ' + tag + ' x20=' + x20 + ' sp=' + ctx.sp + ' lr=' + ctx.lr);
+  try {
+    console.log('[CAP] WINDOW(21)= ' + hex(new Uint8Array(x20.readByteArray(21))));
+    console.log('[CAP] BEFORE(48)= ' + hex(new Uint8Array(x20.sub(48).readByteArray(48))));
+    console.log('[CAP] AFTER(80)=  ' + hex(new Uint8Array(x20.add(21).readByteArray(80))));
+  } catch (e) { console.log('[CAP] window read fail: ' + e); }
+  console.log('[CAP] x20 range=' + JSON.stringify(Process.findRangeByAddress(x20)));
+  console.log('[CAP] x20 module=' + JSON.stringify(Process.findModuleByAddress(x20)));
+  const lrmod = Process.findModuleByAddress(ctx.lr);
+  console.log('[CAP] lr module=' + JSON.stringify(lrmod) + (lrmod ? ' +0x' + ctx.lr.sub(lrmod.base).toString(16) : ''));
+  try { console.log('[CAP] x20 - sp = 0x' + x20.sub(ctx.sp).toString(16)); } catch (e) {}
 }
-
-function hex(a) {
-  return Array.from(a).map(x => ('0' + (x & 0xff).toString(16)).slice(-2)).join(' ');
-}
-
-let done = false;
-let hits = 0;
 
 function hook(m) {
-  const addr = m.base.add(0x6802c);
-  console.log('[CAP] libb714 base=' + m.base + ' size=' + m.size + ' hooking +0x6802c at ' + addr);
-  Interceptor.attach(addr, function () {
-    hits++;
-    if (done) return;
-    const x20 = this.context.x20;
-    let a;
-    try { a = new Uint8Array(x20.readByteArray(21)); } catch (e) { return; }
-    if (hashMatch(a)) {
-      done = true;
-      console.log('[CAP] ===== FOUND the 21-byte value (hash 0x12c87c2e) after ' + hits + ' iterations =====');
-      console.log('[CAP] x20=' + x20 + ' sp=' + this.context.sp + ' lr=' + this.context.lr);
-      console.log('[CAP] VALUE(21)= ' + hex(a));
-      try {
-        const before = new Uint8Array(x20.sub(48).readByteArray(48));
-        const after = new Uint8Array(x20.add(21).readByteArray(64));
-        console.log('[CAP] BEFORE(48)= ' + hex(before));
-        console.log('[CAP] AFTER(64)=  ' + hex(after));
-      } catch (e) { console.log('[CAP] context read partial: ' + e); }
-      const r = Process.findRangeByAddress(x20);
-      console.log('[CAP] x20 range=' + JSON.stringify(r));
-      const mod = Process.findModuleByAddress(x20);
-      console.log('[CAP] x20 module=' + JSON.stringify(mod));
-      const lrmod = Process.findModuleByAddress(this.context.lr);
-      console.log('[CAP] lr module=' + JSON.stringify(lrmod) + (lrmod ? ' (+0x' + this.context.lr.sub(lrmod.base).toString(16) + ')' : ''));
-      // where x20 sits relative to sp -- tells us if it is this frame's or a caller's
-      const sp = this.context.sp;
-      try { console.log('[CAP] x20 - sp = 0x' + x20.sub(sp).toString(16)); } catch (e) {}
+  const base = m.base;
+  console.log('[CAP] libb714 base=' + base + ' size=' + m.size);
+  // confirm the scan runs under frida, and confirm the target constant
+  Interceptor.attach(base.add(0x68cf0), function () {
+    cmpN++;
+    if (!firstCmp) {
+      firstCmp = true;
+      console.log('[CAP] scan running. first cmp: w0=0x' + this.context.x0.toUInt32().toString(16) +
+                  ' w8(target)=0x' + this.context.x8.toUInt32().toString(16));
     }
+  });
+  // the scan step -- first-hit region dump, so even if no match we see what the scan reads
+  Interceptor.attach(base.add(0x6802c), function () {
+    if (firstScan) return; firstScan = true;
+    const x20 = this.context.x20;
+    console.log('[CAP] first scan step x20=' + x20 + ' sp=' + this.context.sp +
+                ' range=' + JSON.stringify(Process.findRangeByAddress(x20)));
+    try { console.log('[CAP] SCAN_REGION@x20(256)= ' + hex(new Uint8Array(x20.readByteArray(256)))); }
+    catch (e) { console.log('[CAP] region read fail: ' + e); }
+  });
+  // the match: fires once, x20 = the found 21-byte window
+  Interceptor.attach(base.add(0x6734c), function () {
+    if (matched) return; matched = true;
+    console.log('[CAP] ##### MATCH (hash == 0x12c87c2e) after ' + cmpN + ' compares #####');
+    dumpWindow('MATCH', this.context);
   });
 }
 
@@ -58,5 +61,5 @@ function waitLib() {
   if (m) { hook(m); return; }
   setTimeout(waitLib, 20);
 }
-console.log('[CAP] script loaded; waiting for libb714.so ...');
+console.log('[CAP] waiting for libb714.so ...');
 waitLib();
