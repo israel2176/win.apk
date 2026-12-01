@@ -68,6 +68,8 @@ jobs:
           python3 /tmp/frida_cap.py /tmp/capture.js 90 > /tmp/cap.out 2>&1
           kill $EMPID 2>/dev/null
           echo "=== CAPTURE OUTPUT ==="; cat /tmp/cap.out
+          echo "=== LOGCAT (did itsme detect frida/root or reach an activity?) ==="
+          $A logcat -d 2>/dev/null | grep -iE "RootedDevice|frida|SecureWindow|nextauth|Displayed be.bmid|AndroidRuntime|at o\.|be.bmid" | grep -ivE "bluetooth|HwBinder" | tail -30
           cp /tmp/cap.out "$LIVE/capture.txt" 2>/dev/null
           ( cd "$LIVE" && git add -A && git commit -q -m "final capture" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
           emit "DONE"
