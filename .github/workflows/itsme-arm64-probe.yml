@@ -7,13 +7,14 @@ permissions:
   contents: write
 env:
   ITSME_TAR_URL: "https://send.magicode.me/send-file/file/9727eb9d669b1e9e5a90ad9ec55812c8affe09b2/download"
+  MAGISK_URL: "https://github.com/topjohnwu/Magisk/releases/download/v27.0/Magisk-v27.0.apk"
 jobs:
   redroid:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Hide root on redroid, run itsme, report if root check passes
+      - name: Hide root (resetprop) on redroid, run itsme
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -25,31 +26,30 @@ jobs:
           A="adb -s 127.0.0.1:5555"
           emit() {
             { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
-              echo "--- top activity ---"; $A shell dumpsys activity activities 2>/dev/null | grep -iE "ResumedActivity|topResumedActivity|RootedDevice|SecureWindow|be.bmid" | tr -d '\r' | head -4;
-              echo "--- itsme pid ---"; $A shell pidof be.bmid.itsme 2>&1 | tr -d '\r';
-              echo "--- log ---"; cat /tmp/out.log 2>/dev/null | tail -30; } > "$LIVE/telemetry.txt"
+              echo "--- top activity ---"; $A shell dumpsys activity activities 2>/dev/null | grep -iE "ResumedActivity|RootedDevice|SecureWindow|be.bmid" | tr -d '\r' | head -3;
+              echo "--- pid ---"; $A shell pidof be.bmid.itsme 2>&1 | tr -d '\r';
+              echo "--- log ---"; cat /tmp/out.log 2>/dev/null | tail -28; } > "$LIVE/telemetry.txt"
             ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
           }
-          sudo apt-get update -qq && sudo apt-get install -y -qq adb >/dev/null 2>&1
-          emit "SETUP"
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip >/dev/null 2>&1
+          curl -sL --max-time 120 -o /tmp/magisk.apk "$MAGISK_URL" && unzip -o -q /tmp/magisk.apk -d /tmp/magisk 'lib/arm64-v8a/*' && ls -l /tmp/magisk/lib/arm64-v8a/
           mkdir -p /tmp/itsme && curl -sL --max-time 300 -o /tmp/itsme/itsme.tar "$ITSME_TAR_URL" && tar -xf /tmp/itsme/itsme.tar -C /tmp/itsme
           sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
           docker run -d --rm --privileged --name redroid -p 5555:5555 redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
           adb connect 127.0.0.1:5555
           for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
-          # ---- diagnose root signals ----
-          { echo "=== ROOT DIAGNOSTIC ==="; 
-            echo "ro.debuggable=$($A shell getprop ro.debuggable|tr -d '\r') ro.secure=$($A shell getprop ro.secure|tr -d '\r') ro.build.tags=$($A shell getprop ro.build.tags|tr -d '\r') ro.build.type=$($A shell getprop ro.build.type|tr -d '\r')";
-            echo "getenforce=$($A shell getenforce|tr -d '\r')";
-            echo "su paths:"; for p in /system/bin/su /system/xbin/su /sbin/su /su/bin/su /data/local/su /data/local/bin/su /data/local/xbin/su /system/sbin/su /vendor/bin/su /magisk /sbin/.magisk /data/adb/magisk; do $A shell "ls -la $p 2>/dev/null" | tr -d '\r'; done;
-            echo "which su: $($A shell 'which su' | tr -d '\r')"; } > /tmp/out.log 2>&1
-          emit "DIAGNOSED"
-          # ---- hide root (best effort, as root) ----
+          $A install-multiple -r /tmp/itsme/*.apk 2>&1 | tail -1
           $A root 2>&1 | tr -d '\r'; sleep 2; adb connect 127.0.0.1:5555 >/dev/null 2>&1
-          $A shell 'su 0 sh -c "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; for p in /system/bin/su /system/xbin/su /sbin/su /su/bin/su /system/sbin/su /vendor/bin/su; do rm -f \$p 2>/dev/null; done; setprop ro.debuggable 0; setprop ro.secure 1; setprop ro.build.tags release-keys; setprop ro.build.type user; stop; start" 2>&1' | tr -d '\r' | head
-          sleep 8
-          { echo "=== AFTER HIDE ==="; echo "ro.debuggable=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') which su=[$($A shell 'which su'|tr -d '\r')]"; } >> /tmp/out.log
+          # push magisk binary for resetprop
+          $A push /tmp/magisk/lib/arm64-v8a/libmagisk64.so /data/local/tmp/magisk 2>&1 | tail -1
+          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/magisk'"
+          { echo "=== BEFORE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') type=$($A shell getprop ro.build.type|tr -d '\r') selinux=$($A shell getenforce|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } > /tmp/out.log
+          # hide root: remove su, resetprop the read-only props, try enforcing selinux. NO framework restart.
+          $A shell "su 0 sh -c 'mount -o remount,rw /system 2>/dev/null; for p in /system/bin/su /system/xbin/su /sbin/su /su/bin/su /system/sbin/su /vendor/bin/su; do rm -f \$p; done; M=/data/local/tmp/magisk; \$M resetprop -n ro.debuggable 0; \$M resetprop -n ro.secure 1; \$M resetprop -n ro.build.tags release-keys; \$M resetprop -n ro.build.type user; \$M resetprop -n ro.build.selinux 1; setenforce 1 2>/dev/null; echo done'" 2>&1 | tr -d '\r' | tail -3
+          { echo "=== AFTER HIDE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') type=$($A shell getprop ro.build.type|tr -d '\r') selinux=$($A shell getenforce|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } >> /tmp/out.log
           emit "ROOT HIDDEN; launching itsme"
+          $A shell am force-stop be.bmid.itsme
+          $A logcat -c
           $A shell am start -W -n be.bmid.itsme/be.bmid.bootstrap.impl.ui.BootstrapActivity 2>&1 | tr -d '\r' | tail -4 >> /tmp/out.log
           for i in $(seq 1 30); do
             $A logcat -d 2>/dev/null | grep -ivE "bluetooth|HwBinder|android.hardware" | grep -iE "RootedDevice|SecureWindow|nextauth|AndroidRuntime: (FATAL|Shutting)|OutOfMemory|Displayed be.bmid|internal error|at be.bmid|at o\." | tail -40 >> /tmp/out.log
