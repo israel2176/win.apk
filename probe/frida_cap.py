@@ -94,20 +94,45 @@ def main():
                         pass
             off += n - 20  # overlap so a window across chunk boundary is not missed
 
-    # 1) libb714's own decrypted image (a copied-to-stack constant's source lives here)
-    read_and_scan(lib["base"], lib["size"], "libb714")
-    # 2) writable ranges (stacks, heap) -- smallest first, up to a budget, fast
-    try:
-        rngs = sorted(rpc.ranges("rw-"), key=lambda r: r["size"])
-    except Exception as e:
-        rngs = []
-        print("[frida] ranges err:", e, flush=True)
-    budget = 180 * 1024 * 1024
-    for r in rngs:
-        if budget <= 0:
+    # The value is a transient STACK value (not in libb714's static image), and the app lives only a
+    # few seconds. So sweep the stack-sized writable ranges first, repeatedly, as fast as we can --
+    # catch the window while the integrity scan is on a thread's stack. Then libb714 / big ranges.
+    def stack_ranges():
+        try:
+            rs = rpc.ranges("rw-")
+        except Exception:
+            return None  # app gone
+        # thread stacks are rw anonymous, ~64 KiB .. 16 MiB; skip the big heaps for speed
+        return [r for r in rs if 0x10000 <= r["size"] <= 16 * 1024 * 1024]
+
+    sweeps = 0
+    t_start = time.time()
+    while time.time() - t_start < 8 and hits == 0:
+        rs = stack_ranges()
+        if rs is None:
+            print("[frida] app gone after %d sweeps" % sweeps, flush=True)
             break
-        read_and_scan(r["base"], r["size"], "rw")
-        budget -= r["size"]
+        sweeps += 1
+        for r in rs:
+            read_and_scan(r["base"], r["size"], "stack")
+            if hits:
+                break
+        if sweeps == 1:
+            print("[frida] stack sweep: %d ranges" % len(rs), flush=True)
+    print("[frida] stack sweeps=%d hits=%d" % (sweeps, hits), flush=True)
+    # If still nothing, scan libb714 and the big ranges once (in case it is persistent somewhere).
+    if hits == 0:
+        read_and_scan(lib["base"], lib["size"], "libb714")
+        try:
+            big = sorted(rpc.ranges("rw-"), key=lambda r: r["size"])
+        except Exception:
+            big = []
+        budget = 150 * 1024 * 1024
+        for r in big:
+            if budget <= 0:
+                break
+            read_and_scan(r["base"], r["size"], "rw-big")
+            budget -= r["size"]
     print("[frida] scan done, total hits=%d" % hits, flush=True)
 
 
