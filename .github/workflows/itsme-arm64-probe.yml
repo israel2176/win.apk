@@ -6,87 +6,78 @@ on:
 permissions:
   contents: write
 jobs:
-  probe:
-    runs-on: macos-15
-    timeout-minutes: 180
-    env:
-      ANDROID_I_WANT_MY_TCG: "yes"
+  build:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Build arm64 probe APK
+        run: |
+          yes | sdkmanager "ndk;26.1.10909125" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0" >/dev/null 2>&1 || true
+          cd probe
+          gradle wrapper --gradle-version 8.2 --no-daemon >/dev/null 2>&1
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          ls -l app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
         with:
-          distribution: temurin
-          java-version: '17'
-      - name: Probe arm64 (TCG) with a live telemetry channel
+          name: probe-apk
+          path: probe/app/build/outputs/apk/debug/app-debug.apk
+
+  redroid:
+    needs: build
+    runs-on: ubuntu-24.04-arm   # free native arm64 Linux runner
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: probe-apk, path: /tmp/apk }
+      - name: Run redroid (real arm64 Android) + capture scan, live channel
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
-          set -x
-          set +e   # long resilient script; transient adb/git failures must not abort it
-          SDK="$ANDROID_HOME"; export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$SDK/emulator:$PATH"
-          # live channel: a separate clone pushing to branch probe-live, reading commands from probe-cmd
+          set -x; set +e
           LIVE=/tmp/live
           git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
-          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 || true )
-          CMD_HASH=""
-          emit() {  # $1 = status header
-            {
-              echo "STATUS: $1"
-              echo "UTC: $(date -u +%H:%M:%S)  elapsed: ${ELAPSED:-?}s"
-              echo "--- adb devices ---"; adb devices 2>&1
-              echo "--- boot_completed ---"; adb -s emulator-5554 shell getprop sys.boot_completed 2>&1 | tr -d '\r'
-              echo "--- emulator log tail ---"; tail -n 18 /tmp/emu.log 2>/dev/null
-              echo "--- probe output (if any) ---"; cat /tmp/probe.out 2>/dev/null
-              echo "--- last command output (if any) ---"; cat /tmp/cmd.out 2>/dev/null
-            } > "$LIVE/telemetry.txt"
+          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
+          emit() {
+            { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
+              echo "--- uname / binder ---"; uname -a; ls -l /dev/binder* /dev/binderfs 2>&1 | head;
+              echo "--- docker ps ---"; docker ps -a 2>&1 | tail -3;
+              echo "--- adb devices ---"; adb devices 2>&1;
+              echo "--- boot_completed ---"; adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>&1 | tr -d '\r';
+              echo "--- redroid log tail ---"; docker logs redroid 2>&1 | tail -n 12;
+              echo "--- probe output ---"; cat /tmp/probe.out 2>/dev/null; } > "$LIVE/telemetry.txt"
             ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
           }
-          run_pending_cmd() {
-            ( cd "$LIVE" && git fetch -q origin probe-cmd >/dev/null 2>&1 ) || return 0
-            local f="$LIVE/.git/refs/remotes/origin/probe-cmd"
-            local body; body=$( cd "$LIVE" && git show origin/probe-cmd:cmd.sh 2>/dev/null ) || return 0
-            local h; h=$(printf '%s' "$body" | shasum | cut -d' ' -f1)
-            if [ -n "$body" ] && [ "$h" != "$CMD_HASH" ]; then
-              CMD_HASH="$h"
-              echo "=== running pushed command at $(date -u +%H:%M:%S) ===" > /tmp/cmd.out
-              bash -c "$body" >> /tmp/cmd.out 2>&1 || echo "(cmd exit $?)" >> /tmp/cmd.out
-            fi
-          }
-          ELAPSED=0; emit "SETUP: channel up; installing SDK packages"
-          # SDK packages
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;arm64-v8a" "ndk;26.1.10909125" "cmake;3.22.1" "platforms;android-34" >/dev/null 2>&1 || true
-          # build the probe APK first (independent of the emulator)
-          ( cd probe && gradle wrapper --gradle-version 8.2 --no-daemon >/dev/null 2>&1 && ./gradlew :app:assembleDebug --no-daemon ) > /tmp/build.log 2>&1 || true
-          emit "SETUP: building probe APK"
-          APK=probe/app/build/outputs/apk/debug/app-debug.apk
-          ls -l "$APK" >> /tmp/build.log 2>&1 || echo "APK BUILD FAILED" >> /tmp/build.log
-          # create AVD + launch emulator with forced software (TCG) emulation
-          echo no | avdmanager create avd -n test -k "system-images;android-34;google_apis;arm64-v8a" --force >/dev/null 2>&1 || true
-          printf 'hw.cpu.ncore=3\nhw.ramSize=4096\n' >> "$HOME/.android/avd/test.avd/config.ini" || true
-          ANDROID_I_WANT_MY_TCG=yes emulator -avd test -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel off -no-metrics > /tmp/emu.log 2>&1 &
-          START=$(date +%s)
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb >/dev/null 2>&1
+          emit "SETUP: enabling binder, starting redroid"
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/tmp/mod.err || sudo modprobe binder_linux 2>>/tmp/mod.err
+          cat /tmp/mod.err 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest > /tmp/dock.out 2>&1
+          cat /tmp/dock.out
+          emit "STARTED: waiting for redroid boot"
+          adb connect 127.0.0.1:5555
           BOOTED=0
-          for i in $(seq 1 320); do   # up to ~160 min of boot waiting (30s steps)
-            ELAPSED=$(( $(date +%s) - START ))
-            run_pending_cmd
-            bc=$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-            if [ "$bc" = "1" ]; then BOOTED=1; emit "BOOTED after ${ELAPSED}s"; break; fi
-            emit "BOOTING (${ELAPSED}s)"
-            sleep 30
+          for i in $(seq 1 60); do   # up to ~10 min
+            adb connect 127.0.0.1:5555 >/dev/null 2>&1
+            bc=$(adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r'); bc=${bc:-}
+            if [ "$bc" = "1" ]; then BOOTED=1; emit "BOOTED"; break; fi
+            emit "BOOTING ($((i*10))s)"
+            sleep 10
           done
           if [ "$BOOTED" = "1" ]; then
-            adb install -r "$APK" > /tmp/probe.out 2>&1 || echo "install failed" >> /tmp/probe.out
-            adb logcat -c || true
-            adb shell am start -W -n com.winapkprobe/.MainActivity >> /tmp/probe.out 2>&1 || true
-            sleep 40
+            echo "abi: $(adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi | tr -d '\r')" > /tmp/probe.out
+            adb -s 127.0.0.1:5555 install -r /tmp/apk/app-debug.apk >> /tmp/probe.out 2>&1
+            adb -s 127.0.0.1:5555 logcat -c
+            adb -s 127.0.0.1:5555 shell am start -W -n com.winapkprobe/.MainActivity >> /tmp/probe.out 2>&1
+            sleep 20
             echo "========== WINAPKPROBE ==========" >> /tmp/probe.out
-            adb logcat -d 2>/dev/null | grep WINAPKPROBE >> /tmp/probe.out || echo "NO PROBE OUTPUT" >> /tmp/probe.out
-            echo "abi: $(adb shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')" >> /tmp/probe.out
+            adb -s 127.0.0.1:5555 logcat -d 2>/dev/null | grep WINAPKPROBE >> /tmp/probe.out || echo "NO PROBE OUTPUT" >> /tmp/probe.out
             emit "PROBE_DONE"
           else
-            emit "TIMEOUT: emulator never booted"
+            emit "TIMEOUT: redroid did not boot"
           fi
-          echo "=== final build.log ==="; cat /tmp/build.log
-          echo "=== final probe.out ==="; cat /tmp/probe.out 2>/dev/null
+          echo "=== probe.out ==="; cat /tmp/probe.out 2>/dev/null
