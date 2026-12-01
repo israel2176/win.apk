@@ -3,48 +3,87 @@ on:
   push:
     branches: [ claude/itsme-arm64-probe ]
   workflow_dispatch: {}
+permissions:
+  contents: write
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 180
+    env:
+      ANDROID_I_WANT_MY_TCG: "yes"
     steps:
       - uses: actions/checkout@v4
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules || true
-          sudo udevadm control --reload-rules || true
-          sudo udevadm trigger --name-match=kvm || true
-          ls -l /dev/kvm || true
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install NDK, CMake, platform-tools
+      - name: Probe arm64 (TCG) with a live telemetry channel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
-          yes | sdkmanager "ndk;26.1.10909125" "cmake;3.22.1" "platform-tools" "platforms;android-34" >/dev/null 2>&1 || true
-          echo "sdk ready"
-      - name: Build probe, run on arm64 emulator, capture scan
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: arm64-v8a
-          target: google_apis
-          ram-size: 4096
-          disk-size: 4096M
-          emulator-boot-timeout: 3600
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel off -no-metrics
-          script: |
-            set -x
-            adb root || true
-            adb wait-for-device
-            cd probe
-            gradle wrapper --gradle-version 8.2 --no-daemon
-            ./gradlew :app:assembleDebug --no-daemon --stacktrace
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
-            adb logcat -c
-            adb shell am start -W -n com.winapkprobe/.MainActivity
+          set -x
+          SDK="$ANDROID_HOME"; export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$SDK/emulator:$PATH"
+          # live channel: a separate clone pushing to branch probe-live, reading commands from probe-cmd
+          LIVE=/tmp/live
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
+          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 || true )
+          CMD_HASH=""
+          emit() {  # $1 = status header
+            {
+              echo "STATUS: $1"
+              echo "UTC: $(date -u +%H:%M:%S)  elapsed: ${ELAPSED:-?}s"
+              echo "--- adb devices ---"; adb devices 2>&1
+              echo "--- boot_completed ---"; adb -s emulator-5554 shell getprop sys.boot_completed 2>&1 | tr -d '\r'
+              echo "--- emulator log tail ---"; tail -n 18 /tmp/emu.log 2>/dev/null
+              echo "--- probe output (if any) ---"; cat /tmp/probe.out 2>/dev/null
+              echo "--- last command output (if any) ---"; cat /tmp/cmd.out 2>/dev/null
+            } > "$LIVE/telemetry.txt"
+            ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
+          }
+          run_pending_cmd() {
+            ( cd "$LIVE" && git fetch -q origin probe-cmd >/dev/null 2>&1 ) || return 0
+            local f="$LIVE/.git/refs/remotes/origin/probe-cmd"
+            local body; body=$( cd "$LIVE" && git show origin/probe-cmd:cmd.sh 2>/dev/null ) || return 0
+            local h; h=$(printf '%s' "$body" | shasum | cut -d' ' -f1)
+            if [ -n "$body" ] && [ "$h" != "$CMD_HASH" ]; then
+              CMD_HASH="$h"
+              echo "=== running pushed command at $(date -u +%H:%M:%S) ===" > /tmp/cmd.out
+              bash -c "$body" >> /tmp/cmd.out 2>&1 || echo "(cmd exit $?)" >> /tmp/cmd.out
+            fi
+          }
+          # SDK packages
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;arm64-v8a" "ndk;26.1.10909125" "cmake;3.22.1" "platforms;android-34" >/dev/null 2>&1 || true
+          # build the probe APK first (independent of the emulator)
+          ( cd probe && gradle wrapper --gradle-version 8.2 --no-daemon >/dev/null 2>&1 && ./gradlew :app:assembleDebug --no-daemon ) > /tmp/build.log 2>&1 || true
+          APK=probe/app/build/outputs/apk/debug/app-debug.apk
+          ls -l "$APK" >> /tmp/build.log 2>&1 || echo "APK BUILD FAILED" >> /tmp/build.log
+          # create AVD + launch emulator with forced software (TCG) emulation
+          echo no | avdmanager create avd -n test -k "system-images;android-34;google_apis;arm64-v8a" --force >/dev/null 2>&1 || true
+          printf 'hw.cpu.ncore=3\nhw.ramSize=4096\n' >> "$HOME/.android/avd/test.avd/config.ini" || true
+          ANDROID_I_WANT_MY_TCG=yes emulator -avd test -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel off -no-metrics > /tmp/emu.log 2>&1 &
+          START=$(date +%s)
+          BOOTED=0
+          for i in $(seq 1 320); do   # up to ~160 min of boot waiting (30s steps)
+            ELAPSED=$(( $(date +%s) - START ))
+            run_pending_cmd
+            bc=$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            if [ "$bc" = "1" ]; then BOOTED=1; emit "BOOTED after ${ELAPSED}s"; break; fi
+            emit "BOOTING (${ELAPSED}s)"
             sleep 30
-            echo "========== WINAPKPROBE RESULTS =========="
-            adb logcat -d | grep WINAPKPROBE || echo "NO PROBE OUTPUT"
-            echo "=========================================="
-            adb shell getprop ro.product.cpu.abi
+          done
+          if [ "$BOOTED" = "1" ]; then
+            adb install -r "$APK" > /tmp/probe.out 2>&1 || echo "install failed" >> /tmp/probe.out
+            adb logcat -c || true
+            adb shell am start -W -n com.winapkprobe/.MainActivity >> /tmp/probe.out 2>&1 || true
+            sleep 40
+            echo "========== WINAPKPROBE ==========" >> /tmp/probe.out
+            adb logcat -d 2>/dev/null | grep WINAPKPROBE >> /tmp/probe.out || echo "NO PROBE OUTPUT" >> /tmp/probe.out
+            echo "abi: $(adb shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')" >> /tmp/probe.out
+            emit "PROBE_DONE"
+          else
+            emit "TIMEOUT: emulator never booted"
+          fi
+          echo "=== final build.log ==="; cat /tmp/build.log
+          echo "=== final probe.out ==="; cat /tmp/probe.out 2>/dev/null
