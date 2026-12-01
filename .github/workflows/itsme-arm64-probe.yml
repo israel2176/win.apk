@@ -23,6 +23,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -x
+          set +e   # long resilient script; transient adb/git failures must not abort it
           SDK="$ANDROID_HOME"; export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$SDK/emulator:$PATH"
           # live channel: a separate clone pushing to branch probe-live, reading commands from probe-cmd
           LIVE=/tmp/live
@@ -52,11 +53,13 @@ jobs:
               bash -c "$body" >> /tmp/cmd.out 2>&1 || echo "(cmd exit $?)" >> /tmp/cmd.out
             fi
           }
+          ELAPSED=0; emit "SETUP: channel up; installing SDK packages"
           # SDK packages
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;arm64-v8a" "ndk;26.1.10909125" "cmake;3.22.1" "platforms;android-34" >/dev/null 2>&1 || true
           # build the probe APK first (independent of the emulator)
           ( cd probe && gradle wrapper --gradle-version 8.2 --no-daemon >/dev/null 2>&1 && ./gradlew :app:assembleDebug --no-daemon ) > /tmp/build.log 2>&1 || true
+          emit "SETUP: building probe APK"
           APK=probe/app/build/outputs/apk/debug/app-debug.apk
           ls -l "$APK" >> /tmp/build.log 2>&1 || echo "APK BUILD FAILED" >> /tmp/build.log
           # create AVD + launch emulator with forced software (TCG) emulation
