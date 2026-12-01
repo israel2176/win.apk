@@ -38,18 +38,22 @@ Process.setExceptionHandler(function (details) {
   return false;
 });
 
+let firstArm = true;
 function arm(base) {
   const addr = base.add(OFF_MATCH);
-  let ok = 0, err = null;
-  const threads = Process.enumerateThreads();
-  threads.forEach(function (th) {
-    try {
-      // frida per-thread hardware breakpoint API
-      th.setHardwareBreakpoint(0, addr);
-      ok++;
-    } catch (e) { err = String(e); }
-  });
-  send({ cap: 'ARM', base: base.toString(), matchAddr: addr.toString(), threads: threads.length, armedOk: ok, err: err });
+  let threads;
+  try { threads = Process.enumerateThreads(); }
+  catch (e) { if (firstArm) send({ cap: 'ARM-ERR', stage: 'enumerateThreads', e: String(e) }); return; }
+  if (firstArm) send({ cap: 'ARM-THREADS', n: threads.length, matchAddr: addr.toString(),
+                       sample: threads.length ? Object.keys(threads[0]).join(',') : '',
+                       hasSetHwBp: threads.length ? (typeof threads[0].setHardwareBreakpoint) : 'none' });
+  let ok = 0, lastErr = null;
+  for (const th of threads) {
+    try { th.setHardwareBreakpoint(0, addr); ok++; }
+    catch (e) { lastErr = String(e); }
+  }
+  if (firstArm) send({ cap: 'ARM', base: base.toString(), armedOk: ok, err: lastErr });
+  firstArm = false;
   armed = ok > 0;
 }
 
