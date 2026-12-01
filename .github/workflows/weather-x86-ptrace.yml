@@ -1,0 +1,150 @@
+name: weather-x86-ptrace
+# One-off probe (issue #229): run Weather XL (com.exovoid.weather.app, a Google
+# pairip-protected app) on a REAL Android (redroid) on a native x86_64 runner,
+# running the SAME x86_64 libpairipcore.so that Win.apk runs, and capture the
+# fork+ptrace exchange that pairip's startup VM performs. On Win.apk the app's
+# clone() returns ENOSYS, the child that would ptrace the parent never runs, and
+# the VM decodes a wrong record and crashes. On a real kernel the child's ptrace
+# succeeds. We trace it from the HOST kernel with bpftrace (redroid shares the
+# host kernel), WITHOUT ptrace-attaching ourselves (which would collide with the
+# app's own single-tracer anti-debug), to see:
+#   - the clone() that forks the child,
+#   - every ptrace() the child makes against the parent: request, target, addr,
+#     data, and the peeked word (sys_exit ret) -- i.e. what it reads from the
+#     parent and what it writes back,
+#   - process_vm_readv/writev (the modern peek/poke), and prctl (PR_SET_PTRACER).
+# Plus the process memory map around libpairipcore, to correlate the addresses.
+# This is host-side compatibility work: we never touch or modify the app.
+on:
+  push:
+    branches: [ claude/weather-x86-ptrace-probe ]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  redroid-x86:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot redroid x86_64, install Weather XL, trace pairip fork+ptrace
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -x; set +e
+          PKG=com.exovoid.weather.app
+          LIVE=/tmp/live
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
+          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
+          A="adb -s 127.0.0.1:5555"
+          emit() {
+            { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
+              echo "--- top activity ---"; $A shell dumpsys activity activities 2>/dev/null | grep -iE "ResumedActivity|$PKG" | tr -d '\r' | head -3;
+              echo "--- pid ---"; $A shell pidof $PKG 2>&1 | tr -d '\r';
+              echo "--- ptrace trace tail ---"; tail -60 /tmp/bpf.log 2>/dev/null;
+              echo "--- out.log tail ---"; tail -40 /tmp/out.log 2>/dev/null; } > "$LIVE/telemetry.txt"
+            ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:weather-x86-live ) || true
+          }
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip jq bpftrace binutils >/dev/null 2>&1
+          bpftrace --version 2>&1 | head -1
+
+          # --- fetch Weather XL 1.5.8.3 x86_64 build (same libpairipcore as Win.apk) ---
+          mkdir -p /tmp/wx && cd /tmp/wx
+          curl -sS --max-time 60 -o v.json \
+            -H "x-cv: 3172501" -H "x-sv: 29" -H "x-abis: x86_64,x86,arm64-v8a" -H "x-gp: 1" \
+            "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=${PKG}"
+          XURL=$(strings -n 8 v.json | grep -o 'https://download.pureapk.com/b/XAPK/[^" ]*' | head -1)
+          [ -z "$XURL" ] && XURL=$(strings -n 8 v.json | grep -o 'https://download.pureapk.com/b/APK/[^" ]*' | head -1)
+          echo "xapk url: ${XURL:0:80}..."
+          curl -sSL --max-time 300 -o app.xapk "$XURL"
+          ls -l app.xapk; unzip -o -q app.xapk -d xapk 2>/dev/null; ls -l xapk/*.apk 2>/dev/null || cp app.xapk xapk/base.apk
+          echo "=== lib ABIs in the fetched apks ===" ; for f in xapk/*.apk; do echo "$f:"; unzip -l "$f" 2>/dev/null | grep -oE "lib/[a-z0-9_-]+/" | sort -u; done
+
+          # --- boot redroid (native x86_64 on this runner) ---
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
+          sudo modprobe ashmem_linux 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+          adb connect 127.0.0.1:5555
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
+            [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+
+          { echo "=== DEVICE ==="; echo "fp=$($A shell getprop ro.build.fingerprint|tr -d '\r')"; \
+            echo "abi=$($A shell getprop ro.product.cpu.abi|tr -d '\r') abilist=$($A shell getprop ro.product.cpu.abilist|tr -d '\r') sdk=$($A shell getprop ro.build.version.sdk|tr -d '\r')"; } > /tmp/out.log
+          cat /tmp/out.log
+
+          # --- start the host-kernel bpftrace BEFORE launching, so we catch the early fork ---
+          # ptrace(request,pid,addr,data); PEEK* return the word in sys_exit ret; POKE* carry it in data.
+          cat > /tmp/trace.bt <<'BT'
+          tracepoint:syscalls:sys_enter_ptrace {
+            @req[tid] = args->request; @tgt[tid] = args->pid; @adr[tid] = args->addr; @dat[tid] = args->data;
+            printf("PTRACE_ENTER t=%llu comm=%s pid=%d tid=%d req=%ld target=%ld addr=0x%lx data=0x%lx\n",
+                   nsecs, comm, pid, tid, args->request, args->pid, args->addr, args->data);
+          }
+          tracepoint:syscalls:sys_exit_ptrace {
+            printf("PTRACE_EXIT  t=%llu comm=%s tid=%d req=%ld target=%ld addr=0x%lx data_in=0x%lx ret=0x%lx\n",
+                   nsecs, comm, tid, @req[tid], @tgt[tid], @adr[tid], @dat[tid], args->ret);
+            delete(@req[tid]); delete(@tgt[tid]); delete(@adr[tid]); delete(@dat[tid]);
+          }
+          tracepoint:syscalls:sys_enter_process_vm_readv {
+            printf("VM_READV  comm=%s pid=%d tid=%d target=%ld liovcnt=%lu riovcnt=%lu\n",
+                   comm, pid, tid, args->pid, args->liovcnt, args->riovcnt);
+          }
+          tracepoint:syscalls:sys_enter_process_vm_writev {
+            printf("VM_WRITEV comm=%s pid=%d tid=%d target=%ld liovcnt=%lu riovcnt=%lu\n",
+                   comm, pid, tid, args->pid, args->liovcnt, args->riovcnt);
+          }
+          tracepoint:syscalls:sys_enter_prctl /args->option==0x59616d61 || args->option==4 || args->option==3 || args->option==0x4b564d41/ {
+            printf("PRCTL comm=%s pid=%d tid=%d option=0x%lx arg2=0x%lx\n", comm, pid, tid, args->option, args->arg2);
+          }
+          tracepoint:syscalls:sys_enter_clone { @cf[tid] = args->clone_flags; }
+          tracepoint:syscalls:sys_exit_clone /(@cf[tid] & 0x10000) == 0/ {
+            if (args->ret > 0) {
+              printf("FORK comm=%s pid=%d tid=%d flags=0x%lx child=%ld\n", comm, pid, tid, @cf[tid], args->ret);
+            }
+            delete(@cf[tid]);
+          }
+          BT
+          sudo bpftrace /tmp/trace.bt > /tmp/bpf.log 2>/tmp/bpf.err &
+          BPFPID=$!
+          sleep 3; echo "=== bpftrace started (pid $BPFPID); err tail:"; tail -5 /tmp/bpf.err
+
+          # install the way a store does: one multi-package session, installer = Play
+          $A install-multiple -r -i com.android.vending /tmp/wx/xapk/*.apk 2>&1 | tr -d '\r' | tail -3 | tee -a /tmp/out.log
+          emit "installed; launching"
+          LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
+          echo "launcher component: $LC" >> /tmp/out.log
+          $A logcat -c
+          $A shell am start -W "$LC" 2>&1 | tr -d '\r' | tail -4 >> /tmp/out.log
+
+          MAPDONE=
+          for i in $(seq 1 30); do
+            PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
+            if [ -n "$PID" ] && [ -z "$MAPDONE" ]; then
+              $A shell "su 0 cat /proc/$PID/maps" 2>/dev/null | tr -d '\r' > /tmp/maps.txt
+              cp /tmp/maps.txt "$LIVE/maps.txt" 2>/dev/null
+              echo "=== app pid=$PID maps lines: $(wc -l < /tmp/maps.txt) ===" >> /tmp/out.log
+              echo "=== libpairipcore + neighbours (addresses the ptrace exchange touches) ===" >> /tmp/out.log
+              grep -n -iE "pairip" /tmp/maps.txt | while read -r ln; do n=${ln%%:*}; sed -n "$((n>3?n-3:1)),$((n+3))p" /tmp/maps.txt; done | head -60 >> /tmp/out.log
+              echo "=== stack / heap / anon regions (candidate peek targets) ===" >> /tmp/out.log
+              grep -iE "\[stack\]|\[heap\]|\[anon" /tmp/maps.txt | head -20 >> /tmp/out.log
+              MAPDONE=1
+            fi
+            $A logcat -d 2>/dev/null | grep -iE "pairip|VMRunner|$PKG|AndroidRuntime: (FATAL|Shutting)|SIGSEGV|libpairipcore|Displayed $PKG|licens|integrity" | tail -20 >> /tmp/out.log
+            emit "watching ($((i*5))s) pid=$PID"
+            sleep 5
+          done
+
+          sudo kill "$BPFPID" 2>/dev/null; sleep 2
+          echo "=== BPFTRACE: ptrace/clone/vm exchange (total lines $(wc -l < /tmp/bpf.log)) ===" >> /tmp/out.log
+          echo "--- clone + prctl ---" >> /tmp/out.log; grep -E "CLONE|PRCTL" /tmp/bpf.log | head -40 >> /tmp/out.log
+          echo "--- ptrace requests by target (the parent app pid) ---" >> /tmp/out.log
+          grep -E "PTRACE_(ENTER|EXIT)" /tmp/bpf.log | head -200 >> /tmp/out.log
+          echo "--- process_vm_readv/writev ---" >> /tmp/out.log; grep -E "VM_READV|VM_WRITEV" /tmp/bpf.log | head -60 >> /tmp/out.log
+          cp /tmp/bpf.log "$LIVE/bpf.log" 2>/dev/null
+          cp /tmp/bpf.err "$LIVE/bpf.err" 2>/dev/null
+          emit "DONE"
+          echo "=== FINAL out.log ==="; cat /tmp/out.log
+          echo "=== FINAL bpf.log (first 300) ==="; head -300 /tmp/bpf.log
