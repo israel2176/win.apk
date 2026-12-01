@@ -131,6 +131,10 @@ struct GuestThread {
 };
 size_t guest_threads(GuestThread* out, size_t max);
 
+// The calling thread's record, pthread_self's answer, which begins as Bionic's pthread_internal_t does
+// (the process's thread list, then the tid): what TLS_SLOT_THREAD_ID holds for arm64 code.
+void* bionic_thread_self();
+
 // set_tid_address(2) for the calling thread: when it ends, 0 is written to `clear_child_tid` and one
 // futex waiter on it woken, as the kernel does (null: nothing). Returns the caller's tid. The raw
 // system call paths (the shim's syscall(), the arm64 bridge's SVCs) come here.

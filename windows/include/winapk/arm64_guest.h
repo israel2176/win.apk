@@ -30,8 +30,9 @@
 //
 // Each host thread that runs guest code gets its own CPU state, a guest stack
 // (4 MiB, or what pthread_create asked for when that is more, up to 64 MiB:
-// set_stack_request) and bionic's TLS slot array (TPIDR_EL0, with the stack
-// guard in slot 5), created on first use and freed when the thread exits.
+// set_stack_request) and bionic's TLS slot array (TPIDR_EL0, with the thread's
+// record in slot 1, bionic_thread_self, and the stack guard in slot 5),
+// created on first use and freed when the thread exits.
 // Guest code runs on that stack, not the host thread's, so the shim's
 // pthread_getattr_np answers it to guest callers (current_guest_stack): Dart,
 // ART and V8 check their sp against the bounds it gives. Guest -> host -> guest
