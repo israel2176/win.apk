@@ -1,0 +1,99 @@
+name: weather-x86-reads
+# Probe (issue #229): on redroid x86_64 (a REAL kernel where pairip runs fine),
+# capture exactly which files/paths the Weather XL process opens/stats at startup
+# -- i.e. what pairip reads to decide the environment is genuine. We compare this
+# to Win.apk's trace (which showed only prctl + /proc/self/maps + libc before the
+# VM diverged) to find the early input that differs. Traced from the HOST kernel
+# with bpftrace (redroid shares it), so no ptrace/TracerPid the app could detect.
+# Also saves the full /proc/<pid>/maps (the Android-shaped map Win.apk must match).
+on:
+  push:
+    branches: [ claude/weather-x86-reads ]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  redroid-reads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot redroid x86_64, trace what Weather XL reads at startup
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -x; set +e
+          PKG=com.exovoid.weather.app
+          LIVE=/tmp/live
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
+          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
+          A="adb -s 127.0.0.1:5555"
+          push_live() {
+            ( cd "$LIVE" && git add -A && git commit -q -m "r $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:weather-x86-reads-live ) || true
+          }
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip jq bpftrace binutils >/dev/null 2>&1
+
+          # fetch the x86_64 build (same libpairipcore Win.apk runs)
+          mkdir -p /tmp/wx && cd /tmp/wx
+          curl -sS --max-time 60 -o v.json -H "x-cv: 3172501" -H "x-sv: 29" \
+            -H "x-abis: x86_64,x86,arm64-v8a" -H "x-gp: 1" \
+            "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=${PKG}"
+          XURL=$(strings -n 8 v.json | grep -o 'https://download.pureapk.com/b/XAPK/[^" ]*' | head -1)
+          [ -z "$XURL" ] && XURL=$(strings -n 8 v.json | grep -o 'https://download.pureapk.com/b/APK/[^" ]*' | head -1)
+          curl -sSL --max-time 300 -o app.xapk "$XURL"; unzip -o -q app.xapk -d xapk 2>/dev/null || cp app.xapk xapk/base.apk
+
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+          adb connect 127.0.0.1:5555
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
+            [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+          $A install-multiple -r -i com.android.vending /tmp/wx/xapk/*.apk 2>&1 | tr -d '\r' | tail -2
+          LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
+
+          # ---- warm-up launch to learn the process comm, then stop ----
+          $A shell am start -W "$LC" >/dev/null 2>&1
+          for i in $(seq 1 20); do PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r'); [ -n "$PID" ] && break; sleep 1; done
+          COMM=$($A shell cat /proc/$PID/comm 2>/dev/null | tr -d '\r')
+          echo "warm pid=$PID comm=[$COMM]"
+          # full Android-shaped maps (the target Win.apk must resemble)
+          $A shell "su 0 cat /proc/$PID/maps" 2>/dev/null | tr -d '\r' > /tmp/maps.txt
+          cp /tmp/maps.txt "$LIVE/redroid-maps.txt"; push_live
+          $A shell am force-stop $PKG; sleep 2
+
+          # ---- start the host-kernel trace filtered to the app's comm, then relaunch ----
+          cat > /tmp/reads.bt <<BT
+          tracepoint:syscalls:sys_enter_openat /comm == "${COMM}"/ {
+            printf("OPEN  tid=%d %s\n", tid, str(args->filename));
+          }
+          tracepoint:syscalls:sys_enter_newfstatat /comm == "${COMM}"/ {
+            printf("STAT  tid=%d %s\n", tid, str(args->filename));
+          }
+          tracepoint:syscalls:sys_enter_readlinkat /comm == "${COMM}"/ {
+            printf("RDLNK tid=%d %s\n", tid, str(args->pathname));
+          }
+          tracepoint:syscalls:sys_enter_openat /str(args->filename) == "/proc/self/maps" || str(args->filename) == "/proc/self/status" || str(args->filename) == "/proc/self/auxv" || str(args->filename) == "/proc/self/cmdline" || str(args->filename) == "/proc/self/smaps"/ {
+            printf("KEYOPEN comm=%s pid=%d tid=%d %s\n", comm, pid, tid, str(args->filename));
+          }
+          BT
+          sudo bpftrace /tmp/reads.bt > /tmp/reads.log 2>/tmp/reads.err &
+          BPFPID=$!
+          sleep 3; echo "bpftrace err:"; tail -5 /tmp/reads.err
+          $A logcat -c
+          $A shell am start -W "$LC" 2>&1 | tr -d '\r' | tail -3
+          for i in $(seq 1 18); do
+            P=$($A shell pidof $PKG 2>/dev/null | tr -d '\r'); echo "t=$((i*5))s pid=$P lines=$(wc -l < /tmp/reads.log 2>/dev/null)"
+            $A logcat -d 2>/dev/null | grep -iE "pairip|VMRunner|Displayed $PKG|SIGSEGV|FATAL" | tail -5
+            cp /tmp/reads.log "$LIVE/reads.log" 2>/dev/null; push_live
+            sleep 5
+          done
+          sudo kill "$BPFPID" 2>/dev/null; sleep 2
+
+          echo "=== REDROID maps: line count + ART/dalvik/pairip/libc regions ==="
+          echo "maps lines: $(wc -l < /tmp/maps.txt)"
+          grep -iE "libart|libdexfile|dalvik|\.oat|\.art|\.vdex|boot-|pairip|libc\.so|libpairip" /tmp/maps.txt | head -40
+          echo "=== what Weather XL opens/stats at startup (dedup, in order) ==="
+          grep -E "^OPEN|^STAT|^RDLNK|^KEYOPEN" /tmp/reads.log | awk '!seen[$0]++' | head -300
+          cp /tmp/reads.log "$LIVE/reads.log" 2>/dev/null; cp /tmp/reads.err "$LIVE/reads.err" 2>/dev/null; push_live
