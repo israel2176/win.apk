@@ -1,0 +1,89 @@
+name: weather-arm64-probe
+# One-off probe (issue #229): run Weather XL (com.exovoid.weather.app, a Google
+# pairip-protected app) on a REAL Android (redroid) on a native ARM64 runner, to
+# capture the Android baseline the Win.apk crash must match:
+#   - that it launches and pairip's startup VM runs without faulting, and
+#   - the process memory map around libpairipcore.so (/proc/<pid>/maps + smaps):
+#     which regions Android has mapped there, so we can see what region the VM
+#     hashes that Win.apk does not present. This is for host-side compatibility
+#     work, not for touching the app.
+on:
+  push:
+    branches: [ claude/weather-arm64-probe ]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  redroid:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot redroid arm64, install Weather XL, capture launch + pairip maps
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -x; set +e
+          PKG=com.exovoid.weather.app
+          LIVE=/tmp/live
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
+          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
+          A="adb -s 127.0.0.1:5555"
+          emit() {
+            { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
+              echo "--- top activity ---"; $A shell dumpsys activity activities 2>/dev/null | grep -iE "ResumedActivity|$PKG" | tr -d '\r' | head -3;
+              echo "--- pid ---"; $A shell pidof $PKG 2>&1 | tr -d '\r';
+              echo "--- out.log tail ---"; tail -40 /tmp/out.log 2>/dev/null; } > "$LIVE/telemetry.txt"
+            ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:weather-live ) || true
+          }
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip jq >/dev/null 2>&1
+
+          # --- fetch Weather XL 1.5.8.3 (base + hdpi split) from the APKPure API ---
+          mkdir -p /tmp/wx && cd /tmp/wx
+          curl -sS --max-time 60 -o v.json \
+            -H "x-cv: 3172501" -H "x-sv: 29" -H "x-abis: arm64-v8a,armeabi-v7a" -H "x-gp: 1" \
+            "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=${PKG}"
+          XURL=$(strings -n 8 v.json | grep -o 'https://download.pureapk.com/b/XAPK/[^" ]*' | head -1)
+          echo "xapk url: ${XURL:0:80}..."
+          curl -sSL --max-time 300 -o app.xapk "$XURL"
+          ls -l app.xapk; unzip -o -q app.xapk -d xapk && ls -l xapk/*.apk
+
+          # --- boot redroid (native arm64 on this runner) ---
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+          adb connect 127.0.0.1:5555
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
+            [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+
+          { echo "=== DEVICE ==="; echo "fp=$($A shell getprop ro.build.fingerprint|tr -d '\r')"; \
+            echo "abi=$($A shell getprop ro.product.cpu.abi|tr -d '\r') sdk=$($A shell getprop ro.build.version.sdk|tr -d '\r')"; } > /tmp/out.log
+
+          # install the app the way a store does: a single multi-package session, installer = Play
+          $A install-multiple -r -i com.android.vending /tmp/wx/xapk/*.apk 2>&1 | tr -d '\r' | tail -2 | tee -a /tmp/out.log
+          emit "installed; launching"
+
+          LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
+          echo "launcher component: $LC" >> /tmp/out.log
+          $A logcat -c
+          $A shell am start -W "$LC" 2>&1 | tr -d '\r' | tail -4 >> /tmp/out.log
+
+          # watch for ~2.5 min: is it alive, did pairip fault, what does logcat say
+          for i in $(seq 1 30); do
+            PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
+            if [ -n "$PID" ] && [ -z "$MAPDONE" ]; then
+              # Android baseline: the memory map around libpairipcore while the VM runs.
+              echo "=== /proc/$PID/maps (pairip + neighbours) ===" >> /tmp/out.log
+              $A shell "su 0 cat /proc/$PID/maps" 2>/dev/null | tr -d '\r' | grep -iE "pairip|libgdx|\[anon|dalvik|\.art|\.oat|\.dex|base\.apk" | head -120 >> /tmp/out.log
+              echo "=== pairipcore smaps regions ===" >> /tmp/out.log
+              $A shell "su 0 sh -c 'grep -A3 pairip /proc/$PID/smaps'" 2>/dev/null | tr -d '\r' | head -80 >> /tmp/out.log
+              MAPDONE=1
+            fi
+            $A logcat -d 2>/dev/null | grep -iE "pairip|VMRunner|$PKG|AndroidRuntime: (FATAL|Shutting)|SIGSEGV|libpairipcore|Displayed $PKG|licens|integrity" | tail -30 >> /tmp/out.log
+            emit "watching ($((i*5))s) pid=$PID"
+            sleep 5
+          done
+          emit "DONE"
+          echo "=== FINAL ==="; cat /tmp/out.log
