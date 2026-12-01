@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Run itsme on redroid (real arm64), live channel
+      - name: Freeze itsme on redroid + scan memory for the protector value
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,33 +24,27 @@ jobs:
           ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
           emit() {
             { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
-              echo "--- itsme pid ---"; adb -s 127.0.0.1:5555 shell pidof be.bmid.itsme 2>&1 | tr -d '\r';
-              echo "--- itsme logcat ---"; cat /tmp/itsme.log 2>/dev/null | tail -45; } > "$LIVE/telemetry.txt"
+              echo "--- itsme pids ---"; adb -s 127.0.0.1:5555 shell 'pidof be.bmid.itsme; ps -A -o PID,NAME | grep bmid' 2>&1 | tr -d '\r';
+              echo "--- scan output ---"; cat /tmp/scan.out 2>/dev/null | tail -40; } > "$LIVE/telemetry.txt"
             ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
           }
-          sudo apt-get update -qq && sudo apt-get install -y -qq adb >/dev/null 2>&1
-          emit "SETUP: downloading itsme + starting redroid"
-          mkdir -p /tmp/itsme && curl -sL --max-time 300 -o /tmp/itsme/itsme.tar "$ITSME_TAR_URL"
-          tar -xf /tmp/itsme/itsme.tar -C /tmp/itsme && ls -l /tmp/itsme
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb python3 >/dev/null 2>&1
+          emit "SETUP"
+          mkdir -p /tmp/itsme && curl -sL --max-time 300 -o /tmp/itsme/itsme.tar "$ITSME_TAR_URL" && tar -xf /tmp/itsme/itsme.tar -C /tmp/itsme
           sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
-          docker run -d --rm --privileged --name redroid -p 5555:5555 redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest > /tmp/dock.out 2>&1
-          cat /tmp/dock.out
+          docker run -d --rm --privileged --name redroid -p 5555:5555 redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
           adb connect 127.0.0.1:5555
-          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; bc=$(adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r'); [ "${bc:-}" = "1" ] && break; emit "BOOTING redroid ($((i*5))s)"; sleep 5; done
-          echo "abi=$(adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi | tr -d '\r')"
-          emit "INSTALLING itsme"
-          adb -s 127.0.0.1:5555 install-multiple -r /tmp/itsme/be.bmid.itsme.apk /tmp/itsme/be.bmid.itsme.config.arm64_v8a.apk /tmp/itsme/be.bmid.itsme.config.xxhdpi.apk 2>&1 | tail -3
-          echo "=== packages ==="; adb -s 127.0.0.1:5555 shell pm list packages | tr -d '\r' | grep itsme
-          COMP=$(adb -s 127.0.0.1:5555 shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER be.bmid.itsme 2>/dev/null | tr -d '\r' | tail -1)
-          echo "launcher component: [$COMP]"
-          [ -z "$COMP" ] && COMP="be.bmid.itsme/be.bmid.bootstrap.impl.ui.BootstrapActivity"
-          adb -s 127.0.0.1:5555 logcat -c
-          echo "=== am start ==="; adb -s 127.0.0.1:5555 shell am start -W -n "$COMP" 2>&1 | tr -d '\r' | tail -5
-          emit "LAUNCHED itsme; watching"
-          for i in $(seq 1 30); do
-            adb -s 127.0.0.1:5555 logcat -d 2>/dev/null | grep -ivE "bluetooth|HwBinder|android.hardware|ActivityManager: Start proc" | grep -iE "itsme|nextauth|AndroidRuntime:|FATAL|EXCEPTION|a4xsignal|libb714|Displayed|SIGSEGV|exitProcess|Caused by|at o\.|at be\.bmid" | tail -80 > /tmp/itsme.log
-            emit "WATCHING ($((i*5))s)"
-            sleep 5
-          done
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; [ "$(adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+          adb -s 127.0.0.1:5555 install-multiple -r /tmp/itsme/*.apk 2>&1 | tail -2
+          # Freeze the app early: launch, then SIGSTOP every be.bmid.itsme process as soon as it appears,
+          # so the protector's written value is caught in memory before the root-check kills it.
+          emit "LAUNCHING + freezing"
+          adb -s 127.0.0.1:5555 shell "( am start -n be.bmid.itsme/be.bmid.bootstrap.impl.ui.BootstrapActivity >/dev/null 2>&1; for n in \$(seq 1 400); do for p in \$(pidof be.bmid.itsme 2>/dev/null) \$(ps -A -o PID,NAME 2>/dev/null | grep bmid | awk '{print \$1}'); do kill -STOP \$p 2>/dev/null; done; done )" &
+          sleep 8
+          PIDS=$(adb -s 127.0.0.1:5555 shell 'ps -A -o PID,NAME | grep bmid' 2>/dev/null | tr -d '\r' | awk '{print $1}')
+          echo "frozen pids: $PIDS"
+          emit "SCANNING pids: $PIDS"
+          : > /tmp/scan.out
+          for p in $PIDS; do echo "===== pid $p =====" >> /tmp/scan.out; python3 probe/scan_mem.py "$p" >> /tmp/scan.out 2>&1; emit "SCANNED $p"; done
           emit "DONE"
-          echo "=== FINAL itsme.log ==="; cat /tmp/itsme.log
+          echo "=== FINAL scan.out ==="; cat /tmp/scan.out
