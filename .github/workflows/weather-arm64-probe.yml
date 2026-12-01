@@ -74,11 +74,24 @@ jobs:
           for i in $(seq 1 30); do
             PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
             if [ -n "$PID" ] && [ -z "$MAPDONE" ]; then
-              # Android baseline: the memory map around libpairipcore while the VM runs.
-              echo "=== /proc/$PID/maps (pairip + neighbours) ===" >> /tmp/out.log
-              $A shell "su 0 cat /proc/$PID/maps" 2>/dev/null | tr -d '\r' | grep -iE "pairip|libgdx|\[anon|dalvik|\.art|\.oat|\.dex|base\.apk" | head -120 >> /tmp/out.log
-              echo "=== pairipcore smaps regions ===" >> /tmp/out.log
-              $A shell "su 0 sh -c 'grep -A3 pairip /proc/$PID/smaps'" 2>/dev/null | tr -d '\r' | head -80 >> /tmp/out.log
+              # Android baseline for the ART-vs-HotSpot gap: the FULL memory map of the
+              # running process, saved whole, plus a focused view of the runtime pieces the
+              # pairip VM relies on that Win.apk (HotSpot, no ART) does not present:
+              # libart.so and the ART runtime libs, boot.oat/boot.art, the app's own
+              # base.apk/.odex/.vdex/.dex and its native lib dir, and libpairipcore itself.
+              $A shell "su 0 cat /proc/$PID/maps" 2>/dev/null | tr -d '\r' > /tmp/maps.txt
+              cp /tmp/maps.txt "$LIVE/maps.txt" 2>/dev/null
+              echo "=== maps line count: $(wc -l < /tmp/maps.txt) ===" >> /tmp/out.log
+              echo "=== ART runtime libs (absent under Win.apk's HotSpot) ===" >> /tmp/out.log
+              grep -iE "libart|libnativehelper|libandroid_runtime|libdexfile|libartbase|libopenjdk|libjavacore|libnativeloader|libsigchain" /tmp/maps.txt | head -40 >> /tmp/out.log
+              echo "=== boot image (oat/art/vdex) ===" >> /tmp/out.log
+              grep -iE "\.oat|\.art|\.vdex|boot-" /tmp/maps.txt | head -60 >> /tmp/out.log
+              echo "=== the app's own code: base.apk / odex / vdex / dex / lib ===" >> /tmp/out.log
+              grep -iE "$PKG|base\.apk|\.odex|\.vdex|\.dex|/oat/|lib/arm64" /tmp/maps.txt | head -60 >> /tmp/out.log
+              echo "=== libpairipcore + immediate neighbours (the region it hashes) ===" >> /tmp/out.log
+              grep -n -iE "pairip" /tmp/maps.txt | while read -r ln; do n=${ln%%:*}; sed -n "$((n>2?n-2:1)),$((n+2))p" /tmp/maps.txt; done | head -40 >> /tmp/out.log
+              echo "=== pairipcore smaps (size/rss of each region) ===" >> /tmp/out.log
+              $A shell "su 0 sh -c 'awk -v IGNORECASE=1 \"/pairip/{p=1} p{print} /VmFlags/{if(p)c++; if(c>=1 && /VmFlags/) p=0}\" /proc/$PID/smaps'" 2>/dev/null | tr -d '\r' | head -80 >> /tmp/out.log
               MAPDONE=1
             fi
             $A logcat -d 2>/dev/null | grep -iE "pairip|VMRunner|$PKG|AndroidRuntime: (FATAL|Shutting)|SIGSEGV|libpairipcore|Displayed $PKG|licens|integrity" | tail -30 >> /tmp/out.log
