@@ -3066,7 +3066,12 @@ every such change is listed here:
   `<clinit>` loads the library that registers its natives by name; `FindClass`
   answered null, and `RegisterNatives(null)` took the JVM down at Booking's
   start (`windows/src/jni_bind.cpp` now throws `NoClassDefFoundError` for a
-  null class instead of passing it on).
+  null class instead of passing it on). `ActivityHost.java`, `Boot.java`:
+  the app's loader is known from when Boot builds it (it was only from just
+  before `Application.onCreate`), as an Android process's is from its start:
+  ITSME's packer loads such a library from its `attachBaseContext`, which
+  fell back to a plain `System.load` whose `JNI_OnLoad` found none of the
+  packer's classes, and the app ended before its first window (GitHub #359).
 - Framework members the most installed apps name and the tree did not have
   (`windows/test/apicheck/ApiCheck.java` over 86 apps from APKPure), each a
   `NoSuchMethodError`, `NoSuchFieldError` or `NoClassDefFoundError` where it
