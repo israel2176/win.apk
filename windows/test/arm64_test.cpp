@@ -261,6 +261,9 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     // AAPCS64's indirect result (x8): mallinfo's struct is written there, and the caller's x0 is left alone.
     check("mallinfo returns its struct through x8 and writes nothing at x0", call0("arm64_mallinfo") == 3,
           std::to_string(call0("arm64_mallinfo")));
+    // <fenv.h> on arm64's 8-byte fenv_t and its values, on the guest's own FPCR and FPSR (#334).
+    check("fenv: arm64's fenv_t and FE_* values on the guest's FPCR/FPSR, nothing written past fenv_t (#334)",
+          call0("arm64_fenv") == 255, std::to_string(call0("arm64_fenv")));
 
     // The bridge converts a va_list by the host function's address: a shim
     // function shared with another name would have that name's calls
