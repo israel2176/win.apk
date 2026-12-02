@@ -6,8 +6,17 @@
 // (the decode already happened with no debugger, so the protector's anti-debug never tripped), then as
 // our very first act HOOK every process-exit path so the license check cannot kill the process, and
 // only then dump every non-null static String field of the app's classes.
+send('DIAG arch=' + Process.arch + ' javaType=' + (typeof Java) +
+     ' javaAvail=' + (typeof Java !== 'undefined' ? Java.available : 'n/a'));
+var tries = 0;
 function waitJava() {
-  if (typeof Java === 'undefined' || !Java.available) { setTimeout(waitJava, 50); return; }
+  if (typeof Java === 'undefined' || !Java.available) {
+    if (++tries % 40 === 0) send('WAITJAVA tries=' + tries + ' javaType=' + (typeof Java));
+    if (tries < 600) setTimeout(waitJava, 50);
+    else send('WAITJAVA GIVEUP javaType=' + (typeof Java));
+    return;
+  }
+  send('JAVA READY after ' + tries + ' tries');
   Java.perform(main);
 }
 function main() {
