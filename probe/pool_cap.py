@@ -10,6 +10,7 @@ PKG = "com.exovoid.weather.app"
 SCRIPT = sys.argv[1] if len(sys.argv) > 1 else "pool_capture.js"
 OUT = sys.argv[2] if len(sys.argv) > 2 else "/tmp/pool.tsv"
 WAIT = int(sys.argv[3]) if len(sys.argv) > 3 else 180
+PID_ARG = int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4].isdigit() else 0  # attach by pid (reliable)
 
 out = open(OUT, "w", encoding="utf-8")
 done = {"v": False}
@@ -34,19 +35,26 @@ def on_message(msg, data):
 def main():
     dev = frida.get_usb_device(timeout=30)
     print("[frida] device:", dev, flush=True)
-    # Attach as fast as possible: the pairip license check exits the process ~3s after launch (no Play
-    # Store on redroid), so we must attach and install the exit hooks before then. Poll quickly.
-    pid = None
-    for _ in range(300):  # up to ~30s, 0.1s steps
-        try:
-            pid = dev.get_process(PKG).pid
-            break
-        except Exception:
+    # Attach by PID (reliable: Android truncates the process name, so get_process(package) misses). The
+    # pairip license check exits the process ~3s after launch (no Play Store on redroid), so we attach
+    # fast and the script installs exit hooks before then.
+    pid = PID_ARG
+    if not pid:
+        for _ in range(300):  # fallback: match by name substring
+            try:
+                for p in dev.enumerate_processes():
+                    if "weather" in p.name.lower() or p.name == PKG:
+                        pid = p.pid
+                        break
+                if pid:
+                    break
+            except Exception:
+                pass
             time.sleep(0.1)
-    if pid is None:
+    if not pid:
         print("[frida] FAILED: process not found", flush=True)
         sys.exit(2)
-    print("[frida] attaching to", PKG, "pid", pid, flush=True)
+    print("[frida] attaching to pid", pid, flush=True)
     session = dev.attach(pid)
     code = open(SCRIPT, "r", encoding="utf-8").read()
     script = session.create_script(code)
