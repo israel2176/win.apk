@@ -8,7 +8,8 @@
 // Manifest.java took for enabled.
 //
 // One parse per file, kept. Where AOSP's parser cannot read the file (a bundle that is not an APK,
-// one split alone, a manifest Android would refuse at install, a JVM with no AOSP resources) there
+// one split alone, a manifest Android would refuse at install, a JVM with no AOSP resources or
+// without the parser's classes, as some tests are) there
 // is none, said once per file in the log, and the caller keeps what it read itself: how this
 // differs from a phone, which would not have installed such a package.
 package com.macapk.loader;
@@ -58,17 +59,6 @@ final class AospManifest {
         return b;
     }
 
-    /** ParsingPackageUtils.parseDefault(ParseInput, File, int flags, List splitPermissions, boolean
-     *  collectCertificates). */
-    private static final java.lang.reflect.Method PARSE_DEFAULT = parseDefault();
-
-    private static java.lang.reflect.Method parseDefault() {
-        for (java.lang.reflect.Method m : ParsingPackageUtils.class.getMethods()) {
-            if (m.getName().equals("parseDefault") && m.getParameterCount() == 5) return m;
-        }
-        throw new IllegalStateException("ParsingPackageUtils.parseDefault");
-    }
-
     // path -> { length, modified, AospManifest or NONE }
     private static final Map<String, Object[]> PARSED = new ConcurrentHashMap<>();
     private static final Object NONE = new Object();
@@ -90,7 +80,10 @@ final class AospManifest {
             // By reflection: the method's signature names PermissionManager.SplitPermissionInfo, and
             // the framework has no PermissionManager for javac to read it from (the list is empty).
             @SuppressWarnings("unchecked")
-            ParseResult<ParsedPackage> r = (ParseResult<ParsedPackage>) PARSE_DEFAULT.invoke(null,
+            ParseResult<ParsedPackage> r = (ParseResult<ParsedPackage>) ParsingPackageUtils.class
+                    .getMethod("parseDefault", android.content.pm.parsing.result.ParseInput.class, File.class,
+                            int.class, List.class, boolean.class)
+                    .invoke(null,
                     ParseTypeImpl.forParsingWithoutPlatformCompat(), f, 0, new ArrayList<>(), false);
             if (r.isError()) why = r.getErrorCode() + " " + r.getErrorMessage();
             else m = new AospManifest(r.getResult());
