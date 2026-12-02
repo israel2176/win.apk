@@ -6,7 +6,8 @@
 // first: android:enabled of the application and of every component, which AOSP resolves when it is
 // a resource (WorkManager's SystemAlarmService is enabled="@bool/..." and disabled on a phone) and
 // Manifest.java took for enabled; then an activity's task affinity, which is the application's
-// when the activity names none.
+// when the activity names none; its configChanges; which of its intent filters are registered
+// (none without an action); and the permissions the package requests.
 //
 // One parse per file, kept. Where AOSP's parser cannot read the file (a bundle that is not an APK,
 // one split alone, a manifest Android would refuse at install, a JVM with no AOSP resources or
@@ -39,6 +40,16 @@ final class AospManifest {
     /** An activity's task affinity as AOSP resolves it: its own, else the application's, else the
      *  package name; null for one it declares empty. */
     private final Map<String, String> taskAffinity = new HashMap<>();
+    /** An activity's configChanges as ActivityInfo holds it on a device: what the manifest names,
+     *  and mcc and mnc unless android:recreateOnConfigChanges asks for them back. */
+    private final Map<String, Integer> configChanges = new HashMap<>();
+    /** The action sets of the intent filters AOSP registered for an activity or a receiver, in
+     *  order: it registers none that has no action. */
+    private final Map<String, List<java.util.Set<String>>> filterActions = new HashMap<>();
+    /** The permissions the package requests, in AOSP's order: those of the manifest that apply at
+     *  this API level, and the ones AOSP adds to an app that targets an older one
+     *  (POST_NOTIFICATIONS below 33, the storage and phone-state ones of the first releases). */
+    private final List<String[]> usesPermissions = new ArrayList<>();  // { name, flags }
     private final String packageName;
 
     private AospManifest(ParsedPackage p) {
@@ -47,10 +58,26 @@ final class AospManifest {
         note(p.getActivities());
         for (com.android.server.pm.pkg.component.ParsedActivity act : p.getActivities()) {
             taskAffinity.put(act.getName(), act.getTaskAffinity());
+            configChanges.put(act.getName(), act.getConfigChanges());
+            noteFilters(act);
+        }
+        for (com.android.server.pm.pkg.component.ParsedActivity r : p.getReceivers()) noteFilters(r);
+        for (com.android.server.pm.pkg.component.ParsedUsesPermission u : p.getUsesPermissions()) {
+            usesPermissions.add(new String[] { u.getName(), Integer.toString(u.getUsesPermissionFlags()) });
         }
         note(p.getReceivers());
         note(p.getServices());
         note(p.getProviders());
+    }
+
+    private void noteFilters(com.android.server.pm.pkg.component.ParsedActivity c) {
+        List<java.util.Set<String>> sets = new ArrayList<>();
+        for (com.android.server.pm.pkg.component.ParsedIntentInfo i : c.getIntents()) {
+            java.util.Set<String> actions = new java.util.HashSet<>();
+            for (int k = 0; k < i.getIntentFilter().countActions(); k++) actions.add(i.getIntentFilter().getAction(k));
+            sets.add(actions);
+        }
+        filterActions.put(c.getName(), sets);
     }
 
     private void note(List<? extends ParsedMainComponent> components) {
@@ -71,6 +98,29 @@ final class AospManifest {
 
     /** That activity's task affinity (above). */
     String taskAffinity(String className) { return taskAffinity.get(className); }
+
+    /** That activity's configChanges (above). */
+    int configChanges(String className) { return configChanges.get(className); }
+
+    /** Which of a component's intent filters, given as their action lists in manifest order, AOSP
+     *  registered: each of AOSP's is matched, in order, with the next that has the same actions.
+     *  Null when the parse has no activity or receiver of this name. */
+    boolean[] registered(String className, List<List<String>> actionsOfEach) {
+        List<java.util.Set<String>> kept = filterActions.get(className);
+        if (kept == null) return null;
+        boolean[] out = new boolean[actionsOfEach.size()];
+        int next = 0;
+        for (int i = 0; i < out.length && next < kept.size(); i++) {
+            if (kept.get(next).equals(new java.util.HashSet<>(actionsOfEach.get(i)))) {
+                out[i] = true;
+                next++;
+            }
+        }
+        return out;
+    }
+
+    /** The requested permissions (above), each { name, usesPermissionFlags }. */
+    List<String[]> usesPermissions() { return usesPermissions; }
 
     // path -> { length, modified, AospManifest or NONE }
     private static final Map<String, Object[]> PARSED = new ConcurrentHashMap<>();
