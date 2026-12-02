@@ -35,32 +35,18 @@ def on_message(msg, data):
 def main():
     dev = frida.get_usb_device(timeout=30)
     print("[frida] device:", dev, flush=True)
-    # Attach by PID (reliable: Android truncates the process name, so get_process(package) misses). The
-    # pairip license check exits the process ~3s after launch (no Play Store on redroid), so we attach
-    # fast and the script installs exit hooks before then.
-    pid = PID_ARG
-    if not pid:
-        for _ in range(300):  # fallback: match by name substring
-            try:
-                for p in dev.enumerate_processes():
-                    if "weather" in p.name.lower() or p.name == PKG:
-                        pid = p.pid
-                        break
-                if pid:
-                    break
-            except Exception:
-                pass
-            time.sleep(0.1)
-    if not pid:
-        print("[frida] FAILED: process not found", flush=True)
-        sys.exit(2)
-    print("[frida] attaching to pid", pid, flush=True)
+    # SPAWN mode: frida controls the app from launch, so the Java bridge is ready and the script installs
+    # its process-exit hooks BEFORE any app code runs -- the pairip license check (no Play Store on
+    # redroid) can no longer kill the process ~3s in, which defeated attach-by-pid (the app died first).
+    pid = dev.spawn([PKG])
+    print("[frida] spawned", PKG, "pid", pid, flush=True)
     session = dev.attach(pid)
     code = open(SCRIPT, "r", encoding="utf-8").read()
     script = session.create_script(code)
     script.on("message", on_message)
     script.load()
-    print("[frida] script loaded; capturing", flush=True)
+    dev.resume(pid)
+    print("[frida] resumed; capturing", flush=True)
     t0 = time.time()
     while time.time() - t0 < WAIT and not done["v"]:
         time.sleep(0.5)

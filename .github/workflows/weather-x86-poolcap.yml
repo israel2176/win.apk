@@ -77,12 +77,10 @@ jobs:
           $A shell am force-stop $PKG; $A shell logcat -c
           ( for k in $(seq 1 25); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
           EMPID=$!
-          $A shell am start "$LC" 2>&1 | tr -d '\r' | tail -2
-          # Grab the pid the instant it appears, then attach by pid (name is truncated on Android).
-          WPID=""
-          for i in $(seq 1 50); do WPID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}'); [ -n "$WPID" ] && break; sleep 0.1; done
-          echo "weather pid=$WPID"
-          python3 /tmp/pool_cap.py /tmp/pool_capture.js /tmp/pool.tsv 160 "$WPID" > /tmp/cap.log 2>&1
+          # frida SPAWNS the app (controls it from launch): the script installs exit hooks before the
+          # license check can kill the process, the Java bridge is ready, and the pool decodes, then we
+          # dump it. (The fork/ptrace anti-debug is NOT what poisons the decode -- proven on Win.apk.)
+          python3 /tmp/pool_cap.py /tmp/pool_capture.js /tmp/pool.tsv 160 > /tmp/cap.log 2>&1
           kill $EMPID 2>/dev/null
           echo "=== logcat (pairip/firebase/crash) ==="; $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|exovoid|BLOCKED" | tail -30
           echo "=== CAP LOG ==="; cat /tmp/cap.log

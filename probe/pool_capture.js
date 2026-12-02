@@ -6,7 +6,11 @@
 // (the decode already happened with no debugger, so the protector's anti-debug never tripped), then as
 // our very first act HOOK every process-exit path so the license check cannot kill the process, and
 // only then dump every non-null static String field of the app's classes.
-Java.perform(function () {
+function waitJava() {
+  if (typeof Java === 'undefined' || !Java.available) { setTimeout(waitJava, 50); return; }
+  Java.perform(main);
+}
+function main() {
   // 1) Keep the process alive: neutralize the license-check exit paths (the pool is already decoded).
   function noop(clazz, method, argsig) {
     try {
@@ -73,4 +77,6 @@ Java.perform(function () {
     });
   }
   setTimeout(doCapture, 5000);
-});
+}
+waitJava();
+
