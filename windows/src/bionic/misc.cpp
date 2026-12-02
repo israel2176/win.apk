@@ -2810,6 +2810,14 @@ WINAPK_GUEST_ABI void g_void0() {}
 // address, and with vsyslog on g_void0 it read every no-op call's third argument as one (openlog("libc++abi",
 // 0, 0) in libc++abi's abort path: a read of 0x18, a crash in the host instead of the abort).
 WINAPK_GUEST_ABI void g_vsyslog(int, const char*, void*) {}
+// setlogmask, as Bionic keeps it: the mask of priorities syslog logs, 0xff at first; 0 only asks.
+// (syslog itself writes nothing here yet.)
+WINAPK_GUEST_ABI int g_setlogmask(int new_mask) {
+    static std::atomic<int> mask{0xff};
+    const int old = mask.load();
+    if (new_mask != 0) mask.store(new_mask);
+    return old;
+}
 WINAPK_GUEST_ABI void g_android_set_abort_message(const char* message) { set_abort_message(message); }
 // The real-time signals an app may use: Bionic keeps the first four for itself (32..35).
 WINAPK_GUEST_ABI int g_sigrtmin() { return 36; }
@@ -2902,6 +2910,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("closelog", g_void0),
     WINAPK_SHIM("syslog", g_void0),
     WINAPK_SHIM("vsyslog", g_vsyslog),
+    WINAPK_SHIM("setlogmask", g_setlogmask),
     WINAPK_SHIM("android_set_abort_message", g_android_set_abort_message),
     WINAPK_SHIM("tsearch", g_tsearch),
     WINAPK_SHIM("tfind", g_tfind),

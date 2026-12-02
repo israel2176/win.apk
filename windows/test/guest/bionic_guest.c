@@ -1253,6 +1253,52 @@ static void test_wide_stdio(const char* dir) {
     }
 }
 
+// lfind, lsearch, wcscasecmp, setlogmask, setlinebuf: as Bionic's sources have them.
+void* lfind(const void*, const void*, size_t*, size_t, int (*)(const void*, const void*));
+void* lsearch(const void*, void*, size_t*, size_t, int (*)(const void*, const void*));
+int wcscasecmp(const wchar_t*, const wchar_t*);
+int wcsncasecmp(const wchar_t*, const wchar_t*, size_t);
+int setlogmask(int);
+int setlinebuf(FILE*);
+
+static int int_differs(const void* a, const void* b) { return *(const int*)a != *(const int*)b; }
+
+static void test_search_and_small_libc(const char* dir) {
+    int table[5] = {7, 3, 9, 0, 0};
+    size_t n = 3;
+    int key = 9;
+    check("lfind finds the element", lfind(&key, table, &n, sizeof(int), int_differs) == &table[2] && n == 3, 0);
+    key = 4;
+    check("lfind of a missing key is NULL", lfind(&key, table, &n, sizeof(int), int_differs) == 0 && n == 3, 0);
+    check("lsearch appends a missing key and counts it",
+          lsearch(&key, table, &n, sizeof(int), int_differs) == &table[3] && n == 4 && table[3] == 4, 0);
+    check("lsearch of a key that is there adds nothing",
+          lsearch(&key, table, &n, sizeof(int), int_differs) == &table[3] && n == 4, 0);
+
+    static const wchar_t upper[] = {'A', 'b', 'C', 0};
+    static const wchar_t lower[] = {'a', 'B', 'c', 0};
+    static const wchar_t other[] = {'a', 'b', 'd', 0};
+    check("wcscasecmp ignores case", wcscasecmp(upper, lower) == 0, 0);
+    check("wcscasecmp orders by the lowered characters", wcscasecmp(upper, other) < 0 && wcscasecmp(other, upper) > 0, 0);
+    check("wcsncasecmp stops at n", wcsncasecmp(upper, other, 2) == 0 && wcsncasecmp(upper, other, 0) == 0, 0);
+
+    check("setlogmask starts at 0xff and 0 only asks", setlogmask(0) == 0xff && setlogmask(0) == 0xff, 0);
+    check("setlogmask returns the old mask", setlogmask(0x3f) == 0xff && setlogmask(0xff) == 0x3f, 0);
+
+    char path[512];
+    snprintf(path, sizeof path, "%s/linebuf.txt", dir);
+    FILE* f = fopen(path, "w");
+    if (f) {
+        check("setlinebuf succeeds", setlinebuf(f) == 0, 0);
+        fputs("line\n", f);
+        FILE* r = fopen(path, "r");
+        char line[16] = {0};
+        if (r) { fgets(line, sizeof line, r); fclose(r); }
+        check_str("a line-buffered stream's line is out at its end", line, "line\n");
+        fclose(f);
+    }
+}
+
 static void test_zlib(const char* dir) {
     static const unsigned char nine[] = "123456789";
     check("crc32(\"123456789\") is CBF43926", crc32(0, nine, 9) == 0xcbf43926UL, 0);
@@ -3047,6 +3093,7 @@ EXPORT int bionic_test(const char* dir) {
     test_looper();
     test_files(dir);
     test_wide_stdio(dir);
+    test_search_and_small_libc(dir);
     test_at_and_cacerts(dir);
     test_zlib(dir);
     test_rand48_statfs_getopt(dir);

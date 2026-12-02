@@ -2536,6 +2536,13 @@ WINAPK_GUEST_ABI int g_setvbuf(void* f, char* buf, int mode, size_t n) {
     return std::setvbuf(host_file(f), buf, crt, (crt == _IONBF || n >= 2) ? n : 2);
 }
 WINAPK_GUEST_ABI void g_setbuf(void* f, char* buf) { std::setbuf(host_file(f), buf); }
+// Bionic: setbuffer is setvbuf with the buffer or none; setlinebuf is setvbuf(_IOLBF). The C runtime
+// here has no line buffering (it takes _IOLBF for full buffering), so a line-buffered stream is
+// unbuffered: every line is out by its end, as asked, and so is every part of one.
+WINAPK_GUEST_ABI void g_setbuffer(void* f, char* buf, int size) {
+    g_setvbuf(f, buf, buf ? 0 : 2, static_cast<size_t>(size));
+}
+WINAPK_GUEST_ABI int g_setlinebuf(void* f) { return std::setvbuf(host_file(f), nullptr, _IONBF, 0); }
 WINAPK_GUEST_ABI FILE* g_tmpfile() { return std::tmpfile(); }
 WINAPK_GUEST_ABI void g_perror(const char* s) {
     std::fprintf(stderr, "%s%s%s\n", s ? s : "", s && *s ? ": " : "", errno_text(*guest_errno()));
@@ -3002,6 +3009,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("fileno", g_fileno),
     WINAPK_SHIM("setvbuf", g_setvbuf),
     WINAPK_SHIM("setbuf", g_setbuf),
+    WINAPK_SHIM("setbuffer", g_setbuffer),
+    WINAPK_SHIM("setlinebuf", g_setlinebuf),
     WINAPK_SHIM("tmpfile", g_tmpfile),
     WINAPK_SHIM("tmpfile64", g_tmpfile),
     // The _unlocked forms (a stream's lock is the CRT's own). Missing, getc_unlocked answered 0 for

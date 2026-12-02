@@ -189,8 +189,14 @@ Each step is small, has a test, and changes one layer.
 
 M1 has begun: `swprintf` and `vswprintf` (gap 4), `fgetwc`, `getwc` and
 `ungetwc` (gap 7), `flockfile` and `funlockfile` (gap 12) are in the shim, as
-Bionic's own sources have them, with 13 checks in `test/guest/bionic_guest.c`;
-of the 33 libc symbols the corpus imports and the shim lacked, 26 are left.
+Bionic's own sources have them; then `lfind` (and `lsearch`), `wcscasecmp`
+and `wcsncasecmp`, `setlinebuf` (and `setbuffer`) and `setlogmask`. 24 checks
+in `test/guest/bionic_guest.c`, run on Windows by CI and under Wine here
+(`windows/test/run_poc_wine.sh`'s setup). Of the 33 libc symbols the corpus
+imports and the shim lacked, 21 are left: the user, group, service, protocol
+and mount databases (13), `daemon`, `setgroups`, `initgroups`, `wcwidth`,
+`grantpt`, `res_init`, `sched_setscheduler`, `tmpnam` and `tempnam`,
+`close_range`.
 
 M1 needs none of the others. M0 and M2 are what turn "behaves like Android"
 from a rule into a number.

@@ -325,6 +325,24 @@ WINAPK_GUEST_ABI void* g_bsearch(const void* key, const void* base, size_t n, si
     return r;
 }
 
+// lfind and lsearch (Bionic's: OpenBSD's lsearch.c): a linear search with the guest's comparator,
+// key first; lsearch appends the key when it is not there and counts it.
+WINAPK_GUEST_ABI void* g_lfind(const void* key, const void* base, size_t* nelp, size_t width, GuestCompare cmp) {
+    const char* end = static_cast<const char*>(base) + *nelp * width;
+    for (const char* element = static_cast<const char*>(base); element < end; element += width) {
+        if (!cmp(key, element)) return const_cast<char*>(element);
+    }
+    return nullptr;
+}
+WINAPK_GUEST_ABI void* g_lsearch(const void* key, void* base, size_t* nelp, size_t width, GuestCompare cmp) {
+    void* element = g_lfind(key, base, nelp, width, cmp);
+    if (!element) {
+        element = std::memmove(static_cast<char*>(base) + *nelp * width, key, width);
+        *nelp += 1;
+    }
+    return element;
+}
+
 using bionic::ShimSymbol;
 using bionic::ShimTable;
 
@@ -340,6 +358,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("pvalloc", g_valloc),
     WINAPK_SHIM("malloc_usable_size", g_malloc_usable_size),
     WINAPK_SHIM("bsearch", g_bsearch),
+    WINAPK_SHIM("lfind", g_lfind),
+    WINAPK_SHIM("lsearch", g_lsearch),
     WINAPK_SHIM("memcpy", g_memcpy),
     WINAPK_SHIM("memmove", g_memmove),
     WINAPK_SHIM("memset", g_memset),
