@@ -1291,7 +1291,8 @@ jobs:
           # A2DP and HEADSET (BluetoothAudioProfiles) over a stand-in for Windows, on a plain JVM: a paired
           # headset Windows has connected makes getProfileConnectionState CONNECTED, getProfileProxy delivers
           # BluetoothA2dp / BluetoothHeadset with the connected devices, BLUETOOTH_CONNECT and the adapter
-          # state rules, connect/disconnect by reflection answer false, Windows' list cached.
+          # state rules, connect/disconnect by reflection answer false, Windows' list cached, and the
+          # broadcasts a device sends when a headset connects or goes (ACL, adapter, profiles, active device).
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bt-audio-test windows/test/java/android/bluetooth/BluetoothAudioProfilesTest.java

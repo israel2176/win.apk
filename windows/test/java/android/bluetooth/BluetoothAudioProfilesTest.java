@@ -27,6 +27,8 @@ public class BluetoothAudioProfilesTest {
         boolean enabled = true, connect = true;
         String[] connected = new String[0];
         int reads;
+        final List<android.content.Intent> sent = new ArrayList<>();
+        @Override public void sendBroadcast(android.content.Intent intent) { sent.add(intent); }
         @Override public boolean enabled() { return enabled; }
         @Override public boolean canConnect() { return connect; }
         @Override public String[] connectedAudio() {
@@ -65,6 +67,7 @@ public class BluetoothAudioProfilesTest {
         BluetoothAudioProfiles.sHost = host;
         BluetoothAudioProfiles.sTtlMs = 0;
         BluetoothAudioProfiles.sPost = Runnable::run;
+        BluetoothAudioProfiles.sPollMs = 0;
         BluetoothAdapter adapter = new BluetoothAdapter();
         android.content.Context context = new android.content.ContextWrapper(null);
 
@@ -109,6 +112,9 @@ public class BluetoothAudioProfilesTest {
         check("A2DP disconnect (reflection)", invoke(a2dp, "disconnect"), false);
         check("HEADSET connect (reflection)", invoke(headset, "connect"), false);
         check("isA2dpPlaying", a2dp.isA2dpPlaying(adapter.getRemoteDevice(EARBUDS)), false);
+        check("A2DP active device (reflection)", address(invoke0(a2dp, "getActiveDevice")), EARBUDS);
+        check("earbuds isConnected", adapter.getRemoteDevice(EARBUDS).isConnected(), true);
+        check("unknown device isConnected", adapter.getRemoteDevice("11:22:33:44:55:66").isConnected(), false);
 
         System.out.println("no BLUETOOTH_CONNECT");
         host.connect = false;
@@ -133,6 +139,45 @@ public class BluetoothAudioProfilesTest {
         check("A2DP", adapter.getProfileConnectionState(BluetoothProfile.A2DP), BluetoothProfile.STATE_DISCONNECTED);
         check("proxy getConnectedDevices", addresses(a2dp.getConnectedDevices()), "");
 
+        System.out.println("broadcasts: connect, add a profile, disconnect");
+        host.connected = new String[0];
+        host.sent.clear();
+        BluetoothAudioProfiles.poll();  // baseline: nothing
+        check("baseline sends nothing", host.sent.size(), 0);
+        host.connected = new String[] {"1MORE ComfoBuds", EARBUDS, "2360324", String.valueOf(A2DP_BIT)};
+        BluetoothAudioProfiles.poll();
+        check("on connect", events(host.sent),
+                "ACL_CONNECTED " + EARBUDS + "; adapter " + EARBUDS + " 0->2; "
+                + "a2dp " + EARBUDS + " 0->1; a2dp " + EARBUDS + " 1->2; a2dp-active " + EARBUDS);
+        host.sent.clear();
+        BluetoothAudioProfiles.poll();
+        check("no change sends nothing", host.sent.size(), 0);
+        host.connected = new String[] {"1MORE ComfoBuds", EARBUDS, "2360324", String.valueOf(A2DP_BIT | HEADSET_BIT)};
+        BluetoothAudioProfiles.poll();
+        check("hands-free added", events(host.sent), "headset " + EARBUDS + " 0->1; headset " + EARBUDS + " 1->2; "
+                + "headset-active " + EARBUDS);
+        host.sent.clear();
+        host.connected = new String[0];
+        BluetoothAudioProfiles.poll();
+        check("on disconnect", events(host.sent),
+                "a2dp " + EARBUDS + " 2->3; a2dp " + EARBUDS + " 3->0; headset " + EARBUDS + " 2->3; headset "
+                + EARBUDS + " 3->0; ACL_DISCONNECTED " + EARBUDS + "; adapter " + EARBUDS + " 2->0; "
+                + "a2dp-active none; headset-active none");
+        host.sent.clear();
+        host.connect = false;
+        host.connected = new String[] {"Speaker", SPEAKER, "0", String.valueOf(A2DP_BIT)};
+        BluetoothAudioProfiles.poll();
+        check("no broadcasts without BLUETOOTH_CONNECT", host.sent.size(), 0);
+        host.connect = true;
+        host.connected = new String[0];
+        BluetoothAudioProfiles.poll();
+        host.sent.clear();
+        host.enabled = false;
+        host.connected = new String[] {"Speaker", SPEAKER, "0", String.valueOf(A2DP_BIT)};
+        BluetoothAudioProfiles.poll();
+        check("none with the adapter off", host.sent.size(), 0);
+        host.enabled = true;
+
         System.out.println("cache");
         host.connected = new String[] {"Speaker", SPEAKER, "0", String.valueOf(A2DP_BIT)};
         BluetoothAudioProfiles.sTtlMs = 60_000;
@@ -143,6 +188,42 @@ public class BluetoothAudioProfilesTest {
 
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    static String address(Object device) {
+        return device instanceof BluetoothDevice ? ((BluetoothDevice) device).getAddress() : String.valueOf(device);
+    }
+
+    static String events(List<android.content.Intent> sent) {
+        StringBuilder b = new StringBuilder();
+        for (android.content.Intent i : sent) {
+            String a = i.getAction();
+            Object d = i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+            String dev = d instanceof BluetoothDevice ? ((BluetoothDevice) d).getAddress() : "none";
+            String e;
+            if (a.equals(BluetoothDevice.ACTION_ACL_CONNECTED)) e = "ACL_CONNECTED " + dev;
+            else if (a.equals(BluetoothDevice.ACTION_ACL_DISCONNECTED)) e = "ACL_DISCONNECTED " + dev;
+            else if (a.equals(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)) e = "adapter " + dev + " "
+                    + i.getIntExtra(BluetoothAdapter.EXTRA_PREVIOUS_CONNECTION_STATE, -1) + "->"
+                    + i.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, -1);
+            else if (a.equals(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)) e = "a2dp " + dev + " "
+                    + i.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1) + "->" + i.getIntExtra(BluetoothProfile.EXTRA_STATE, -1);
+            else if (a.equals(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)) e = "headset " + dev + " "
+                    + i.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1) + "->" + i.getIntExtra(BluetoothProfile.EXTRA_STATE, -1);
+            else if (a.equals(BluetoothAudioProfiles.A2DP_ACTIVE_DEVICE_CHANGED)) e = "a2dp-active " + dev;
+            else if (a.equals(BluetoothAudioProfiles.HEADSET_ACTIVE_DEVICE_CHANGED)) e = "headset-active " + dev;
+            else e = a;
+            b.append(b.length() == 0 ? "" : "; ").append(e);
+        }
+        return b.toString();
+    }
+
+    static Object invoke0(Object proxy, String name) {
+        try {
+            return proxy.getClass().getMethod(name).invoke(proxy);
+        } catch (ReflectiveOperationException e) {
+            return e.getClass().getSimpleName();
+        }
     }
 
     static Object invoke(Object proxy, String name) {

@@ -35,6 +35,12 @@ public final class BluetoothA2dp implements BluetoothProfile {
     /** False: Windows does not say whether it is streaming to the device. */
     public boolean isA2dpPlaying(BluetoothDevice device) { return false; }
 
+    /** AOSP getActiveDevice(), hidden; apps call it by reflection: the
+     *  device audio goes to, here the first one Windows has connected. */
+    public BluetoothDevice getActiveDevice() {
+        return BluetoothAudioProfiles.activeDevice(A2DP, "getActiveDevice");
+    }
+
     @Override public int getConnectionState(BluetoothDevice device) {
         return BluetoothAudioProfiles.state(A2DP, device, "getConnectionState");
     }

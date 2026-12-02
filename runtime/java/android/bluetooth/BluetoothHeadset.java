@@ -62,6 +62,12 @@ public final class BluetoothHeadset implements BluetoothProfile {
         return false;
     }
 
+    /** AOSP getActiveDevice(), hidden; apps call it by reflection: the
+     *  device audio goes to, here the first one Windows has connected. */
+    public BluetoothDevice getActiveDevice() {
+        return BluetoothAudioProfiles.activeDevice(HEADSET, "getActiveDevice");
+    }
+
     @Override public int getConnectionState(BluetoothDevice device) {
         return BluetoothAudioProfiles.state(HEADSET, device, "getConnectionState");
     }
