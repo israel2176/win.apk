@@ -1299,6 +1299,78 @@ static void test_search_and_small_libc(const char* dir) {
     }
 }
 
+// Users and groups, as Bionic's grp_pwd.cpp answers them (and its tests/grp_pwd_test.cpp expects).
+struct passwd { char* pw_name; char* pw_passwd; unsigned pw_uid; unsigned pw_gid; char* pw_gecos; char* pw_dir; char* pw_shell; };
+struct group { char* gr_name; char* gr_passwd; unsigned gr_gid; char** gr_mem; };
+struct passwd* getpwnam(const char*);
+struct passwd* getpwuid(unsigned);
+int getpwnam_r(const char*, struct passwd*, char*, size_t, struct passwd**);
+int getpwuid_r(unsigned, struct passwd*, char*, size_t, struct passwd**);
+struct group* getgrnam(const char*);
+struct group* getgrgid(unsigned);
+int getgrnam_r(const char*, struct group*, char*, size_t, struct group**);
+int getgrouplist(const char*, unsigned, unsigned*, int*);
+
+static int pw_is(const struct passwd* p, const char* name, unsigned uid, const char* dir) {
+    return p && !strcmp(p->pw_name, name) && p->pw_uid == uid && p->pw_gid == uid && !strcmp(p->pw_dir, dir) &&
+           !strcmp(p->pw_shell, "/bin/sh") && p->pw_passwd == 0 && p->pw_gecos == 0;
+}
+
+static void test_users_and_groups(void) {
+    check("getpwuid(0) is root, at home in /", pw_is(getpwuid(0), "root", 0, "/"), 0);
+    check("getpwnam(system) is uid 1000", pw_is(getpwnam("system"), "system", 1000, "/"), 0);
+    check("getpwnam(mediacodec) keeps its old spelling", pw_is(getpwnam("mediacodec"), "mediacodec", 1046, "/"), 0);
+    check("getpwuid(10123) is u0_a123, at home in /data", pw_is(getpwuid(10123), "u0_a123", 10123, "/data"), 0);
+    check("getpwnam(u0_a0) is uid 10000", pw_is(getpwnam("u0_a0"), "u0_a0", 10000, "/data"), 0);
+    check("getpwnam(u1_a5) is a second user's app", pw_is(getpwnam("u1_a5"), "u1_a5", 110005, "/data"), 0);
+    check("getpwnam(u0_i1) is an isolated process", pw_is(getpwnam("u0_i1"), "u0_i1", 90001, "/data"), 0);
+    check("getpwnam(u1_system) is the second user's system", pw_is(getpwnam("u1_system"), "u1_system", 101000, "/"), 0);
+    *__errno() = 0;
+    check("getpwnam(u1_root): no such user, ENOENT", getpwnam("u1_root") == 0 && *__errno() == 2, 0);
+    *__errno() = 0;
+    check("getpwnam of an unknown name: NULL, ENOENT", getpwnam("nosuchuser") == 0 && *__errno() == 2, 0);
+    *__errno() = 0;
+    check("getpwuid of a group-only id: NULL, ENOENT", getpwuid(20005) == 0 && *__errno() == 2, 0);
+
+    struct passwd pw;
+    struct passwd* found = &pw;
+    char small[64], buf[256];
+    *__errno() = 7;
+    check("getpwnam_r into a small buffer: ERANGE, no result, errno kept",
+          getpwnam_r("root", &pw, small, sizeof small, &found) == 34 && found == 0 && *__errno() == 7, 0);
+    check("getpwnam_r(u0_a7)", getpwnam_r("u0_a7", &pw, buf, sizeof buf, &found) == 0 && found == &pw &&
+                                   pw_is(&pw, "u0_a7", 10007, "/data"), 0);
+    check("getpwuid_r(1000)", getpwuid_r(1000, &pw, buf, sizeof buf, &found) == 0 && found == &pw &&
+                                  pw_is(&pw, "system", 1000, "/"), 0);
+    check("getpwnam_r of an unknown name: ENOENT, no result",
+          getpwnam_r("nosuchuser", &pw, buf, sizeof buf, &found) == 2 && found == 0, 0);
+
+    struct group* g = getgrnam("inet");
+    check("getgrnam(inet) is gid 3003, its one member itself",
+          g && g->gr_gid == 3003 && !strcmp(g->gr_name, "inet") && g->gr_mem && g->gr_mem[0] == g->gr_name &&
+              g->gr_mem[1] == 0, 0);
+    g = getgrnam("u0_a5_cache");
+    check("getgrnam(u0_a5_cache) is the app's cache group", g && g->gr_gid == 20005, 0);
+    g = getgrnam("all_a5");
+    check("getgrnam(all_a5) is the shared group", g && g->gr_gid == 50005, 0);
+    g = getgrgid(50005);
+    check("getgrgid(50005) is all_a5", g && !strcmp(g->gr_name, "all_a5"), 0);
+    g = getgrgid(140007);
+    check("getgrgid(140007) is u1_a7_ext_cache", g && !strcmp(g->gr_name, "u1_a7_ext_cache"), 0);
+    *__errno() = 0;
+    check("getgrnam(u0_a5_cache) is no user: getpwnam is NULL", getpwnam("u0_a5_cache") == 0 && *__errno() == 2, 0);
+    struct group gr;
+    struct group* gfound = &gr;
+    check("getgrnam_r(system)", getgrnam_r("system", &gr, buf, sizeof buf, &gfound) == 0 && gfound == &gr &&
+                                    gr.gr_gid == 1000, 0);
+    unsigned groups[2] = {0, 0};
+    int n = 2;
+    check("getgrouplist: the one group passed in", getgrouplist("u0_a7", 10007, groups, &n) == 1 && n == 1 &&
+                                                       groups[0] == 10007, 0);
+    n = 0;
+    check("getgrouplist with no room: -1 and the count needed", getgrouplist("u0_a7", 10007, groups, &n) == -1 && n == 1, 0);
+}
+
 static void test_zlib(const char* dir) {
     static const unsigned char nine[] = "123456789";
     check("crc32(\"123456789\") is CBF43926", crc32(0, nine, 9) == 0xcbf43926UL, 0);
@@ -3094,6 +3166,7 @@ EXPORT int bionic_test(const char* dir) {
     test_files(dir);
     test_wide_stdio(dir);
     test_search_and_small_libc(dir);
+    test_users_and_groups();
     test_at_and_cacerts(dir);
     test_zlib(dir);
     test_rand48_statfs_getopt(dir);

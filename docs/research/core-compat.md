@@ -192,11 +192,16 @@ M1 has begun: `swprintf` and `vswprintf` (gap 4), `fgetwc`, `getwc` and
 Bionic's own sources have them; then `lfind` (and `lsearch`), `wcscasecmp`
 and `wcsncasecmp`, `setlinebuf` (and `setbuffer`) and `setlogmask`. 24 checks
 in `test/guest/bionic_guest.c`, run on Windows by CI and under Wine here
-(`windows/test/run_poc_wine.sh`'s setup). Of the 33 libc symbols the corpus
-imports and the shim lacked, 21 are left: the user, group, service, protocol
-and mount databases (13), `daemon`, `setgroups`, `initgroups`, `wcwidth`,
-`grantpt`, `res_init`, `sched_setscheduler`, `tmpnam` and `tempnam`,
-`close_range`.
+(`windows/test/run_poc_wine.sh`'s setup). Then users and groups as Bionic's
+`grp_pwd.cpp` answers them (`getpwnam`, `getgrnam`, `getgrgid`, the `_r`
+forms, `getgrouplist`), with Android's own ids by name
+(`src/bionic/android_ids.inc`, from `android_filesystem_config.h`); the
+`getpwuid` the shim had named a system user `uid_<n>`, put every home in
+`/data` and the shell in `/system/bin/sh`. 48 checks in all. Of the 33 libc
+symbols the corpus imports and the shim lacked, 19 are left: the service,
+protocol, host, network and mount databases (11), `daemon`, `setgroups`,
+`initgroups`, `wcwidth`, `grantpt`, `res_init`, `sched_setscheduler`,
+`tmpnam` and `tempnam`, `close_range`.
 
 M1 needs none of the others. M0 and M2 are what turn "behaves like Android"
 from a rule into a number.

@@ -2260,9 +2260,16 @@ WINAPK_GUEST_ABI int g_sched_getscheduler(int) { return 0; }
 WINAPK_GUEST_ABI int g_sched_get_priority_min(int policy) { return policy == 1 || policy == 2 ? 1 : 0; }
 WINAPK_GUEST_ABI int g_sched_get_priority_max(int policy) { return policy == 1 || policy == 2 ? 99 : 0; }
 
-// getpwuid(_r): the app's own user, as Android names it (u0_a<n> for uid
-// 10000+n; android.os.Process.getUidForName agrees). Bionic's LP64 struct
-// passwd: pw_name, pw_passwd, pw_uid, pw_gid, pw_gecos, pw_dir, pw_shell.
+// ---- users and groups: getpwnam, getpwuid, getgrnam, getgrgid and their _r forms ----
+//
+// Bionic's (libc/bionic/grp_pwd.cpp), which reads no /etc/passwd: Android's own ids by name
+// (android_ids.inc), and an app's id as u<user>_a<n> (uid 10000+n of that user), u<user>_i<n> for
+// an isolated process, and for groups the cache, external and shared ones (u0_a5_cache, all_a5).
+// A system user's home is "/", an app's "/data", the shell "/bin/sh"; the passwd's password and
+// gecos are null. No entry is null with ENOENT; the _r forms return the error and keep errno, and
+// fail with ERANGE when the buffer cannot hold Bionic's own state (152 bytes for a user, 88 for a
+// group, aligned). A device's vendor-defined ids (/vendor/etc/passwd, the OEM ranges) are none here.
+// Bionic's LP64 structs.
 struct GuestPasswd {
     char* pw_name;
     char* pw_passwd;
@@ -2272,40 +2279,264 @@ struct GuestPasswd {
     char* pw_dir;
     char* pw_shell;
 };
-int fill_passwd(uint32_t uid, GuestPasswd* pwd, char* buf, size_t buflen) {
-    char name[32];
-    if (uid >= 10000 && uid < 20000) std::snprintf(name, sizeof(name), "u0_a%u", uid - 10000);
-    else if (uid == 0) std::snprintf(name, sizeof(name), "root");
-    else std::snprintf(name, sizeof(name), "uid_%u", uid);
-    const char* dir = "/data";
-    const char* shell = "/system/bin/sh";
-    const size_t need = std::strlen(name) + 1 + std::strlen(dir) + 1 + std::strlen(shell) + 1 + 1;
-    if (buflen < need) return 34;  // ERANGE
-    char* p = buf;
-    pwd->pw_name = p;
-    p = std::strcpy(p, name) + std::strlen(name) + 1;
-    pwd->pw_passwd = p;
-    *p++ = '\0';
-    pwd->pw_uid = uid;
-    pwd->pw_gid = uid;
-    pwd->pw_gecos = pwd->pw_passwd;
-    pwd->pw_dir = p;
-    p = std::strcpy(p, dir) + std::strlen(dir) + 1;
-    pwd->pw_shell = p;
-    std::strcpy(p, shell);
+struct GuestGroup {
+    char* gr_name;
+    char* gr_passwd;
+    uint32_t gr_gid;
+    char** gr_mem;
+};
+constexpr size_t kGrpPwdBufferSize = 32;
+struct PasswdState {
+    GuestPasswd passwd;
+    char name[kGrpPwdBufferSize];
+    char dir[kGrpPwdBufferSize];
+    char sh[kGrpPwdBufferSize];
+    int64_t getpwent_idx;
+};
+struct GroupState {
+    GuestGroup group;
+    char* members[2];
+    char name[kGrpPwdBufferSize];
+    int64_t getgrent_idx;
+};
+struct AndroidId {
+    const char* name;
+    uint32_t aid;
+};
+constexpr AndroidId kAndroidIds[] = {
+#include "android_ids.inc"
+};
+constexpr uint32_t kAidSystem = 1000, kAidRadio = 1001, kAidBluetooth = 1002, kAidLog = 1007, kAidNfc = 1027,
+                   kAidSecureElement = 1068, kAidNetworkStack = 1073, kAidShell = 2000, kAidAppStart = 10000,
+                   kAidAppEnd = 19999, kAidCacheGidStart = 20000, kAidCacheGidEnd = 29999,
+                   kAidExtGidStart = 30000, kAidExtGidEnd = 39999, kAidExtCacheGidStart = 40000,
+                   kAidExtCacheGidEnd = 49999, kAidSharedGidStart = 50000, kAidSharedGidEnd = 59999,
+                   kAidOverflowUid = 65534, kAidIsolatedStart = 90000, kAidIsolatedEnd = 99999,
+                   kAidUserOffset = 100000;
+
+void init_passwd_state(PasswdState* state) {
+    std::memset(state, 0, sizeof(PasswdState) - sizeof(state->getpwent_idx));
+    state->passwd.pw_name = state->name;
+    state->passwd.pw_dir = state->dir;
+    state->passwd.pw_shell = state->sh;
+}
+void init_group_state(GroupState* state) {
+    std::memset(state, 0, sizeof(GroupState) - sizeof(state->getgrent_idx));
+    state->group.gr_name = state->name;
+    state->group.gr_mem = state->members;
+    state->group.gr_mem[0] = state->group.gr_name;
+}
+const AndroidId* find_android_id(uint32_t id) {
+    for (const AndroidId& a : kAndroidIds) if (a.aid == id) return &a;
+    return nullptr;
+}
+const AndroidId* find_android_id(const char* name) {
+    for (const AndroidId& a : kAndroidIds) if (!std::strcmp(a.name, name)) return &a;
+    return nullptr;
+}
+// The platform ids a secondary user has too (PackageManagerService's shared users).
+bool platform_id_secondary_user_allowed(uint32_t id) {
+    for (uint32_t allowed : {kAidSystem, kAidRadio, kAidLog, kAidNfc, kAidBluetooth, kAidShell, kAidSecureElement,
+                             kAidNetworkStack}) {
+        if (allowed == id) return true;
+    }
+    return false;
+}
+bool is_valid_app_id(uint32_t id, bool is_group) {
+    const uint32_t appid = id % kAidUserOffset;
+    if (appid == kAidOverflowUid) return false;
+    if (appid < kAidAppStart && platform_id_secondary_user_allowed(appid)) return true;
+    // The shared GID range is only valid for the first user.
+    if (appid >= kAidSharedGidStart && appid <= kAidSharedGidEnd && appid != id) return false;
+    if (appid >= kAidAppStart && appid <= kAidAppEnd) return true;
+    if (appid >= kAidIsolatedStart && appid <= kAidIsolatedEnd) return true;
+    return is_group && appid >= kAidCacheGidStart && appid <= kAidSharedGidEnd;
+}
+// The id a name such as u0_a123 stands for, or 0 with ENOENT.
+uint32_t app_id_from_name(const char* name, bool is_group) {
+    auto none = [] { return *guest_errno() = kENOENT, 0u; };
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    char* end;
+    unsigned long userid;
+    bool is_shared_gid = false;
+    if (is_group && name[0] == 'a' && name[1] == 'l' && name[2] == 'l') {
+        end = const_cast<char*>(name + 3);
+        userid = 0;
+        is_shared_gid = true;
+    } else if (name[0] == 'u' && digit(name[1])) {
+        userid = std::strtoul(name + 1, &end, 10);
+    } else {
+        return none();
+    }
+    if (end[0] != '_' || end[1] == 0) return none();
+    unsigned long appid = 0;
+    if (end[1] == 'a' && digit(end[2])) {
+        if (is_shared_gid) {
+            appid = std::strtoul(end + 2, &end, 10) + kAidSharedGidStart;
+            if (appid > kAidSharedGidEnd) return none();
+        } else {
+            appid = std::strtoul(end + 2, &end, 10);
+            if (is_group && !std::strcmp(end, "_ext_cache")) {
+                end += 10;
+                appid += kAidExtCacheGidStart;
+            } else if (is_group && !std::strcmp(end, "_ext")) {
+                end += 4;
+                appid += kAidExtGidStart;
+            } else if (is_group && !std::strcmp(end, "_cache")) {
+                end += 6;
+                appid += kAidCacheGidStart;
+            } else {
+                appid += kAidAppStart;
+            }
+        }
+    } else if (end[1] == 'i' && digit(end[2])) {
+        appid = std::strtoul(end + 2, &end, 10) + kAidIsolatedStart;
+    } else if (const AndroidId* a = find_android_id(end + 1)) {
+        appid = a->aid;
+        end += std::strlen(a->name) + 1;
+        if (!platform_id_secondary_user_allowed(static_cast<uint32_t>(appid))) return none();
+    }
+    // The whole string was one of the three, the user is a real one and the id is inside it.
+    if (end[0] != 0 || userid > 1000 || appid >= kAidUserOffset) return none();
+    return static_cast<uint32_t>(appid + userid * kAidUserOffset);
+}
+void print_app_name_from_uid(uint32_t uid, char* buffer, size_t n) {
+    const uint32_t appid = uid % kAidUserOffset, userid = uid / kAidUserOffset;
+    if (appid >= kAidIsolatedStart) {
+        std::snprintf(buffer, n, "u%u_i%u", userid, appid - kAidIsolatedStart);
+    } else if (appid < kAidAppStart) {
+        if (const AndroidId* a = find_android_id(appid)) std::snprintf(buffer, n, "u%u_%s", userid, a->name);
+    } else {
+        std::snprintf(buffer, n, "u%u_a%u", userid, appid - kAidAppStart);
+    }
+}
+void print_app_name_from_gid(uint32_t gid, char* buffer, size_t n) {
+    const uint32_t appid = gid % kAidUserOffset, userid = gid / kAidUserOffset;
+    if (appid >= kAidIsolatedStart) {
+        std::snprintf(buffer, n, "u%u_i%u", userid, appid - kAidIsolatedStart);
+    } else if (userid == 0 && appid >= kAidSharedGidStart && appid <= kAidSharedGidEnd) {
+        std::snprintf(buffer, n, "all_a%u", appid - kAidSharedGidStart);
+    } else if (appid >= kAidExtCacheGidStart && appid <= kAidExtCacheGidEnd) {
+        std::snprintf(buffer, n, "u%u_a%u_ext_cache", userid, appid - kAidExtCacheGidStart);
+    } else if (appid >= kAidExtGidStart && appid <= kAidExtGidEnd) {
+        std::snprintf(buffer, n, "u%u_a%u_ext", userid, appid - kAidExtGidStart);
+    } else if (appid >= kAidCacheGidStart && appid <= kAidCacheGidEnd) {
+        std::snprintf(buffer, n, "u%u_a%u_cache", userid, appid - kAidCacheGidStart);
+    } else if (appid < kAidAppStart) {
+        if (const AndroidId* a = find_android_id(appid)) std::snprintf(buffer, n, "u%u_%s", userid, a->name);
+    } else {
+        std::snprintf(buffer, n, "u%u_a%u", userid, appid - kAidAppStart);
+    }
+}
+GuestPasswd* android_id_to_passwd(PasswdState* state, const AndroidId* a) {
+    std::snprintf(state->name, sizeof state->name, "%s", a->name);
+    std::snprintf(state->dir, sizeof state->dir, "/");
+    std::snprintf(state->sh, sizeof state->sh, "/bin/sh");
+    state->passwd.pw_uid = a->aid;
+    state->passwd.pw_gid = a->aid;
+    return &state->passwd;
+}
+GuestPasswd* app_id_to_passwd(uint32_t uid, PasswdState* state) {
+    if (uid < kAidAppStart || !is_valid_app_id(uid, false)) return *guest_errno() = kENOENT, nullptr;
+    print_app_name_from_uid(uid, state->name, sizeof state->name);
+    std::snprintf(state->dir, sizeof state->dir, uid % kAidUserOffset < kAidAppStart ? "/" : "/data");
+    std::snprintf(state->sh, sizeof state->sh, "/bin/sh");
+    state->passwd.pw_uid = uid;
+    state->passwd.pw_gid = uid;
+    return &state->passwd;
+}
+GuestGroup* app_id_to_group(uint32_t gid, GroupState* state) {
+    if (gid < kAidAppStart || !is_valid_app_id(gid, true)) return *guest_errno() = kENOENT, nullptr;
+    print_app_name_from_gid(gid, state->name, sizeof state->name);
+    state->group.gr_gid = gid;
+    return &state->group;
+}
+GuestPasswd* passwd_of_uid(uint32_t uid, PasswdState* state) {
+    if (const AndroidId* a = find_android_id(uid)) return android_id_to_passwd(state, a);
+    return app_id_to_passwd(uid, state);
+}
+GuestPasswd* passwd_of_name(const char* login, PasswdState* state) {
+    if (const AndroidId* a = find_android_id(login)) return android_id_to_passwd(state, a);
+    return app_id_to_passwd(app_id_from_name(login, false), state);
+}
+GuestGroup* group_of(const AndroidId* a, GroupState* state) {
+    std::snprintf(state->name, sizeof state->name, "%s", a->name);
+    state->group.gr_gid = a->aid;
+    return &state->group;
+}
+GuestGroup* group_of_gid(uint32_t gid, GroupState* state) {
+    if (const AndroidId* a = find_android_id(gid)) return group_of(a, state);
+    return app_id_to_group(gid, state);
+}
+GuestGroup* group_of_name(const char* name, GroupState* state) {
+    if (const AndroidId* a = find_android_id(name)) return group_of(a, state);
+    return app_id_to_group(app_id_from_name(name, true), state);
+}
+PasswdState* passwd_tls() {
+    thread_local PasswdState state;
+    init_passwd_state(&state);
+    return &state;
+}
+GroupState* group_tls() {
+    thread_local GroupState state;
+    init_group_state(&state);
+    return &state;
+}
+WINAPK_GUEST_ABI GuestPasswd* g_getpwuid(uint32_t uid) { return passwd_of_uid(uid, passwd_tls()); }
+WINAPK_GUEST_ABI GuestPasswd* g_getpwnam(const char* login) { return passwd_of_name(login, passwd_tls()); }
+WINAPK_GUEST_ABI GuestGroup* g_getgrgid(uint32_t gid) { return group_of_gid(gid, group_tls()); }
+WINAPK_GUEST_ABI GuestGroup* g_getgrnam(const char* name) { return group_of_name(name, group_tls()); }
+// The _r forms: Bionic's state lives in the caller's buffer, aligned; errno is as it was.
+int getpasswd_r(bool by_name, const char* name, uint32_t uid, GuestPasswd* pwd, char* buf, size_t buflen,
+                GuestPasswd** result) {
+    const int saved = *guest_errno();
+    *result = nullptr;
+    char* p = reinterpret_cast<char*>((reinterpret_cast<uintptr_t>(buf) + 7) & ~uintptr_t{7});
+    if (p + sizeof(PasswdState) > buf + buflen) return kERANGE;
+    PasswdState* state = reinterpret_cast<PasswdState*>(p);
+    init_passwd_state(state);
+    const GuestPasswd* found = by_name ? passwd_of_name(name, state) : passwd_of_uid(uid, state);
+    const int error = *guest_errno();
+    *guest_errno() = saved;
+    if (!found) return error;
+    *pwd = *found;
+    *result = pwd;
+    return 0;
+}
+int getgroup_r(bool by_name, const char* name, uint32_t gid, GuestGroup* grp, char* buf, size_t buflen,
+               GuestGroup** result) {
+    const int saved = *guest_errno();
+    *result = nullptr;
+    char* p = reinterpret_cast<char*>((reinterpret_cast<uintptr_t>(buf) + 7) & ~uintptr_t{7});
+    if (p + sizeof(GroupState) > buf + buflen) return kERANGE;
+    GroupState* state = reinterpret_cast<GroupState*>(p);
+    init_group_state(state);
+    const GuestGroup* found = by_name ? group_of_name(name, state) : group_of_gid(gid, state);
+    const int error = *guest_errno();
+    *guest_errno() = saved;
+    if (!found) return error;
+    *grp = *found;
+    *result = grp;
     return 0;
 }
 WINAPK_GUEST_ABI int g_getpwuid_r(uint32_t uid, GuestPasswd* pwd, char* buf, size_t buflen, GuestPasswd** result) {
-    if (result) *result = nullptr;
-    if (!pwd || !buf) return 22;  // EINVAL
-    const int rc = fill_passwd(uid, pwd, buf, buflen);
-    if (rc == 0 && result) *result = pwd;
-    return rc;
+    return getpasswd_r(false, nullptr, uid, pwd, buf, buflen, result);
 }
-WINAPK_GUEST_ABI GuestPasswd* g_getpwuid(uint32_t uid) {
-    thread_local GuestPasswd pwd;
-    thread_local char buf[128];
-    return fill_passwd(uid, &pwd, buf, sizeof(buf)) == 0 ? &pwd : nullptr;
+WINAPK_GUEST_ABI int g_getpwnam_r(const char* name, GuestPasswd* pwd, char* buf, size_t buflen,
+                                  GuestPasswd** result) {
+    return getpasswd_r(true, name, 0, pwd, buf, buflen, result);
+}
+WINAPK_GUEST_ABI int g_getgrgid_r(uint32_t gid, GuestGroup* grp, char* buf, size_t buflen, GuestGroup** result) {
+    return getgroup_r(false, nullptr, gid, grp, buf, buflen, result);
+}
+WINAPK_GUEST_ABI int g_getgrnam_r(const char* name, GuestGroup* grp, char* buf, size_t buflen, GuestGroup** result) {
+    return getgroup_r(true, name, 0, grp, buf, buflen, result);
+}
+// All users are in just one group, the one passed in (Bionic).
+WINAPK_GUEST_ABI int g_getgrouplist(const char*, uint32_t group, uint32_t* groups, int* ngroups) {
+    if (*ngroups < 1) return *ngroups = 1, -1;
+    groups[0] = group;
+    return *ngroups = 1;
 }
 
 // ---- <search.h>: tsearch and friends ----------------------------------------
@@ -2568,13 +2799,6 @@ WINAPK_GUEST_ABI int g_sysinfo(GuestSysinfo* out) {
     out->freeswap = std::min<uint64_t>(out->totalswap, ms.ullAvailPageFile);
     out->procs = 1;
     out->mem_unit = 1;
-    return 0;
-}
-
-// getpwnam_r, getgrnam_r, getgrgid_r: no such entry, which is 0 with *result null. (Unwritten,
-// *result was whatever the caller's variable held.)
-WINAPK_GUEST_ABI int g_no_such_entry(uint64_t, void*, char*, size_t, void** result) {
-    if (result) *result = nullptr;
     return 0;
 }
 
@@ -2921,9 +3145,13 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("sched_get_priority_min", g_sched_get_priority_min),
     WINAPK_SHIM("sched_get_priority_max", g_sched_get_priority_max),
     WINAPK_SHIM("getpwuid_r", g_getpwuid_r),
-    WINAPK_SHIM("getpwnam_r", g_no_such_entry),
-    WINAPK_SHIM("getgrnam_r", g_no_such_entry),
-    WINAPK_SHIM("getgrgid_r", g_no_such_entry),
+    WINAPK_SHIM("getpwnam_r", g_getpwnam_r),
+    WINAPK_SHIM("getgrnam_r", g_getgrnam_r),
+    WINAPK_SHIM("getgrgid_r", g_getgrgid_r),
+    WINAPK_SHIM("getpwnam", g_getpwnam),
+    WINAPK_SHIM("getgrnam", g_getgrnam),
+    WINAPK_SHIM("getgrgid", g_getgrgid),
+    WINAPK_SHIM("getgrouplist", g_getgrouplist),
     WINAPK_SHIM("getpwuid", g_getpwuid),
     WINAPK_SHIM("clock_gettime", g_clock_gettime),
     WINAPK_SHIM("clock_getres", g_clock_getres),
