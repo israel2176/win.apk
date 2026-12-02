@@ -1,0 +1,95 @@
+name: weather-x86-poolcap
+# Capture Weather XL's pairip string pool on redroid x86_64 (issue #229). The genuine pairip VM decodes
+# a per-build pool into static String fields at startup; on Win.apk that VM false-detonates, so the
+# fields stay null (FirebaseInitProvider NPE). Here we run the EXACT same APK on a real kernel where the
+# VM decodes correctly, launch it NORMALLY (so the decode is never under a debugger), then ATTACH LATE
+# with frida to dump every non-null static String field of the app's classes. The dump is committed to
+# the probe-live branch (the Win.apk machine's NetFree blocks Actions artifacts but not branch reads),
+# and the Win.apk injector (MACAPK_PAIRIP_INJECT_STRINGS) replays it so the app's pool is populated.
+on:
+  push:
+    branches: [ claude/weather-x86-poolcap ]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  poolcap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture Weather XL pairip string pool (redroid x86_64, late frida attach)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -x; set +e
+          PKG=com.exovoid.weather.app
+          A="adb -s 127.0.0.1:5555"
+          LIVE=/tmp/live
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
+          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
+          emit() {
+            { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
+              echo "--- pid ---"; $A shell pidof $PKG 2>&1 | tr -d '\r';
+              echo "--- capture lines ---"; wc -l /tmp/pool.tsv 2>/dev/null;
+              echo "--- cap log ---"; tail -25 /tmp/cap.log 2>/dev/null; } > "$LIVE/telemetry.txt"
+            ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
+          }
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip xz-utils python3-pip jq >/dev/null 2>&1
+          python3 -m pip install -q --break-system-packages frida-tools 2>&1 | tail -2
+          FVER=$(frida --version 2>/dev/null | tr -d '\r'); echo "frida core version: $FVER"
+          curl -sL --max-time 180 -o /tmp/fs.xz "https://github.com/frida/frida/releases/download/${FVER}/frida-server-${FVER}-android-x86_64.xz" && unxz -f /tmp/fs.xz && ls -l /tmp/fs
+
+          # The EXACT APK the Win.apk machine runs (committed to this branch), so the pool matches byte-for-byte.
+          mkdir -p /tmp/wx && cd /tmp/wx
+          unzip -o -q "$GITHUB_WORKSPACE/probe/com.exovoid.weather.app.apks" -d apks 2>/dev/null
+          ls -l apks
+          sha256sum apks/*.apk
+
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+          adb connect 127.0.0.1:5555
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
+            [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+          echo "boot_completed=$($A shell getprop sys.boot_completed | tr -d '\r')"
+          $A root 2>&1 | tr -d '\r'; sleep 3; adb connect 127.0.0.1:5555 >/dev/null 2>&1
+          $A install-multiple -r -i com.android.vending /tmp/wx/apks/*.apk 2>&1 | tr -d '\r' | tail -2
+          LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
+          echo "launch component: $LC"
+
+          # frida-server as root, idle in the background. It does NOT touch the app until we attach.
+          $A push /tmp/fs /data/local/tmp/fs 2>&1 | tail -1
+          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/fs; nohup /data/local/tmp/fs >/dev/null 2>&1 &'"
+          sleep 4
+          echo "frida-server:"; $A shell "su 0 sh -c 'ps -A | grep -i fs'" 2>&1 | tr -d '\r' | head
+          frida-ps -U 2>&1 | head -3
+          emit "redroid up, app installed, frida-server running"
+
+          # Launch NORMALLY (no frida) so the pairip VM decodes the pool with no debugger present.
+          $A shell am force-stop $PKG; $A shell logcat -c
+          $A shell am start -W "$LC" 2>&1 | tr -d '\r' | tail -3
+          # Wait for the app to be fully up and the pool decoded.
+          for i in $(seq 1 10); do
+            PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
+            echo "warmup t=$((i*3))s pid=$PID"; emit "app warming ($((i*3))s), pid=$PID"; sleep 3
+          done
+          echo "=== logcat (pairip/firebase/crash) ==="; $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|exovoid" | tail -30
+
+          # Now ATTACH LATE and dump the (already decoded) static String pool.
+          cp "$GITHUB_WORKSPACE/probe/pool_capture.js" /tmp/pool_capture.js
+          cp "$GITHUB_WORKSPACE/probe/pool_cap.py" /tmp/pool_cap.py
+          ( for k in $(seq 1 30); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
+          EMPID=$!
+          python3 /tmp/pool_cap.py /tmp/pool_capture.js /tmp/pool.tsv 200 > /tmp/cap.log 2>&1
+          kill $EMPID 2>/dev/null
+          echo "=== CAP LOG ==="; cat /tmp/cap.log
+          echo "=== pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
+          echo "=== sample (mbridge/firebase-relevant) ==="; grep -iE "mbridge|nueHdyDgnb|googleplay|firebase" /tmp/pool.tsv | head -20
+
+          # Commit the full dump to probe-live so the Win.apk machine can read it (artifacts are blocked there).
+          cp /tmp/pool.tsv "$LIVE/pool.tsv" 2>/dev/null
+          cp /tmp/cap.log "$LIVE/cap.log" 2>/dev/null
+          ( cd "$LIVE" && git add -A && git commit -q -m "pool capture $(date -u +%H:%M:%S) ($(wc -l < pool.tsv 2>/dev/null) lines)" && git push -q -f origin live:probe-live ) || true
+          echo "=== committed pool.tsv to probe-live ==="
