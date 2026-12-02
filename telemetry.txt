@@ -1,5 +1,5 @@
-STATUS: capturing (18s)
-UTC: 19:57:17
+STATUS: capturing (24s)
+UTC: 19:57:24
 --- pid ---
 2170
 --- capture lines ---
