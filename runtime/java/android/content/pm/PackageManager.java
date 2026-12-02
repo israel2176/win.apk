@@ -104,6 +104,9 @@ public abstract class PackageManager {
     public static final int DELETE_ARCHIVE = 16; // 0x10
     public static final String EXTRA_VERIFICATION_ID = "android.content.pm.extra.VERIFICATION_ID";
     public static final String EXTRA_VERIFICATION_RESULT = "android.content.pm.extra.VERIFICATION_RESULT";
+    /** AOSP (hidden): the activity the parser gives every package for its App info screen,
+     *  AppDetailsActivity.class.getName() there. */
+    public static final String APP_DETAILS_ACTIVITY_CLASS_NAME = "android.app.AppDetailsActivity";
     public static final String FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS = "android.software.activities_on_secondary_displays";
     public static final String FEATURE_APP_WIDGETS = "android.software.app_widgets";
     public static final String FEATURE_AUDIO_LOW_LATENCY = "android.hardware.audio.low_latency";
@@ -2615,14 +2618,15 @@ public abstract class PackageManager {
         // readable by anyone who assumed the upstream constants.
         static final int TYPE_BOOLEAN = 1, TYPE_FLOAT = 2, TYPE_INTEGER = 3,
                          TYPE_RESOURCE = 4, TYPE_STRING = 5;
-        Property(String name, boolean value, String packageName, String className) {
+        // Public as AOSP declares them (hidden there): its manifest parser builds a Property.
+        public Property(String name, boolean value, String packageName, String className) {
             mName = name; mType = TYPE_BOOLEAN; mBoolean = value; mFloat = 0; mInteger = 0;
             mString = null; mPackageName = packageName; mClassName = className;
         }
         /** AOSP's int constructor carries an `isResource` discriminator, because
          *  `android:value="1"` and `android:resource="@id/x"` are both ints on
          *  the wire and only the flag tells them apart. */
-        Property(String name, int value, boolean isResource, String packageName,
+        public Property(String name, int value, boolean isResource, String packageName,
                 String className) {
             mName = name; mType = isResource ? TYPE_RESOURCE : TYPE_INTEGER;
             mInteger = value; mBoolean = false; mFloat = 0;
@@ -2631,11 +2635,11 @@ public abstract class PackageManager {
         Property(String name, int value, String packageName, String className) {
             this(name, value, false, packageName, className);
         }
-        Property(String name, float value, String packageName, String className) {
+        public Property(String name, float value, String packageName, String className) {
             mName = name; mType = TYPE_FLOAT; mFloat = value; mBoolean = false; mInteger = 0;
             mString = null; mPackageName = packageName; mClassName = className;
         }
-        Property(String name, String value, String packageName, String className) {
+        public Property(String name, String value, String packageName, String className) {
             mName = name; mType = TYPE_STRING; mString = value; mBoolean = false; mFloat = 0;
             mInteger = 0; mPackageName = packageName; mClassName = className;
         }
@@ -2664,6 +2668,22 @@ public abstract class PackageManager {
          *  disagreed about the same object. */
         public int     getInteger() { return mType == TYPE_INTEGER ? mInteger : 0; }
         public String  getString()  { return mString; }
+        /** AOSP (hidden): this property's value under its name in the Bundle given, a new one for
+         *  null or Bundle.EMPTY. */
+        public android.os.Bundle toBundle(android.os.Bundle outBundle) {
+            final android.os.Bundle b = outBundle == null || outBundle == android.os.Bundle.EMPTY
+                    ? new android.os.Bundle() : outBundle;
+            if (mType == TYPE_BOOLEAN) {
+                b.putBoolean(mName, mBoolean);
+            } else if (mType == TYPE_FLOAT) {
+                b.putFloat(mName, mFloat);
+            } else if (mType == TYPE_INTEGER || mType == TYPE_RESOURCE) {
+                b.putInt(mName, mInteger);
+            } else if (mType == TYPE_STRING) {
+                b.putString(mName, mString);
+            }
+            return b;
+        }
 
         // AOSP field order: name, type, packageName, className, then the
         // discriminated value (PackageManager.java:526-544). TYPE_RESOURCE is

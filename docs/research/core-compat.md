@@ -318,10 +318,17 @@ for `enabled`: it does not.
    gained two references (`ApplicationInfo.longVersionCode` from
    `ConstrainDisplayApisConfig`, a `dumpDebug`) and lost one, the comparison
    above came out the same line for line, and `windows/test/aospapp/run.sh`
-   passes. Left: `ApplicationInfo` (33; its fields are ones apps read by
-   reflection, so each needs its value where the record is built),
-   `PackageInfo`, `PackageManager`, `Parcel`, `Environment`, `StorageManager`,
-   `Build`, `TextUtils`, `Log`.
+   passes. The members the parser reaches when it parses are added as AOSP
+   declares them (`windows/README.md` lists them), so the comparison runs on
+   Win.apk's classes as they are, with no stand-in: `windows/test/manifest/run.sh`,
+   a step of CI's "AOSP app layer" job on pull requests. On the sweep's 92
+   apps it reads 91 and counts 82 fields that differ beyond representation
+   (`service.enabled` 23, `receiver.enabled` 19, `activity.filters` 14,
+   `activity.taskAffinity` 14, `usesPermissions` 7, at the probe's API level
+   29). Left for when the records are built from the parse: `ApplicationInfo`
+   (33; its fields are ones apps read by reflection, so each needs its value
+   where the record is built), `Parcel`'s `String8` arrays,
+   `Environment.getDataDirectoryPath`, `Signature`'s callers.
 2. The 79 classes into `aosp-app.jar`, and this comparison as an informational
    CI step over the smoke apps: new, an issue.
 3. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through

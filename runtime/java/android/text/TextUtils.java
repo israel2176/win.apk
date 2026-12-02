@@ -71,6 +71,10 @@ public class TextUtils {
     }
 
     public static boolean isEmpty(CharSequence s) { return s == null || s.length() == 0; }
+    /** AOSP (hidden): 0 for null. */
+    public static int length(String s) { return s != null ? s.length() : 0; }
+    /** AOSP (hidden): String.intern, null kept. */
+    public static String safeIntern(String s) { return (s != null) ? s.intern() : null; }
 
     public static boolean equals(CharSequence a, CharSequence b) {
         if (a == b) return true;

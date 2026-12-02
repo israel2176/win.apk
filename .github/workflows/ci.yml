@@ -1843,6 +1843,27 @@ jobs:
           echo "### Accessibility tree: $(grep -cE '^  ok ' a11y.log) checks passed, $(grep -cE '^  FAIL ' a11y.log) failed" \
             >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      # Win.apk's manifest reader against AOSP 14's parser on the smoke apps, field by field
+      # (windows/test/manifest, docs/research/core-compat.md section 6, issue #393). On pull
+      # requests only, and informational: the count in the summary is what a step of #393 should
+      # bring down. The apps are F-Droid's, at apps.txt's versions.
+      - name: The manifest readers compared (informational)
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p manifest-apks
+          grep -v '^#' windows/test/compat/smoke.txt | awk 'NF {print $1}' | while read -r pkg; do
+            ver="$(awk -v p="$pkg" '$1 == p {print $2; exit}' windows/test/compat/apps.txt)"
+            [[ -n "$ver" ]] || continue
+            curl -fsSL --retry 3 -o "manifest-apks/${pkg}_${ver}.apk" "https://f-droid.org/repo/${pkg}_${ver}.apk" ||
+              curl -fsSL --retry 3 -o "manifest-apks/${pkg}_${ver}.apk" "https://f-droid.org/archive/${pkg}_${ver}.apk" ||
+              rm -f "manifest-apks/${pkg}_${ver}.apk"
+          done
+          rc=0
+          windows/test/manifest/run.sh stage thirdparty/aosp-gfx-linux manifest-apks manifest-out || rc=$?
+          cat manifest-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -1852,6 +1873,7 @@ jobs:
             restore.log
             a11y.log
             a11y-out/snapshot.txt
+            manifest-out/manifest-compare.txt
             stage/.build/aosp-app.links.txt
 
   ui-oracle:

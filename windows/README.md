@@ -1886,6 +1886,13 @@ every such change is listed here:
   `ProviderInfo.java`, `PermissionInfo.java`, `Signature.java` (AOSP's, from
   `lib/aosp-app.jar`: `aosp_app_take.sh`, `PARSED_TAKE`;
   docs/research/core-compat.md, section 6).
+- Hidden members AOSP's manifest parser calls, added as AOSP declares them
+  (docs/research/core-compat.md, section 6): `Build.VERSION.RESOURCES_SDK_INT`,
+  `StorageManager.convert(String)`, `Log.wtf`'s six-argument entry,
+  `FileUtils.isValidExtFilename`, `buildValidExtFilename` and `trimFilename`,
+  `PackageInfo.composeLongVersionCode`, `TextUtils.length` and `safeIntern`,
+  `PackageManager.APP_DETAILS_ACTIVITY_CLASS_NAME`, and
+  `PackageManager.Property`'s `toBundle` and public constructors.
 - Win.apk's services and receivers, deleted (docs/research/aosp-app.md, "A3
   as built"): `android/app/Service.java`, `IntentService.java`,
   `ServiceRegistry.java` and `android/content/BroadcastReceiver.java` (AOSP's,
