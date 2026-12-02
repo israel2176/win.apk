@@ -1167,32 +1167,29 @@ public class WebView extends android.widget.AbsoluteLayout
             android.graphics.Rect wv = new android.graphics.Rect(
                 me[0], me[1], me[0] + getWidth(), me[1] + getHeight());
             java.util.ArrayList<android.graphics.Rect> out = new java.util.ArrayList<>();
-            // Windows ABOVE this WebView's own window. A layer that contains
-            // this WebView, or sits below it, does not cover it; one that is
-            // FLAG_NOT_TOUCHABLE takes no clicks; a FLAG_NOT_TOUCH_MODAL one
-            // covers only its own bounds; a modal one takes every click.
+            // Where this WebView's window is on the screen: the rects below are
+            // the window's, the host places the page by the screen's.
+            int[] origin = macapkWindowOrigin();
+            // Windows ABOVE this WebView's own window (ViewHost.windowsAbove,
+            // in screen px). A layer that contains this WebView, or sits below
+            // it, does not cover it; one that is FLAG_NOT_TOUCHABLE takes no
+            // clicks; a FLAG_NOT_TOUCH_MODAL one covers only its own bounds; a
+            // modal one takes every click.
             boolean modalAbove = false;
             android.graphics.Rect modalBounds = null;
             try {
-                android.view.View myRoot = getRootView();
-                java.util.List<com.macapk.loader.WindowOverlayStack.Layer> layers =
-                    com.macapk.loader.WindowOverlayStack.snapshot();
-                int mine = -1;
-                for (int i = 0; i < layers.size(); i++) {
-                    if (layers.get(i).view == myRoot) { mine = i; break; }
-                }
-                for (int i = mine + 1; i < layers.size(); i++) {
-                    com.macapk.loader.WindowOverlayStack.Layer l = layers.get(i);
-                    if (l.view == null || l.view.getVisibility() != VISIBLE) continue;
-                    int fl = l.params != null ? l.params.flags : 0;
+                int[] above = com.macapk.loader.view.ViewHost.get().windowsAbove(getRootView());
+                for (int i = 0; above != null && i + 4 < above.length; i += 5) {
+                    int fl = above[i];
+                    android.graphics.Rect lb = new android.graphics.Rect(above[i + 1] - origin[0],
+                        above[i + 2] - origin[1], above[i + 3] - origin[0], above[i + 4] - origin[1]);
                     if ((fl & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
                     if ((fl & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) != 0) {
-                        android.graphics.Rect lb = new android.graphics.Rect(l.bounds);
                         if (lb.intersect(wv)) out.add(lb);
                         continue;
                     }
                     modalAbove = true;
-                    modalBounds = l.bounds != null ? new android.graphics.Rect(l.bounds) : null;
+                    modalBounds = lb;
                     break;
                 }
             } catch (Throwable ignored) { }
@@ -1235,8 +1232,8 @@ public class WebView extends android.widget.AbsoluteLayout
             next = new int[out.size() * 4];
             for (int i = 0; i < out.size(); i++) {
                 android.graphics.Rect r = out.get(i);
-                next[i * 4] = r.left;
-                next[i * 4 + 1] = r.top;
+                next[i * 4] = r.left + origin[0];
+                next[i * 4 + 1] = r.top + origin[1];
                 next[i * 4 + 2] = r.width();
                 next[i * 4 + 3] = r.height();
             }
@@ -1252,6 +1249,20 @@ public class WebView extends android.widget.AbsoluteLayout
                 + " OCCLUDERS " + (next.length / 4) + " rect(s) "
                 + java.util.Arrays.toString(next));
         }
+    }
+
+    /** This view's window's origin on the screen (getLocationOnScreen less
+     *  getLocationInWindow): {0, 0} for the activity's window, a dialog's
+     *  frame for a dialog's. */
+    private int[] macapkWindowOrigin() {
+        int[] screen = new int[2], window = new int[2];
+        try {
+            getLocationOnScreen(screen);
+            getLocationInWindow(window);
+        } catch (Throwable t) {
+            return new int[2];
+        }
+        return new int[] {screen[0] - window[0], screen[1] - window[1]};
     }
 
     private static void macapkCollectOccluders(android.view.View v, android.graphics.Rect wv,
@@ -1379,6 +1390,11 @@ public class WebView extends android.widget.AbsoluteLayout
     };
     private final android.view.ViewTreeObserver.OnGlobalLayoutListener macapkGlobalLayout =
             this::macapkFollowLayout;
+    // A dialog shown over this WebView's window, or gone, need not draw that
+    // window again, but it takes or gives back the window's focus: the page
+    // learns of the windows above it then.
+    private final android.view.ViewTreeObserver.OnWindowFocusChangeListener macapkFocusChange =
+            hasFocus -> macapkFollowLayout();
     private void macapkFollowLayout() {
         if (!macapkPeerCreated || !isAttachedToWindow()) return;
         macapkPushFrame(false);
@@ -1393,6 +1409,7 @@ public class WebView extends android.widget.AbsoluteLayout
             android.view.ViewTreeObserver vto = getViewTreeObserver();
             vto.addOnPreDrawListener(macapkPreDraw);
             vto.addOnGlobalLayoutListener(macapkGlobalLayout);
+            vto.addOnWindowFocusChangeListener(macapkFocusChange);
             macapkTrackedVto = vto;
         } catch (Throwable ignored) { }
     }
@@ -1404,6 +1421,7 @@ public class WebView extends android.widget.AbsoluteLayout
             try {
                 macapkTrackedVto.removeOnPreDrawListener(macapkPreDraw);
                 macapkTrackedVto.removeOnGlobalLayoutListener(macapkGlobalLayout);
+                macapkTrackedVto.removeOnWindowFocusChangeListener(macapkFocusChange);
             } catch (Throwable ignored) { }
             macapkTrackedVto = null;
         }
@@ -1423,6 +1441,11 @@ public class WebView extends android.widget.AbsoluteLayout
         } catch (Throwable t) {
             return;
         }
+        // The host places the page on the screen: a WebView in a dialog's
+        // window is where that window is, not at the activity's origin.
+        int[] origin = macapkWindowOrigin();
+        loc[0] += origin[0];
+        loc[1] += origin[1];
         int w = getWidth(), h = getHeight();
         boolean visible = isShown() && w > 0 && h > 0;
         if (!force && loc[0] == macapkLastX && loc[1] == macapkLastY
