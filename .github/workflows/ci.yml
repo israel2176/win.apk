@@ -1286,6 +1286,18 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bt-classic-test windows/test/java/android/bluetooth/BluetoothClassicTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bt-classic-test)"             android.bluetooth.BluetoothClassicTest | tee bt-classic-test.log
           grep -q "ALL PASSED" bt-classic-test.log
+      - name: Run the Bluetooth audio profiles test
+        run: |
+          # A2DP and HEADSET (BluetoothAudioProfiles) over a stand-in for Windows, on a plain JVM: a paired
+          # headset Windows has connected makes getProfileConnectionState CONNECTED, getProfileProxy delivers
+          # BluetoothA2dp / BluetoothHeadset with the connected devices, BLUETOOTH_CONNECT and the adapter
+          # state rules, connect/disconnect by reflection answer false, Windows' list cached, and the
+          # broadcasts a device sends when a headset connects or goes (ACL, adapter, profiles, active device).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bt-audio-test windows/test/java/android/bluetooth/BluetoothAudioProfilesTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bt-audio-test)" android.bluetooth.BluetoothAudioProfilesTest | tee bt-audio-test.log
+          grep -q "ALL PASSED" bt-audio-test.log
       - name: Run the NFC test
         run: |
           # NFC over a contactless card reader on the PC (android.nfc.NfcService over PC/SC) with a stand-in
