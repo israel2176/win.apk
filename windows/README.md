@@ -1880,6 +1880,12 @@ every such change is listed here:
   `StatusBarDriver.java` holds the navigation bar colour rule it took from
   `Activity.java`. Entries below that name these files describe what Win.apk
   changed in them before (docs/research/aosp-app.md).
+- Win.apk's manifest records, deleted: `android/content/IntentFilter.java`,
+  `ComponentName.java`, `android/os/PatternMatcher.java` and
+  `android/content/pm/ActivityInfo.java`, `ServiceInfo.java`,
+  `ProviderInfo.java`, `PermissionInfo.java`, `Signature.java` (AOSP's, from
+  `lib/aosp-app.jar`: `aosp_app_take.sh`, `PARSED_TAKE`;
+  docs/research/core-compat.md, section 6).
 - Win.apk's services and receivers, deleted (docs/research/aosp-app.md, "A3
   as built"): `android/app/Service.java`, `IntentService.java`,
   `ServiceRegistry.java` and `android/content/BroadcastReceiver.java` (AOSP's,

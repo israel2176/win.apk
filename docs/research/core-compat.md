@@ -309,7 +309,19 @@ for `enabled`: it does not.
 
 ### Steps
 
-1. The 57 members, as AOSP declares them, each used by nothing yet: a fix.
+1. The members AOSP's parser needs. Where Win.apk's class names no host class
+   and AOSP's has no native method, the class becomes AOSP's instead of
+   gaining members by hand: `IntentFilter`, `ComponentName`, `PatternMatcher`,
+   `Signature`, `ActivityInfo`, `ServiceInfo`, `ProviderInfo` and
+   `PermissionInfo` are (`aosp_app_take.sh`, `PARSED_TAKE`), which supplies 14
+   of the 57. The framework compiled against them unchanged, `LinkScan`'s list
+   gained two references (`ApplicationInfo.longVersionCode` from
+   `ConstrainDisplayApisConfig`, a `dumpDebug`) and lost one, the comparison
+   above came out the same line for line, and `windows/test/aospapp/run.sh`
+   passes. Left: `ApplicationInfo` (33; its fields are ones apps read by
+   reflection, so each needs its value where the record is built),
+   `PackageInfo`, `PackageManager`, `Parcel`, `Environment`, `StorageManager`,
+   `Build`, `TextUtils`, `Log`.
 2. The 79 classes into `aosp-app.jar`, and this comparison as an informational
    CI step over the smoke apps: new, an issue.
 3. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through
