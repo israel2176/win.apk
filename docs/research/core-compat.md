@@ -189,3 +189,64 @@ Each step is small, has a test, and changes one layer.
 
 M1 needs none of the others. M0 and M2 are what turn "behaves like Android"
 from a rule into a number.
+
+## 5. Win.apk's own framework classes against android-all 14
+
+Measured 2026-12-02 on the staged jars of [CI run 46806381832](https://github.com/israel2176/win.apk/actions/runs/46806381832),
+against `android-all-14-robolectric-10818077.jar` (what the `aosp-*.jar` are
+made from) and the SDK's `android.jar` of API 34 (`platform-34-ext7_r03`), by
+reading the class files. A class is a top-level class with its nested ones.
+
+### The public API (SDK 34)
+
+| | Count |
+|---|---:|
+| Public classes of `android.jar` outside `java.*`, `javax.*`, `org.w3c`, `org.xml` | 4,262 |
+| Absent from the stage | 465 |
+| Public and protected members | 66,028 |
+| Not resolved on the stage's classes (through superclasses and interfaces) | 7,176 (10.9%) |
+| ... in absent classes | 4,242 |
+| ... in Win.apk's own classes | 2,934 |
+| ... in AOSP's classes (`aosp-*.jar`) | 0 |
+
+An app that names one of the 7,176 gets `NoSuchMethodError`,
+`NoSuchFieldError` or `NoClassDefFoundError`. Most absent classes are whole
+subsystems few apps use: `android.health.connect` 153, `android.net.ipsec.ike`
+48, `android.media.tv` 46, `android.telephony.mbms` 21; `android.media` 18,
+`android.provider` 11, `android.net` 11 and `android.app` 10 are nearer.
+
+### What each own class would need to become AOSP's
+
+| Kind | Classes | SDK members it lacks | Meaning |
+|---|---:|---:|---|
+| own-only | 1,106 | - | Not in android-all: `com.google` 425 and `org.apache` 390 stand-ins, `androidx.window`, Win.apk's services |
+| drop-in | 879 | 191 | AOSP's class has no native method, Win.apk's has none and names no host class (`com.macapk`, `com.winapk`), and every class and member AOSP's names resolves once the classes of this row and the next are AOSP's |
+| closure | 384 | 1,290 | As drop-in, with classes of android-all taken along that the stage lacks: 2 at the median, 24 at most, 3 or fewer for 297 |
+| link-gap | 183 | 324 | AOSP's class names a member a class that stays Win.apk's lacks: one member for 81, two for 46 |
+| host-backed | 158 | 1,129 | AOSP's class has native methods, or Win.apk's is where Windows comes in: needs bodies for the natives, as `aosp-views.jar`'s have |
+
+By package, the SDK members own classes lack and how many the first two rows
+would supply: `android.media` 596 (399), `android.net` 480 (254),
+`android.telephony` 451 (448), `android.provider` 440 (144), `android.system`
+438 (2: `OsConstants` 376 and `Os` 60 are host-backed), `android.app` 157 (20),
+`android.adservices` 92 (92), `android.bluetooth` 75 (54), `android.view` 65
+(12), `android.hardware` 64 (10). `android.text`, `android.util`,
+`android.database`, `android.os` and `android.content` lack almost nothing of
+the SDK (14, 3, 3, 5, 7).
+
+### What this says
+
+- 1,263 of the 1,604 own classes that AOSP has (79%) link as AOSP's with no
+  native work, and supply 1,481 of the 2,934 SDK members own classes lack.
+- The classes app-compatibility fixes have been about are not among them:
+  `Context`, `PackageManager`, `ContentResolver`, `Handler`, `Looper`,
+  `PendingIntent`, `SQLiteDatabase` are host-backed by Win.apk's own choice;
+  `Parcel`, `Binder`, `MessageQueue`, `MediaPlayer`, `MediaCodec`, `AudioTrack`
+  by AOSP's natives (51, 20, 6, 49, 47, 54); `Intent`, `Bundle`, `Uri`,
+  `ApplicationInfo`, `ActivityManager` are link-gap, each short of 1 to 8
+  members on a class that stays Win.apk's.
+- The measurement is of linking only. It does not say where an own class
+  behaves differently on purpose with no host class in sight, which hidden
+  members other Win.apk code reads, or how either version behaves. Including
+  hidden members, own classes lack 26,403 of the 69,236 public and protected
+  members AOSP's versions declare; reflection reaches those.
