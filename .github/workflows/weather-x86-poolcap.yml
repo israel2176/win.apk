@@ -37,9 +37,10 @@ jobs:
             ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
           }
           sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip xz-utils python3-pip jq >/dev/null 2>&1
-          # Pin frida 16.5.9: the latest frida-tools (17.x) fails to load its Java/ART bridge on redroid
-          # Android 13 x86_64 (javaType=undefined), while 16.5.x is known-good there.
-          python3 -m pip install -q --break-system-packages 'frida==16.5.9' 'frida-tools==12.5.1' 2>&1 | tail -2
+          # frida latest: its Java bridge is dead on redroid Android 13 x86_64, but its NATIVE hooks work
+          # (we only use those: Interceptor to hang the exit paths). The Java pool is captured frida-free
+          # with `am dumpheap` + hprof_parse.py, so the dead Java bridge does not matter.
+          python3 -m pip install -q --break-system-packages frida-tools 2>&1 | tail -2
           FVER=$(frida --version 2>/dev/null | tr -d '\r'); echo "frida core version: $FVER"
           curl -sL --max-time 180 -o /tmp/fs.xz "https://github.com/frida/frida/releases/download/${FVER}/frida-server-${FVER}-android-x86_64.xz" && unxz -f /tmp/fs.xz && ls -l /tmp/fs
 
@@ -69,28 +70,38 @@ jobs:
           frida-ps -U 2>&1 | head -3
           emit "redroid up, app installed, frida-server running"
 
-          # Launch NORMALLY (no frida) so the pairip VM decodes the pool with no debugger present -- the
-          # decode finishes within ~0.2s (Firebase init). Do NOT wait (-W): the pairip license check
-          # exits the process ~3s later (no Play Store on redroid), so we must attach and hook the exits
-          # before then. Fire the launch and immediately run the fast-attach capture (it hooks System.exit
-          # /Runtime.exit/Process.killProcess first, then dumps the pool).
-          cp "$GITHUB_WORKSPACE/probe/pool_capture.js" /tmp/pool_capture.js
-          cp "$GITHUB_WORKSPACE/probe/pool_cap.py" /tmp/pool_cap.py
+          # The pairip VM decodes the pool with NO debugger present (Java bridge is dead anyway); we only
+          # use frida's NATIVE Interceptor to hang the exit paths so the license check cannot kill the app
+          # ~3s in. Then the (un-killable, pool-decoded) process is captured frida-free with `am dumpheap`.
+          cp "$GITHUB_WORKSPACE/probe/block_exit.js" /tmp/block_exit.js
+          cp "$GITHUB_WORKSPACE/probe/block_exit.py" /tmp/block_exit.py
+          cp "$GITHUB_WORKSPACE/probe/hprof_parse.py" /tmp/hprof_parse.py
+          rm -f /tmp/wpid
           $A shell am force-stop $PKG; $A shell logcat -c
           ( for k in $(seq 1 25); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
           EMPID=$!
-          # frida SPAWNS the app (controls it from launch): the script installs exit hooks before the
-          # license check can kill the process, the Java bridge is ready, and the pool decodes, then we
-          # dump it. (The fork/ptrace anti-debug is NOT what poisons the decode -- proven on Win.apk.)
-          python3 /tmp/pool_cap.py /tmp/pool_capture.js /tmp/pool.tsv 160 > /tmp/cap.log 2>&1
-          kill $EMPID 2>/dev/null
-          echo "=== logcat (pairip/firebase/crash) ==="; $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|exovoid|BLOCKED" | tail -30
-          echo "=== CAP LOG ==="; cat /tmp/cap.log
+          python3 /tmp/block_exit.py /tmp/block_exit.js 120 > /tmp/be.log 2>&1 &
+          BEPID=$!
+          for i in $(seq 1 12); do sleep 2; WPID=$(cat /tmp/wpid 2>/dev/null); APID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r'); echo "t=$((i*2))s wpid=$WPID alive=$APID"; done
+          echo "=== block_exit log ==="; cat /tmp/be.log
+          echo "=== logcat (pairip/firebase/exit) ==="; $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|exovoid|licens" | tail -25
+          APID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+          echo "dumpheap target pid=$APID"
+          if [ -n "$APID" ]; then
+            $A shell "su 0 am dumpheap $APID /data/local/tmp/pool.hprof" 2>&1 | tr -d '\r' | tail -2
+            sleep 4
+            $A shell "su 0 sh -c 'chmod 644 /data/local/tmp/pool.hprof; ls -l /data/local/tmp/pool.hprof'" 2>&1 | tr -d '\r'
+            $A pull /data/local/tmp/pool.hprof /tmp/pool.hprof 2>&1 | tr -d '\r' | tail -1
+            ls -l /tmp/pool.hprof
+            python3 /tmp/hprof_parse.py /tmp/pool.hprof /tmp/pool.tsv 2>&1 | tail -3 || echo "parse failed"
+          else
+            echo "app not alive; cannot dumpheap"
+          fi
+          kill $EMPID $BEPID 2>/dev/null
           echo "=== pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
-          echo "=== sample (mbridge/firebase-relevant) ==="; grep -iE "mbridge|nueHdyDgnb|googleplay|firebase" /tmp/pool.tsv | head -20
+          grep -iE "mbridge|nueHdyDgnb|firebase|googleplay" /tmp/pool.tsv 2>/dev/null | head -10
 
-          # Commit the full dump to probe-live so the Win.apk machine can read it (artifacts are blocked there).
           cp /tmp/pool.tsv "$LIVE/pool.tsv" 2>/dev/null
-          cp /tmp/cap.log "$LIVE/cap.log" 2>/dev/null
+          cp /tmp/be.log "$LIVE/be.log" 2>/dev/null
           ( cd "$LIVE" && git add -A && git commit -q -m "pool capture $(date -u +%H:%M:%S) ($(wc -l < pool.tsv 2>/dev/null) lines)" && git push -q -f origin live:probe-live ) || true
           echo "=== committed pool.tsv to probe-live ==="
