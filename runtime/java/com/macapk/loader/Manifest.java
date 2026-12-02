@@ -2471,8 +2471,11 @@ public final class Manifest {
                     // independently to the filter's scheme / type / authority /
                     // path sets (ParsedIntentInfoUtils.parseData, android14-release,
                     // reads the attributes below in this order).
-                    String s = e.getAttributeNS(ANDROID_NS, "scheme");
-                    if (s != null && !s.isEmpty()) schemes.add(s);
+                    // An empty android:scheme is a scheme too: AOSP adds whatever string the attribute
+                    // holds (ParsedIntentInfoUtils.parseData), and "" is what IntentFilter.matchData
+                    // looks up for an intent with no data. VLC's open-a-file filters name it.
+                    String s = attrRawOrNull(e, "scheme");
+                    if (s != null) schemes.add(s);
                     String m = e.getAttributeNS(ANDROID_NS, "mimeType");
                     if (m != null && !m.isEmpty()) mimes.add(m);
                     addDataPattern(e, "ssp", android.os.PatternMatcher.PATTERN_LITERAL, ssps);
