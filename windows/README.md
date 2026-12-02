@@ -1886,6 +1886,10 @@ every such change is listed here:
   `ProviderInfo.java`, `PermissionInfo.java`, `Signature.java` (AOSP's, from
   `lib/aosp-app.jar`: `aosp_app_take.sh`, `PARSED_TAKE`;
   docs/research/core-compat.md, section 6).
+- `com/macapk/loader/AospManifest.java`, new: AOSP's parse of an APK's manifest
+  (`ParsingPackageUtils`), which `Manifest.java` now takes `android:enabled`
+  from instead of reading the attribute's text; `res/ResBackend.java` gains
+  `ensureSystemAssets` for it (docs/research/core-compat.md, section 6).
 - Hidden members AOSP's manifest parser calls, added as AOSP declares them
   (docs/research/core-compat.md, section 6): `Build.VERSION.RESOURCES_SDK_INT`,
   `StorageManager.convert(String)`, `Log.wtf`'s six-argument entry,

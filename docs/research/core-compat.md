@@ -336,6 +336,17 @@ for `enabled`: it does not.
    reached when a `PackageInfo` or `ApplicationInfo` is built from a parse
    (`PackageImpl.toAppInfo...`), which nothing does yet. The comparison is an
    informational CI step over the smoke apps, on pull requests.
-3. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through
+3. Win.apk's model takes its answers from AOSP's parse, a family of fields at
+   a time, the hand-written reading of that family deleted with it
+   (`com.macapk.loader.AospManifest`: one parse per file, kept). The first is
+   `android:enabled` of the application and every component: the comparison
+   goes from 82 differences to 37 (`activity.filters` 14,
+   `activity.taskAffinity` 14, `usesPermissions` 7, `configChanges` 2). Where
+   AOSP's parser cannot read a file (a bundle that is not an APK, one split
+   alone, a manifest Android would refuse at install) there is no parse, the
+   log says so once and `Manifest` keeps what it read: a phone would not have
+   installed that package. A parse took 2 ms at the mean and 14 ms at most
+   over the 91 apps, on a JVM that had read the file's resources once.
+4. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through
    `PackageInfoUtils`, one kind of component at a time, `Manifest.java`
    shrinking with it; the comparison is the test at each step.
