@@ -94,6 +94,21 @@ jobs:
             $A pull /data/local/tmp/pool.hprof /tmp/pool.hprof 2>&1 | tr -d '\r' | tail -1
             ls -l /tmp/pool.hprof
             python3 /tmp/hprof_parse.py /tmp/pool.hprof /tmp/pool.tsv 2>&1 | tail -3 || echo "parse failed"
+            # Second capture: the static java.lang.reflect.Method registry fields the startup VM sets
+            # (their targets: declaring class, dex method index, defining loader) ...
+            python3 "$GITHUB_WORKSPACE/probe/hprof_methods.py" /tmp/pool.hprof /tmp/methods.tsv 2>&1 | tail -3 || echo "methods parse failed"
+            grep -c "^M" /tmp/methods.tsv; grep "^L" /tmp/methods.tsv | head -20; grep "^M" /tmp/methods.tsv | head -40
+            # ... and every DEX image in the process's memory, minus the APK's own dex files.
+            timeout 300 python3 "$GITHUB_WORKSPACE/probe/dex_dump.py" "$APID" "$GITHUB_WORKSPACE/probe/dex_dump.js" /tmp/dexdump > /tmp/dexdump.log 2>&1
+            tail -40 /tmp/dexdump.log
+            ( cd /tmp/wx && mkdir -p apkdex && for a in apks/*.apk; do unzip -o -q "$a" 'classes*.dex' -d "apkdex/$(basename "$a" .apk)" 2>/dev/null; done; sha256sum apkdex/*/*.dex ) > /tmp/apkdex.sha 2>/dev/null
+            cat /tmp/apkdex.sha
+            for f in /tmp/dexdump/*.dex; do
+              [ -f "$f" ] || continue
+              h=$(sha256sum "$f" | cut -d' ' -f1)
+              if grep -q "$h" /tmp/apkdex.sha; then echo "same as APK dex: $(basename "$f")"; rm -f "$f"; fi
+            done
+            ls -l /tmp/dexdump
           else
             echo "app not alive; cannot dumpheap"
           fi
@@ -103,6 +118,8 @@ jobs:
 
           cp /tmp/pool.tsv "$LIVE/pool.tsv" 2>/dev/null
           cp /tmp/be.log "$LIVE/be.log" 2>/dev/null
+          cp /tmp/methods.tsv /tmp/dexdump.log /tmp/apkdex.sha "$LIVE/" 2>/dev/null
+          mkdir -p "$LIVE/dexdump" && cp /tmp/dexdump/* "$LIVE/dexdump/" 2>/dev/null
           ( cd "$LIVE" && git add -A && git commit -q -m "pool capture $(date -u +%H:%M:%S) ($(wc -l < pool.tsv 2>/dev/null) lines)" )
           for att in 1 2 3 4 5; do ( cd "$LIVE" && git push -f origin live:probe-live ) && { echo "pushed pool.tsv (attempt $att)"; break; } || { echo "push retry $att"; sleep 4; }; done
           echo "=== done; pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
