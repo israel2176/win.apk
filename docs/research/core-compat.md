@@ -345,8 +345,19 @@ for `enabled`: it does not.
    AOSP's parser cannot read a file (a bundle that is not an APK, one split
    alone, a manifest Android would refuse at install) there is no parse, the
    log says so once and `Manifest` keeps what it read: a phone would not have
-   installed that package. A parse took 2 ms at the mean and 14 ms at most
-   over the 91 apps, on a JVM that had read the file's resources once.
+   installed that package. Then an activity's task affinity (its own, else
+   the application's, else the package): 20 differences left, 11 of them an
+   activity's intent filter with no action, which AOSP does not register, 7
+   `POST_NOTIFICATIONS`, which AOSP adds to the requested permissions of an
+   app that targets below 33, and 2 `configChanges`.
+
+   What it costs at an app's start, from the smoke apps' logs on Windows
+   (CI run 46946430140): the parse takes 155 to 180 ms where it is first asked
+   for, of which about 106 ms is the framework's resources (loaded there
+   instead of at the app's first `openAssets`, 124 ms in the run before) and
+   4 ms the app's table (kept: the app's own load then takes 1 ms). About 50 ms
+   is new, the parser's classes loaded and run for the first time; they are not
+   in the class-data sharing list yet.
 4. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through
    `PackageInfoUtils`, one kind of component at a time, `Manifest.java`
    shrinking with it; the comparison is the test at each step.

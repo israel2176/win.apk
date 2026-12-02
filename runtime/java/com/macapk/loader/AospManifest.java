@@ -5,7 +5,8 @@
 // answers are becoming this parse's (docs/research/core-compat.md, section 6; issue #393). The
 // first: android:enabled of the application and of every component, which AOSP resolves when it is
 // a resource (WorkManager's SystemAlarmService is enabled="@bool/..." and disabled on a phone) and
-// Manifest.java took for enabled.
+// Manifest.java took for enabled; then an activity's task affinity, which is the application's
+// when the activity names none.
 //
 // One parse per file, kept. Where AOSP's parser cannot read the file (a bundle that is not an APK,
 // one split alone, a manifest Android would refuse at install, a JVM with no AOSP resources or
@@ -35,12 +36,18 @@ final class AospManifest {
     /** android:enabled by component class name, and the application's. */
     final boolean applicationEnabled;
     private final Map<String, Boolean> enabled = new HashMap<>();
+    /** An activity's task affinity as AOSP resolves it: its own, else the application's, else the
+     *  package name; null for one it declares empty. */
+    private final Map<String, String> taskAffinity = new HashMap<>();
     private final String packageName;
 
     private AospManifest(ParsedPackage p) {
         packageName = p.getPackageName();
         applicationEnabled = p.isEnabled();
         note(p.getActivities());
+        for (com.android.server.pm.pkg.component.ParsedActivity act : p.getActivities()) {
+            taskAffinity.put(act.getName(), act.getTaskAffinity());
+        }
         note(p.getReceivers());
         note(p.getServices());
         note(p.getProviders());
@@ -58,6 +65,12 @@ final class AospManifest {
         if (b == null && className.indexOf('.') < 0) b = enabled.get(packageName + "." + className);
         return b;
     }
+
+    /** Whether the parse has an activity (or alias) of this class name. */
+    boolean hasActivity(String className) { return taskAffinity.containsKey(className); }
+
+    /** That activity's task affinity (above). */
+    String taskAffinity(String className) { return taskAffinity.get(className); }
 
     // path -> { length, modified, AospManifest or NONE }
     private static final Map<String, Object[]> PARSED = new ConcurrentHashMap<>();

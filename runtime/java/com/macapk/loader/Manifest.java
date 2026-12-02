@@ -2372,7 +2372,9 @@ public final class Manifest {
 
         return new ActivityEntry(name, target, parent,
             attrOrNull(child, "permission"),
-            attrOrNull(child, "taskAffinity"),
+            // AOSP's parse resolves it (the activity's, else the application's, else the package).
+            AOSP.get() != null && AOSP.get().hasActivity(name) ? AOSP.get().taskAffinity(name)
+                : attrOrNull(child, "taskAffinity"),
             attrOrNull(child, "process"),
             attrOrNull(child, "theme"),
             attrOrNull(child, "label"),
