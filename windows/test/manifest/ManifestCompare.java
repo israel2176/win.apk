@@ -1,5 +1,5 @@
 // ManifestCompare.java -- every APK given read twice, by Win.apk's own manifest reader
-// (com.macapk.loader.Manifest) and by AOSP 14's parser (ParsingPackageUtils, from android-all), and
+// (com.macapk.loader.Manifest) and by AOSP 14's parser (ParsingPackageUtils, lib/aosp-app.jar's), and
 // the two compared field by field: the package, each component's exported, enabled, permission,
 // process and intent filters, an activity's launch mode, orientation, configChanges, soft input
 // mode, task affinity, parent and alias target, a provider's authority and permissions, the

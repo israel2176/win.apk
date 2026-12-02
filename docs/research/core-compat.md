@@ -329,8 +329,13 @@ for `enabled`: it does not.
    (33; its fields are ones apps read by reflection, so each needs its value
    where the record is built), `Parcel`'s `String8` arrays,
    `Environment.getDataDirectoryPath`, `Signature`'s callers.
-2. The 79 classes into `aosp-app.jar`, and this comparison as an informational
-   CI step over the smoke apps: new, an issue.
+2. The parser's classes into `aosp-app.jar` (`aosp_app_take.sh`, `PARSER_TAKE`:
+   132 class files, the jar 0.35 MB larger), so it runs from the runtime's own
+   class path: the comparison's 91 of 92 and 82 differences are unchanged with
+   android-all off the class path. `LinkScan` lists 39 more member references,
+   reached when a `PackageInfo` or `ApplicationInfo` is built from a parse
+   (`PackageImpl.toAppInfo...`), which nothing does yet. The comparison is an
+   informational CI step over the smoke apps, on pull requests.
 3. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through
    `PackageInfoUtils`, one kind of component at a time, `Manifest.java`
    shrinking with it; the comparison is the test at each step.

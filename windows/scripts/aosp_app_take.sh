@@ -23,6 +23,12 @@
 # class and the rest of the framework uses nothing of them AOSP's lack; AOSP's manifest parser needs
 # members Win.apk's had not (docs/research/core-compat.md, section 6).
 #
+# And AOSP's manifest parser itself (PARSER_TAKE below): ParsingPackageUtils, what it parses into
+# (the parsed components, PackageImpl) and the few classes of the package manager those name. They
+# are the system server's on a device; here they run in the app's process, as the package service
+# does (docs/research/core-compat.md, section 6). PackageInfoUtils, which builds a PackageInfo from a
+# parse and the system's state of the package, is not taken yet.
+#
 #   aosp_app_take <android-all's entry list>    prints the class files to take, one per line
 
 # android.app.slice: the slice provider and its manager (an in-process ISliceManager answers it,
@@ -40,9 +46,17 @@ PLATFORM_TAKE+='|IMediaRoute2ProviderServiceCallback)([$].*)?'
 PARSED_TAKE='android/os/PatternMatcher|android/content/(IntentFilter|ComponentName)'
 PARSED_TAKE+='|android/content/pm/(PermissionInfo|Signature|ActivityInfo|ServiceInfo|ProviderInfo)'
 
+PARSER_TAKE='com/android/server/pm/(pkg/component|pkg/parsing|parsing/pkg|split)/[^/]*'
+PARSER_TAKE+='|com/android/server/pm/(SharedUidMigration|permission/CompatibilityPermissionInfo)([$].*)?'
+PARSER_TAKE+='|com/android/server/pm/pkg/(AndroidPackage|AndroidPackageSplit|AndroidPackageSplitImpl)([$].*)?'
+PARSER_TAKE+='|android/app/AppDetailsActivity|android/content/pm/PackageParser[$](Callback|PackageParserException)'
+PARSER_TAKE+='|com/android/internal/util/SizedInputStream|android/permission/PermissionManager[$]SplitPermissionInfo'
+PARSER_TAKE+='|android/annotation/StringRes'
+
 aosp_app_take() {
     grep -E '^(com/android/internal/app/ToolbarActionBar([$].*)?|android/content/BroadcastReceiver([$].*)?|android/content/(ContentProviderNative|ContentProviderProxy|IContentProvider|IIntentSender|IIntentReceiver)([$].*)?|android/os/(ICancellationSignal|RemoteCallback|IRemoteCallback)([$].*)?|android/app/servertransaction/.*|android/app/ActivityManager[$]TaskDescription([$].*)?|android/app/(ActionBar|ActivityThread|ActivityThreadInternal|ClientTransactionHandler|ConfigurationController|Activity|ActivityClient|ActivityTaskManager|Instrumentation|ContextImpl|ReceiverRestrictedContext|LoadedApk|Application|ResourcesManager|IActivityManager|IActivityTaskManager|IActivityClientController|IApplicationThread|IAppTask|IServiceConnection|IIntentReceiver|IInstrumentationWatcher|IUiAutomationConnection|ProfilerInfo|ResultInfo|ActivityTransitionState|ActivityTransitionCoordinator|EnterTransitionCoordinator|ExitTransitionCoordinator|SharedElementCallback|Fragment|FragmentController|FragmentHostCallback|FragmentContainer|FragmentManager|FragmentManagerImpl|FragmentManagerState|FragmentManagerNonConfig|FragmentState|FragmentTransaction|FragmentTransition|FragmentBreadCrumbs|BackStackRecord|BackStackState|LoaderManager|LoaderManagerImpl|DialogFragment|ListFragment|ListActivity|ExpandableListActivity|AliasActivity|LauncherActivity|ActivityGroup|LocalActivityManager|TabActivity|ActivityOptions|ComponentOptions|Service|IntentService|ServiceStartArgs|TaskStackBuilder|VoiceInteractor|DirectAction|PictureInPictureParams|PictureInPictureUiState)([$].*)?)\.class$' \
         "$1"
     grep -E "^($PLATFORM_TAKE)\\.class\$" "$1"
     grep -E "^($PARSED_TAKE)([$].*)?\\.class\$" "$1"
+    grep -E "^($PARSER_TAKE)\\.class\$" "$1"
 }

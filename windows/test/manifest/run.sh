@@ -5,8 +5,9 @@
 #   windows/test/manifest/run.sh <stage> <deps> <dir of .apk files> [out]
 #
 # <stage> has the framework's jars and bin/aosp/ (stage_runtime.sh; CI: the runtime-stage
-# artifact). <deps> is the folder windows/test/aospgfx/fetch.sh fills: android-all 14, where the
-# parser's classes come from until lib/aosp-app.jar has them. Linux; prints ManifestCompare's lines
+# artifact); AOSP's parser is lib/aosp-app.jar's (aosp_app_take.sh, PARSER_TAKE). <deps> is the
+# folder windows/test/aospgfx/fetch.sh fills: android-all 14 is only what the test compiles against
+# (a signature names PermissionManager, which the stage has no class of). Linux; prints ManifestCompare's lines
 # and writes <out>/manifest-compare.txt and <out>/summary.md (default <stage>/.build/manifest-test).
 # Informational: it fails only when no app could be read.
 set -euo pipefail
@@ -28,9 +29,9 @@ ALL="$DEPS/android-all-14.jar"
     "$HERE/../aospapp/plainjvm_host.cpp" "$HERE/../../host/aosp_gfx_redirect.cpp" -o "$OUT/libplainjvm_host.so"
 
 L="$STAGE/lib"
-CP="$L/aosp-app.jar:$L/aosp-views.jar:$L/aosp-resources.jar:$L/aosp-graphics.jar:$L/android-framework.jar:$L/macapk-loader.jar:$ALL"
+CP="$L/aosp-app.jar:$L/aosp-views.jar:$L/aosp-resources.jar:$L/aosp-graphics.jar:$L/android-framework.jar:$L/macapk-loader.jar"
 rm -rf "$OUT/classes"
-"$JAVA_HOME/bin/javac" -nowarn -cp "$CP" -d "$OUT/classes" "$HERE/ManifestCompare.java"
+"$JAVA_HOME/bin/javac" -nowarn -cp "$CP:$ALL" -d "$OUT/classes" "$HERE/ManifestCompare.java"
 
 shopt -s nullglob
 files=("$APKS"/*.apk)
