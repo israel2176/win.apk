@@ -9,8 +9,9 @@
 //
 // Prints a DIFF line per field that differs, an APP line per app and a SUMMARY at the end, where
 // representation is set aside: AOSP gives every package android.app.AppDetailsActivity, resolves
-// an absent task affinity to the package name, keeps mcc and mnc in configChanges, and Win.apk's
-// reader says "" for no application class. Informational: exit 0 unless nothing could be read.
+// an absent task affinity to the package name, keeps mcc and mnc in configChanges, Win.apk's
+// reader says "" for no application class and keeps a <data> value given as a resource as the
+// reference. Informational: exit 0 unless nothing could be read.
 import java.io.File; import java.util.*;
 import com.android.server.pm.pkg.parsing.ParsingPackageUtils;
 import com.android.server.pm.parsing.pkg.ParsedPackage;
@@ -67,6 +68,8 @@ public class ManifestCompare {
     static boolean representation(String k, String x, String y, String pkg){
         if(k.startsWith("activity android.app.AppDetailsActivity ")) return true;
         if(k.endsWith(" taskAffinity") && "null".equals(y) && Objects.equals(x,pkg)) return true;
+        // A <data> value given as a resource stays a reference in Win.apk's model and is resolved where it is used.
+        if(k.endsWith(" filters") && y!=null && y.contains(":@0x")) return true;
         if(k.equals("applicationClass") && "null".equals(x) && "".equals(y)) return true;
         if(k.endsWith(" configChanges") && x!=null && y!=null){ try { return (Integer.parseInt(x)^Integer.parseInt(y))==3; } catch(NumberFormatException e){ return false; } }
         return false;
