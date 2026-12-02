@@ -187,6 +187,11 @@ Each step is small, has a test, and changes one layer.
 | M7 | `fork` and ptys (gap 3), with #117 | Bionic's `unistd_test`, Terminal in the sweep | feature: issue #117 |
 | M8 | The framework number; then whether any system service can come from AOSP | Robolectric's shared tests | research: issue |
 
+M1 has begun: `swprintf` and `vswprintf` (gap 4), `fgetwc`, `getwc` and
+`ungetwc` (gap 7), `flockfile` and `funlockfile` (gap 12) are in the shim, as
+Bionic's own sources have them, with 13 checks in `test/guest/bionic_guest.c`;
+of the 33 libc symbols the corpus imports and the shim lacked, 26 are left.
+
 M1 needs none of the others. M0 and M2 are what turn "behaves like Android"
 from a rule into a number.
 

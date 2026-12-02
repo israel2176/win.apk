@@ -79,7 +79,7 @@ constexpr int kEPERM = 1, kENOENT = 2, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN
               kEACCES = 13, kEFAULT = 14, kEBUSY = 16, kEEXIST = 17, kENOTDIR = 20, kEISDIR = 21,
               kEINVAL = 22, kEMFILE = 24, kENOSPC = 28, kESPIPE = 29, kERANGE = 34, kEDEADLK = 35,
               kENAMETOOLONG = 36, kENOSYS = 38, kENOTEMPTY = 39, kETIMEDOUT = 110, kENOTSUP = 95, kESRCH = 3,
-              kECHILD = 10, kEXDEV = 18, kEMLINK = 31;
+              kECHILD = 10, kEXDEV = 18, kEMLINK = 31, kEOVERFLOW = 75, kEILSEQ = 84;
 
 // ---- guest_heap.cpp: WINAPK_GUEST_HEAP=guard ---------------------------------------
 

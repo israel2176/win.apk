@@ -1185,6 +1185,74 @@ static void z_free(void* opaque, void* p) {
     free(p);
 }
 
+// Wide-character stdio, as Bionic has it (libc/upstream-openbsd/lib/libc/stdio/vswprintf.c,
+// fgetwc.c, ungetwc.c): 32-bit characters, UTF-8 in the stream.
+int swprintf(wchar_t*, size_t, const wchar_t*, ...);
+unsigned int fgetwc(FILE*);
+unsigned int getwc(FILE*);
+unsigned int ungetwc(unsigned int, FILE*);
+void flockfile(FILE*);
+void funlockfile(FILE*);
+
+static int wide_is(const wchar_t* got, const wchar_t* want) {
+    while (*got && *got == *want) ++got, ++want;
+    return *got == *want;
+}
+
+static void test_wide_stdio(const char* dir) {
+    static const wchar_t fmt[] = {'%', 'd', ' ', '%', 's', ' ', '%', 'l', 's', 0};
+    static const wchar_t alef_b[] = {0x5d0, 'b', 0};
+    static const wchar_t want[] = {'4', '2', ' ', 'x', 'y', ' ', 0x5d0, 'b', 0};
+    wchar_t w[16];
+    int n = swprintf(w, 16, fmt, 42, "xy", alef_b);
+    check("swprintf %d %s %ls: the count is in wide characters", n == 8 && wide_is(w, want), 0);
+    static const wchar_t utf8_in[] = {'%', 's', 0};
+    static const wchar_t alef[] = {0x5d0, 0};
+    n = swprintf(w, 16, utf8_in, "\xd7\x90");
+    check("swprintf %s reads a multibyte string", n == 1 && wide_is(w, alef), 0);
+    w[2] = 'Q';
+    n = swprintf(w, 3, fmt, 42, "xy", alef_b);
+    check("swprintf that does not fit: -1, EOVERFLOW, cut and terminated",
+          n == -1 && *__errno() == 75 && w[0] == '4' && w[1] == '2' && w[2] == 0, 0);
+    n = swprintf(w, 0, fmt, 42, "xy", alef_b);
+    check("swprintf into no room: -1, EINVAL", n == -1 && *__errno() == 22, 0);
+    static const wchar_t empty[] = {0};
+    w[0] = 'Q';
+    check("swprintf of nothing: 0 and an empty string", swprintf(w, 16, empty) == 0 && w[0] == 0, 0);
+
+    char path[512];
+    snprintf(path, sizeof path, "%s/wide.txt", dir);
+    FILE* f = fopen(path, "w");
+    if (f) { fputs("a\xd7\x90\xf0\x9f\x98\x80z", f); fclose(f); }
+    f = fopen(path, "r");
+    check("wide.txt opens", f != 0, 0);
+    if (!f) return;
+    check("fgetwc: one byte", fgetwc(f) == 'a', 0);
+    check("getwc: two bytes of UTF-8", getwc(f) == 0x5d0, 0);
+    check("ungetwc puts a two-byte character back", ungetwc(0x5d0, f) == 0x5d0 && fgetwc(f) == 0x5d0, 0);
+    check("fgetwc: four bytes of UTF-8", fgetwc(f) == 0x1f600, 0);
+    check("fgetwc: the last character, then WEOF", fgetwc(f) == 'z' && fgetwc(f) == 0xffffffffu, 0);
+    check("ungetwc of WEOF is WEOF", ungetwc(0xffffffffu, f) == 0xffffffffu, 0);
+    fclose(f);
+    f = fopen(path, "w");
+    if (f) { fputs("\xff" "a", f); fclose(f); }
+    f = fopen(path, "r");
+    if (f) {
+        check("fgetwc of a byte that is not UTF-8: WEOF, EILSEQ", fgetwc(f) == 0xffffffffu && *__errno() == 84, 0);
+        fclose(f);
+    }
+    f = fopen(path, "w");
+    if (f) {
+        flockfile(f);
+        flockfile(f);  // the owner may lock again
+        const int wrote = fputs("locked", f);
+        funlockfile(f);
+        funlockfile(f);
+        check("flockfile twice, a write under it, funlockfile twice", wrote >= 0, 0);
+        fclose(f);
+    }
+}
+
 static void test_zlib(const char* dir) {
     static const unsigned char nine[] = "123456789";
     check("crc32(\"123456789\") is CBF43926", crc32(0, nine, 9) == 0xcbf43926UL, 0);
@@ -2978,6 +3046,7 @@ EXPORT int bionic_test(const char* dir) {
     test_network();
     test_looper();
     test_files(dir);
+    test_wide_stdio(dir);
     test_at_and_cacerts(dir);
     test_zlib(dir);
     test_rand48_statfs_getopt(dir);

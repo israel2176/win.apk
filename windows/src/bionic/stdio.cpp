@@ -2469,6 +2469,59 @@ WINAPK_GUEST_ABI size_t g_fwrite_chk(const void* buf, size_t sz, size_t n, void*
 }
 WINAPK_GUEST_ABI int g_fgetc(void* f) { return std::fgetc(host_file(f)); }
 WINAPK_GUEST_ABI int g_ungetc(int c, void* f) { return std::ungetc(c, host_file(f)); }
+
+// Wide characters of a stream (fgetwc, getwc, ungetwc): the stream's bytes are UTF-8 and wchar_t is
+// 32 bits, as on Android. A byte sequence that is not UTF-8 is EILSEQ and WEOF. libc++'s wide
+// streams (std::wcin) call them; missing, the loader's stub answered 0, a NUL read for ever.
+constexpr uint32_t kWEOF = 0xffffffffu;
+WINAPK_GUEST_ABI uint32_t g_fgetwc(void* f) {
+    FILE* file = host_file(f);
+    const int c = std::fgetc(file);
+    if (c == EOF) return kWEOF;
+    const int len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xe ? 3 : (c >> 3) == 0x1e ? 4 : 0;
+    if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
+    uint32_t wc = len == 1 ? static_cast<uint32_t>(c) : static_cast<uint32_t>(c) & (0xffu >> (len + 1));
+    for (int k = 1; k < len; ++k) {
+        const int t = std::fgetc(file);
+        if (t == EOF || (t & 0xc0) != 0x80) return *guest_errno() = kEILSEQ, kWEOF;
+        wc = (wc << 6) | static_cast<uint32_t>(t & 0x3f);
+    }
+    return wc;
+}
+// The character's bytes go back last first, so that they are read again in order.
+WINAPK_GUEST_ABI uint32_t g_ungetwc(uint32_t wc, void* f) {
+    if (wc == kWEOF) return kWEOF;
+    char b[4];
+    int len = 0;
+    if (wc < 0x80) {
+        b[len++] = static_cast<char>(wc);
+    } else if (wc < 0x800) {
+        b[len++] = static_cast<char>(0xc0 | (wc >> 6));
+        b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
+    } else if (wc < 0x10000) {
+        b[len++] = static_cast<char>(0xe0 | (wc >> 12));
+        b[len++] = static_cast<char>(0x80 | ((wc >> 6) & 0x3f));
+        b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
+    } else if (wc < 0x110000) {
+        b[len++] = static_cast<char>(0xf0 | (wc >> 18));
+        b[len++] = static_cast<char>(0x80 | ((wc >> 12) & 0x3f));
+        b[len++] = static_cast<char>(0x80 | ((wc >> 6) & 0x3f));
+        b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
+    } else {
+        return *guest_errno() = kEILSEQ, kWEOF;
+    }
+    FILE* file = host_file(f);
+    for (int k = len - 1; k >= 0; --k) {
+        if (std::ungetc(static_cast<unsigned char>(b[k]), file) == EOF) return kWEOF;
+    }
+    return wc;
+}
+
+// flockfile and funlockfile: the stream's own lock, which the C runtime's calls on it take too
+// (it counts, so the owner may lock again). Missing, they were the loader's stub and a stream
+// "locked" over several calls was not.
+WINAPK_GUEST_ABI void g_flockfile(void* f) { ::_lock_file(host_file(f)); }
+WINAPK_GUEST_ABI void g_funlockfile(void* f) { ::_unlock_file(host_file(f)); }
 WINAPK_GUEST_ABI int g_fflush(void* f) { return std::fflush(f ? host_file(f) : nullptr); }
 WINAPK_GUEST_ABI int g_fseek(void* f, glong off, int whence) { return _fseeki64(host_file(f), off, whence) ? fail_crt() : 0; }
 WINAPK_GUEST_ABI glong g_ftell(void* f) { return _ftelli64(host_file(f)); }
@@ -2930,6 +2983,11 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("fgetc", g_fgetc),
     WINAPK_SHIM("getc", g_fgetc),
     WINAPK_SHIM("ungetc", g_ungetc),
+    WINAPK_SHIM("fgetwc", g_fgetwc),
+    WINAPK_SHIM("getwc", g_fgetwc),
+    WINAPK_SHIM("ungetwc", g_ungetwc),
+    WINAPK_SHIM("flockfile", g_flockfile),
+    WINAPK_SHIM("funlockfile", g_funlockfile),
     WINAPK_SHIM("fflush", g_fflush),
     WINAPK_SHIM("fseek", g_fseek),
     WINAPK_SHIM("fseeko", g_fseek),
