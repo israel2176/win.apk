@@ -337,7 +337,8 @@ With both fixes above, Dreamehome draws its splash screen.
 soundcore 5.0.39 (`com.oceanwing.soundcore`, issue #181). The manifest's
 application is `s.h.e.l.l.S`; ijiami's x86_64 loaders `libexec.so` and
 `libexecmain.so` (from the APK's assets; the app's own libraries are
-arm64-only) decrypt 23 DEX images and hand them to
+arm64-only; soundcore 3.9.7 ships them in `lib/arm64-v8a` as
+`libexec_x86.so` and `libexecmain_x86.so`, recognised by the same names) decrypt 23 DEX images and hand them to
 `DexPathList.makeInMemoryDexElements`, then put the elements into the app
 loader's `pathList.dexElements`. Traced in Win.apk (November 2026):
 
