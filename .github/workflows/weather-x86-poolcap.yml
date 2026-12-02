@@ -97,11 +97,12 @@ jobs:
           else
             echo "app not alive; cannot dumpheap"
           fi
-          kill $EMPID $BEPID 2>/dev/null
+          kill $EMPID $BEPID 2>/dev/null; sleep 2
           echo "=== pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
           grep -iE "mbridge|nueHdyDgnb|firebase|googleplay" /tmp/pool.tsv 2>/dev/null | head -10
 
           cp /tmp/pool.tsv "$LIVE/pool.tsv" 2>/dev/null
           cp /tmp/be.log "$LIVE/be.log" 2>/dev/null
-          ( cd "$LIVE" && git add -A && git commit -q -m "pool capture $(date -u +%H:%M:%S) ($(wc -l < pool.tsv 2>/dev/null) lines)" && git push -q -f origin live:probe-live ) || true
-          echo "=== committed pool.tsv to probe-live ==="
+          ( cd "$LIVE" && git add -A && git commit -q -m "pool capture $(date -u +%H:%M:%S) ($(wc -l < pool.tsv 2>/dev/null) lines)" )
+          for att in 1 2 3 4 5; do ( cd "$LIVE" && git push -f origin live:probe-live ) && { echo "pushed pool.tsv (attempt $att)"; break; } || { echo "push retry $att"; sleep 4; }; done
+          echo "=== done; pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
