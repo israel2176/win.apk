@@ -38,6 +38,18 @@ public class StorageManager {
     public static final UUID UUID_DEFAULT =
             UUID.fromString("41217664-9172-527a-b3d5-edabb50a7d69");
 
+    /** AOSP (hidden): a volume's name as its UUID, StorageManager.convert(String). Null is
+     *  private internal storage; a FAT volume id XXXX-YYYY is coerced as AOSP coerces it. */
+    public static UUID convert(String uuid) {
+        if (uuid == null) return UUID_DEFAULT;
+        if ("primary_physical".equals(uuid)) return UUID.fromString("0f95a519-dae7-5abf-9519-fbd6209e05fd");
+        if ("system".equals(uuid)) return UUID.fromString("5d258386-e60d-59e3-826d-0089cdd42cc0");
+        if (uuid.length() == 9 && uuid.charAt(4) == '-') {
+            return UUID.fromString("fafafafa-fafa-5afa-8afa-fafa" + uuid.replace("-", ""));
+        }
+        return UUID.fromString(uuid);
+    }
+
     /** The one storage volume Mac.apk models. A shared instance so a
      *  caller comparing getPrimaryStorageVolume() against
      *  getStorageVolumes().get(0) (AOSP's own documented idiom) sees the
