@@ -1318,7 +1318,11 @@ public final class Manifest {
     }
 
     public static Manifest parse(File xml, String apkPath) throws Exception {
-        AOSP.set(AospManifest.of(apkPath));
+        try {
+            AOSP.set(AospManifest.of(apkPath));
+        } catch (LinkageError noParser) {  // a JVM whose class path lacks AOSP's parser (a test's)
+            AOSP.set(null);
+        }
         Document doc = null;
         if (apkPath != null && !apkPath.isEmpty()) {
             try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(apkPath)) {
