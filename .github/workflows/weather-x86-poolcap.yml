@@ -119,7 +119,11 @@ jobs:
           cp /tmp/pool.tsv "$LIVE/pool.tsv" 2>/dev/null
           cp /tmp/be.log "$LIVE/be.log" 2>/dev/null
           cp /tmp/methods.tsv /tmp/dexdump.log /tmp/apkdex.sha "$LIVE/" 2>/dev/null
-          mkdir -p "$LIVE/dexdump" && cp /tmp/dexdump/* "$LIVE/dexdump/" 2>/dev/null
+          # Only the anonymous (not file-backed) dex images: the framework/apex jars are stock AOSP.
+          mkdir -p "$LIVE/dexdump" && cp /tmp/dexdump/index.tsv "$LIVE/dexdump/" 2>/dev/null
+          awk -F'\t' '$4=="" {print $1}' /tmp/dexdump/index.tsv 2>/dev/null | while read -r n; do cp "/tmp/dexdump/$n" "$LIVE/dexdump/" 2>/dev/null; done
+          ls -l "$LIVE/dexdump"
+          # The telemetry loop force-pushes probe-live in the background; results go to their own branch.
           ( cd "$LIVE" && git add -A && git commit -q -m "pool capture $(date -u +%H:%M:%S) ($(wc -l < pool.tsv 2>/dev/null) lines)" )
-          for att in 1 2 3 4 5; do ( cd "$LIVE" && git push -f origin live:probe-live ) && { echo "pushed pool.tsv (attempt $att)"; break; } || { echo "push retry $att"; sleep 4; }; done
+          for att in 1 2 3 4 5; do ( cd "$LIVE" && git push -f origin live:probe-result ) && { echo "pushed results (attempt $att)"; break; } || { echo "push retry $att"; sleep 4; }; done
           echo "=== done; pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
