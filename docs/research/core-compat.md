@@ -250,3 +250,68 @@ the SDK (14, 3, 3, 5, 7).
   members other Win.apk code reads, or how either version behaves. Including
   hidden members, own classes lack 26,403 of the 69,236 public and protected
   members AOSP's versions declare; reflection reaches those.
+
+## 6. AOSP's manifest parser in place of `Manifest.java`: feasibility
+
+`runtime/java/com/macapk/loader/Manifest.java` (2,813 lines, a DOM reader with
+its own model) and `MacApkPackageManager.java` (6,267 lines) were changed in 19
+commits between 2026-11-05 and 2026-12-02, more than any other framework file.
+AOSP 14's parser, `com.android.server.pm.pkg.parsing.ParsingPackageUtils`, is
+in android-all 14. Tried on 2026-12-02 on a plain JVM (Linux), class path: the
+staged `aosp-*.jar`, `android-framework.jar`, `macapk-loader.jar`, then
+android-all 14, the framework's resources loaded as `AospRes` loads them, the
+92 APKs of the sweep.
+
+### Does it run
+
+It parsed 91 of 92; the last was refused for `minSdkVersion` 30 against the
+probe's 29, which a real run does not present. It needs:
+
+- **79 classes of android-all**: the 62 the run loaded (40 of
+  `com.android.server.pm.pkg.component`, 7 of `pkg.parsing`, 5 of
+  `parsing.pkg`...) and 17 more those name. Following every class reference
+  instead reaches 7,215 classes (the system server), so the take is a list, as
+  `aosp_app_take.sh` is, with `ReflectClosure`'s check.
+- **About 57 members Win.apk's classes lack**, all hidden API: 33 fields and
+  setters of `ApplicationInfo`, 10 methods of `IntentFilter` (`setOrder`,
+  `addMimeGroup`, `setAutoVerify`...), and one to three each of `ActivityInfo`,
+  `PackageInfo`, `PermissionInfo`, `PackageManager`, `Signature`,
+  `ComponentName`, `TextUtils`, `Parcel`, `Environment`, `StorageManager`,
+  `Build`. The static check also lists 45 `R.styleable.AndroidManifest*`
+  arrays; the run resolved them, which is not explained yet.
+- `ParseTypeImpl.forParsingWithoutPlatformCompat()`: the default input asks a
+  platform-compat service and, with none, refuses five apps that target below
+  31 for a missing `android:exported`.
+
+For the probe the missing members were supplied by AOSP's whole classes or
+added to the class files; no source changed.
+
+### Does it differ from `Manifest.java`
+
+27,087 fields of the 91 apps compared (package, versions, each component's
+exported, enabled, permission, process, intent filters; an activity's launch
+mode, orientation, `configChanges`, soft input mode, task affinity, parent,
+alias target; a provider's authority and permissions; the permissions used).
+After representation is set aside (AOSP adds `android.app.AppDetailsActivity`
+to every package, resolves a null task affinity to the package name, and
+keeps mcc and mnc in `configChanges`), what is left:
+
+| Difference | Apps | What Android does | `Manifest.java` |
+|---|---:|---|---|
+| `android:enabled="@bool/..."` on a service, receiver, activity or provider | 23 (services), 19 (receivers), 2, 1 | Resolves the resource: WorkManager's `SystemAlarmService` and its receivers are disabled | `!"false".equalsIgnoreCase(attr)`: enabled |
+| `uses-permission` with `android:maxSdkVersion` | 23 | Not requested above that level | In the list, with the level beside it |
+| `<application android:taskAffinity>` | 3 (14 activities) | Activities inherit it | null |
+| Intent filters: a scheme given as a resource, a filter with no action, a `<data>` reference | 10 (14 activities) | Resolves; drops | Keeps the reference; keeps the filter |
+| `configChanges` beyond mcc and mnc | 1 (2 activities) | 1191 | 0 |
+
+Whether `MacApkPackageManager` corrects any of these later was checked only
+for `enabled`: it does not.
+
+### Steps
+
+1. The 57 members, as AOSP declares them, each used by nothing yet: a fix.
+2. The 79 classes into `aosp-app.jar`, and this comparison as an informational
+   CI step over the smoke apps: new, an issue.
+3. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through
+   `PackageInfoUtils`, one kind of component at a time, `Manifest.java`
+   shrinking with it; the comparison is the test at each step.
