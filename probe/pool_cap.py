@@ -34,13 +34,15 @@ def on_message(msg, data):
 def main():
     dev = frida.get_usb_device(timeout=30)
     print("[frida] device:", dev, flush=True)
+    # Attach as fast as possible: the pairip license check exits the process ~3s after launch (no Play
+    # Store on redroid), so we must attach and install the exit hooks before then. Poll quickly.
     pid = None
-    for _ in range(20):
+    for _ in range(300):  # up to ~30s, 0.1s steps
         try:
             pid = dev.get_process(PKG).pid
             break
         except Exception:
-            time.sleep(1)
+            time.sleep(0.1)
     if pid is None:
         print("[frida] FAILED: process not found", flush=True)
         sys.exit(2)

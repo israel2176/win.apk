@@ -28,7 +28,7 @@ jobs:
           A="adb -s 127.0.0.1:5555"
           LIVE=/tmp/live
           git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
-          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
+          ( cd "$LIVE" && git config user.email "actions@github.com" && git config user.name "poolcap-ci" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
           emit() {
             { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
               echo "--- pid ---"; $A shell pidof $PKG 2>&1 | tr -d '\r';
@@ -67,23 +67,20 @@ jobs:
           frida-ps -U 2>&1 | head -3
           emit "redroid up, app installed, frida-server running"
 
-          # Launch NORMALLY (no frida) so the pairip VM decodes the pool with no debugger present.
-          $A shell am force-stop $PKG; $A shell logcat -c
-          $A shell am start -W "$LC" 2>&1 | tr -d '\r' | tail -3
-          # Wait for the app to be fully up and the pool decoded.
-          for i in $(seq 1 10); do
-            PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
-            echo "warmup t=$((i*3))s pid=$PID"; emit "app warming ($((i*3))s), pid=$PID"; sleep 3
-          done
-          echo "=== logcat (pairip/firebase/crash) ==="; $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|exovoid" | tail -30
-
-          # Now ATTACH LATE and dump the (already decoded) static String pool.
+          # Launch NORMALLY (no frida) so the pairip VM decodes the pool with no debugger present -- the
+          # decode finishes within ~0.2s (Firebase init). Do NOT wait (-W): the pairip license check
+          # exits the process ~3s later (no Play Store on redroid), so we must attach and hook the exits
+          # before then. Fire the launch and immediately run the fast-attach capture (it hooks System.exit
+          # /Runtime.exit/Process.killProcess first, then dumps the pool).
           cp "$GITHUB_WORKSPACE/probe/pool_capture.js" /tmp/pool_capture.js
           cp "$GITHUB_WORKSPACE/probe/pool_cap.py" /tmp/pool_cap.py
-          ( for k in $(seq 1 30); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
+          $A shell am force-stop $PKG; $A shell logcat -c
+          ( for k in $(seq 1 25); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
           EMPID=$!
-          python3 /tmp/pool_cap.py /tmp/pool_capture.js /tmp/pool.tsv 200 > /tmp/cap.log 2>&1
+          $A shell am start "$LC" 2>&1 | tr -d '\r' | tail -2
+          python3 /tmp/pool_cap.py /tmp/pool_capture.js /tmp/pool.tsv 160 > /tmp/cap.log 2>&1
           kill $EMPID 2>/dev/null
+          echo "=== logcat (pairip/firebase/crash) ==="; $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|exovoid|BLOCKED" | tail -30
           echo "=== CAP LOG ==="; cat /tmp/cap.log
           echo "=== pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
           echo "=== sample (mbridge/firebase-relevant) ==="; grep -iE "mbridge|nueHdyDgnb|googleplay|firebase" /tmp/pool.tsv | head -20
