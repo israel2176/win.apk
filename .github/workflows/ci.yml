@@ -1876,6 +1876,51 @@ jobs:
             manifest-out/manifest-compare.txt
             stage/.build/aosp-app.links.txt
 
+  art-tests:
+    # ART's own run-tests through Win.apk's DEX converter, on HotSpot (windows/test/artrun,
+    # docs/research/core-compat.md section 7): each plain-Java test of platform/art's test folder
+    # compiled to DEX, converted as an app's code is and run over the build's staged framework, its
+    # output compared with ART's. On pull requests only, informational, and not one of "CI result"'s
+    # stages: the summary says how many pass and which of windows/test/artrun/pass.txt no longer do.
+    name: ART run-tests through the converter (informational)
+    needs: [changes, build]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
+      needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-stage
+          path: stage
+      # ART's test folder (android-14.0.0_r1) and R8, fetched once.
+      - uses: actions/cache@v6
+        with:
+          path: thirdparty/artrun
+          key: artrun-${{ hashFiles('windows/test/artrun/run.sh') }}
+      - name: The run-tests
+        continue-on-error: true
+        run: |
+          rc=0
+          windows/test/artrun/run.sh stage thirdparty/artrun artrun-out || rc=$?
+          cat artrun-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: art-run-tests
+          retention-days: 7
+          path: |
+            artrun-out/results.tsv
+            artrun-out/summary.md
+            artrun-out/lost.txt
+
   ui-oracle:
     # The UI gate's first half, on Linux and beside the Windows build: Android's
     # lines (the UI probe and gate.txt's apps on Robolectric, gate_oracle.sh) and

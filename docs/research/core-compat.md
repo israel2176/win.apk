@@ -365,3 +365,36 @@ for `enabled`: it does not.
 4. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through
    `PackageInfoUtils`, one kind of component at a time, `Manifest.java`
    shrinking with it; the comparison is the test at each step.
+
+## 7. ART's run-tests through the DEX converter
+
+Win.apk runs an app's code on HotSpot after converting its DEX to JVM classes
+(`com.macapk.dex`), where a phone runs it on ART. `platform/art`'s `test/`
+folder (1,003 tests at `android-14.0.0_r1`, Apache-2.0) is ART's own measure
+of that behaviour: each test a small program and the output ART gives.
+
+`windows/test/artrun/run.sh` takes the tests that are plain Java (a `src/`
+folder and `expected-stdout.txt`; no native library, smali, second DEX or
+build script of their own), 411 of them, and sends each the way an app's code
+goes: `javac`, `d8` to DEX, the converter, then `java` over the staged
+framework, standard output against ART's. On Linux, about 7 minutes on six
+cores. An informational CI job on pull requests, with `pass.txt` beside the
+script as the list a change must not shorten.
+
+Measured 2026-12-02 on this branch's build: **385 of 411 pass (93.7%)**. Of
+the 26 that do not, 3 do not compile outside ART's build (they name classes
+its build generates) and 23 differ:
+
+| Kind | Tests |
+|---|---|
+| Output differs with no exception | `070-nio-buffer`, `082-inline-execute`, `086-null-super`, `087-gc-after-link`, `092-locale`, `100-reflect2`, `140-field-packing`, `545-tracing-and-jit`, `667-out-of-bounds` |
+| Reaches for ART's or libcore's internals (a field or method HotSpot's classes lack) | `046-reflect`, `104-growth-limit`, `129-ThreadGetId`, `150-loadlibrary`, `496-checker-inlining-class-loader` |
+| A class that is missing or fails to initialize | `124-missing-classes`, `174-escaping-instance-of-bad-class`, `829-unresolved-enclosing` |
+| Other errors | `020-string` (`StringIndexOutOfBoundsException`), `061-out-of-memory` (`NegativeArraySizeException`), `083-compiler-regressions` (a method the converter replaced with a stub), `121-simple-suspend-check` (`VerifyError`) |
+| Does not end in 60 s | `033-class-init-deadlock`, `826-infinite-loop` |
+
+None is analysed yet. Some are expected of any runtime that is not ART (a
+test that reads `dalvik.system.VMRuntime`'s private state); the stubbed method,
+the `VerifyError` and the two that hang look like the converter's or the
+loader's. The 592 tests left out need ART's test library (`libarttest`), smali
+or a build script; `139-register-natives`-style JNI tests belong with #389.
