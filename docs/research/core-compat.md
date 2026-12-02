@@ -142,9 +142,8 @@ Not verified: redistribution terms of the prebuilt CTS; an NDK build of
 Bionic's tests; whether the system services run in process; measured dEQP run
 times; the licence of bionic_translation's wrappers.
 
-One thing to check apart from this plan: `src/bionic/stdio.cpp` (fts) and
-`misc.cpp` (strptime) say they are ported from Bionic's OpenBSD files, and
-`THIRD_PARTY_NOTICES.txt` names neither.
+`THIRD_PARTY_NOTICES.txt` now names Bionic for what the shim takes from it
+(`fts` and `strptime`, which it had not named, and the parts added since).
 
 ## 3. A compatibility number
 
@@ -197,11 +196,16 @@ in `test/guest/bionic_guest.c`, run on Windows by CI and under Wine here
 forms, `getgrouplist`), with Android's own ids by name
 (`src/bionic/android_ids.inc`, from `android_filesystem_config.h`); the
 `getpwuid` the shim had named a system user `uid_<n>`, put every home in
-`/data` and the shell in `/system/bin/sh`. 48 checks in all. Of the 33 libc
-symbols the corpus imports and the shim lacked, 19 are left: the service,
-protocol, host, network and mount databases (11), `daemon`, `setgroups`,
-`initgroups`, `wcwidth`, `grantpt`, `res_init`, `sched_setscheduler`,
-`tmpnam` and `tempnam`, `close_range`.
+`/data` and the shell in `/system/bin/sh`. Then the services database
+(`getservbyname`, `getservbyport`, `getservent`: Bionic's own table,
+`src/bionic/android_services.inc`), the protocol and network lookups (Android
+has neither database: null, as Bionic's dummies answer, where the loader's
+stub answered the same and logged a missing function), and the mount table
+(`setmntent`, `getmntent`, `getmntent_r`, `endmntent`, `hasmntopt`). 63 checks
+in all. Of the 33 libc symbols the corpus imports and the shim lacked, 9 are
+left: `gethostbyaddr`, `daemon`, `setgroups`, `initgroups`, `wcwidth`,
+`grantpt`, `res_init`, `sched_setscheduler`, `tmpnam` and `tempnam`,
+`close_range`.
 
 M1 needs none of the others. M0 and M2 are what turn "behaves like Android"
 from a rule into a number.
