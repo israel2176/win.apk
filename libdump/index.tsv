@@ -1,0 +1,32 @@
+mod	base.odex	0x7535f8c4e000	376832	/data/app/~~TSpMmTYzIqL6L4dxFs8LEA==/com.exovoid.weather.app-bSlhiI-wjEYX9is_dEzJcw==/oat/x86_64/base.odex
+range	base.odex	0x0	114688	r--
+range	base.odex	0x5a000	4096	r--
+range	base.odex	0x5b000	4096	rw-
+mod	libpairipcore.so	0x7535f7cc2000	663552	/data/app/~~TSpMmTYzIqL6L4dxFs8LEA==/com.exovoid.weather.app-bSlhiI-wjEYX9is_dEzJcw==/base.apk!/lib/x86_64/libpairipcore.so
+range	libpairipcore.so	0x0	618496	r-x
+range	libpairipcore.so	0x98000	16384	r--
+range	libpairipcore.so	0x9f000	4096	rw-
+mod	libgdx.so	0x7535f63ab000	348160	/data/app/~~TSpMmTYzIqL6L4dxFs8LEA==/com.exovoid.weather.app-bSlhiI-wjEYX9is_dEzJcw==/base.apk!/lib/x86_64/libgdx.so
+range	libgdx.so	0x0	28672	r-x
+range	libgdx.so	0x7000	57344	r-x
+range	libgdx.so	0x15000	106496	r-x
+range	libgdx.so	0x32000	4096	rw-
+range	libgdx.so	0x36000	4096	rw-
+range	libgdx.so	0x3c000	4096	rw-
+range	libgdx.so	0x44000	4096	r-x
+range	libgdx.so	0x4c000	8192	r--
+range	libgdx.so	0x54000	4096	rw-
+imp	libgdx.so	0x32910	libc.so	0xcfce0	__cxa_finalize
+imp	libgdx.so	0x32918	libc.so	0xcf9b0	__cxa_atexit
+imp	libgdx.so	0x32950	libc.so	0x458e0	malloc
+imp	libgdx.so	0x32960	libc.so	0x45800	free
+imp	libgdx.so	0x32968	libc.so	0x74150	__stack_chk_fail
+imp	libgdx.so	0x32970	libc.so	0x8c580	__memcpy_chk
+imp	libgdx.so	0x32978	libc.so	0x52b80	memmove
+imp	libgdx.so	0x32980	libc.so	0x53130	memset
+imp	libgdx.so	0x32988	libc.so	0x45a50	realloc
+imp	libgdx.so	0x32990	libm.so	0x4ca70	pow
+imp	libgdx.so	0x32a20	libc.so	0x6f6f0	strtol
+imp	libgdx.so	0x32a28	libc.so	0x5a440	strncmp
+imp	libgdx.so	0x32a30	libc.so	0x8c640	ldexp
+imp	libgdx.so	0x3c000	libpairipcore.so	0x6ff10	ExecuteProgram

@@ -1,0 +1,7 @@
+[frida] device: Device(id='127.0.0.1:5555', name='redroid13 x86 64', dtype='usb')
+[frida] spawned pid 2170
+[JS-ERR] TypeError: not a function
+    at <anonymous> (/script1.js:19:34)
+    at forEach (native)
+    at <eval> (/script1.js:18:74)
+[frida] resumed; exit hooks live, holding

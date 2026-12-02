@@ -1,0 +1,55 @@
+[dex] 0x7535f2e62e44_5a6109761b9f71eb.dex 2168316 /system/product/app/webview/webview.apk
+[dex] 0x7535f7d9a184_cac49e4fa19051bf.dex 4666376 /data/app/~~TSpMmTYzIqL6L4dxFs8LEA==/com.exovoid.weather.app-bSlhiI-wjEYX9is_dEzJcw==/base.apk
+[dex] 0x7535f820efb4_812ea062f8e996d2.dex 4002560 /data/app/~~TSpMmTYzIqL6L4dxFs8LEA==/com.exovoid.weather.app-bSlhiI-wjEYX9is_dEzJcw==/base.apk
+[dex] 0x7535f85e02e0_a3fb2b662c30a582.dex 253560 /data/app/~~TSpMmTYzIqL6L4dxFs8LEA==/com.exovoid.weather.app-bSlhiI-wjEYX9is_dEzJcw==/base.apk
+[dex] 0x7535f85e19c0_4e79a667dc1d3997.dex 6735304 /data/app/~~TSpMmTYzIqL6L4dxFs8LEA==/com.exovoid.weather.app-bSlhiI-wjEYX9is_dEzJcw==/base.apk
+[dex] {'t': 'skip', 'a': '0x7535f8c4dfb4', 'size': 4002560, 'why': 'Error: access violation accessing 0x7535f8caa000'}
+[dex] 0x7535f8cd802c_e7422d31de35d45a.dex 489528 /system/framework/org.apache.http.legacy.jar
+[dex] 0x75363f7a52e0_e6150e1094d2ae13.dex 253560 /data/app/~~TSpMmTYzIqL6L4dxFs8LEA==/com.exovoid.weather.app-bSlhiI-wjEYX9is_dEzJcw==/base.apk
+[dex] {'t': 'skip', 'a': '0x75363f7e3184', 'size': 4666376, 'why': 'Error: access violation accessing 0x75363f800000'}
+[dex] 0x75365770a288_61e00de1921d4c6d.dex 1005272 /apex/com.android.wifi/javalib/framework-wifi.jar
+[dex] 0x753659c1e214_58a891814cbdd017.dex 496912 /apex/com.android.tethering/javalib/framework-connectivity.jar
+[dex] 0x753659c9808c_75d4bb78de560f21.dex 494508 /apex/com.android.media/javalib/updatable-media.jar
+[dex] 0x753659d1108c_23e68d83272e12dd.dex 964572 /apex/com.android.btservices/javalib/framework-bluetooth.jar
+[dex] 0x75365c23d08c_3707b42ac4e137b3.dex 680356 /apex/com.android.ipsec/javalib/android.net.ipsec.ike.jar
+[dex] 0x75365c5e4154_4bb4a79488d94c0a.dex 2832744 /apex/com.android.i18n/javalib/core-icu4j.jar
+[dex] 0x75365c89808c_c69829cffcbfac99.dex 823332 /system/framework/voip-common.jar
+[dex] 0x75365c96208c_1a6822268bb6312e.dex 3610308 /system/framework/telephony-common.jar
+[dex] 0x75365ccd444c_c763ae8d77e6fe69.dex 9959744 /system/framework/framework.jar
+[dex] 0x75365d654924_fd4bcae4146ff67c.dex 8694524 /system/framework/framework.jar
+[dex] 0x75365de9f44c_621a660666be1d99.dex 9959744 /system/framework/framework.jar
+[dex] 0x75365dea071c_262ed81dd98cedfa.dex 9069020 /system/framework/framework.jar
+[dex] 0x75365e746924_918198ee17df2120.dex 8694524 /system/framework/framework.jar
+[dex] 0x75365e747168_bc8351134c6e52fb.dex 9569672 /system/framework/framework.jar
+[dex] 0x75365f06771c_21c886bc66dca20e.dex 9069020 /system/framework/framework.jar
+[dex] 0x75365f06808c_c0e946a689e8c319.dex 1212220 /apex/com.android.art/javalib/apache-xml.jar
+[dex] 0x75365f19008c_d1c711c0af55efe1.dex 1477560 /apex/com.android.art/javalib/bouncycastle.jar
+[dex] 0x75365f2f9528_4e44b205dfb4dfc8.dex 5268992 /apex/com.android.art/javalib/core-oj.jar
+[dex] 0x75366056f08c_8f6934260f2d01c3.dex 590308 /system/framework/ims-common.jar
+[dex] 0x7538fcfeb000_81f3024096d17523.dex 32788 
+[dex] 0x75390880408c_7c3ba580c01fc2fb.dex 464136 /apex/com.android.conscrypt/javalib/conscrypt.jar
+[dex] 0x75390a013000_e1f6200b658b8833.dex 39744 
+[dex] 0x75390b2662e0_a69f0c29a51513ec.dex 379696 /apex/com.android.tethering/javalib/framework-connectivity-t.jar
+[dex] 0x75391314608c_a91ff15de09468ba.dex 177324 /apex/com.android.permission/javalib/framework-permission-s.jar
+[dex] 0x75391317908c_4355da56b1e8ff05.dex 100628 /apex/com.android.uwb/javalib/framework-uwb.jar
+[dex] 0x75391323f02c_2aa409cca006c4fd.dex 33084 /system/framework/android.test.base.jar
+[dex] 0x75391348702c_b0da01d5a4aa5a3d.dex 29640 /system/framework/android.hidl.manager-V1.0-java.jar
+[dex] 0x75391380008c_d5976773c3c03598.dex 65028 /apex/com.android.tethering/javalib/framework-tethering.jar
+[dex] 0x7539138f008c_c05b70a4d0c54843.dex 74956 /apex/com.android.os.statsd/javalib/framework-statsd.jar
+[dex] 0x75391397508c_c7868234b65a539c.dex 141668 /apex/com.android.appsearch/javalib/framework-appsearch.jar
+[dex] 0x7539139c102c_410b3d3d64a62f29.dex 12532 /system/framework/android.hidl.base-V1.0-java.jar
+[dex] 0x7539139c508c_b17a7f67a86cff44.dex 75320 /apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar
+[dex] 0x7539139f908c_a292a69e591f4ead.dex 12284 /apex/com.android.scheduling/javalib/framework-scheduling.jar
+[dex] 0x7539139fd08c_5f2f682c4945935d.dex 25948 /apex/com.android.adservices/javalib/framework-adservices.jar
+[dex] 0x75391767308c_65b410585218a436.dex 612 /apex/com.android.permission/javalib/framework-permission.jar
+[dex] 0x7539176c108c_025f4b6994452d0e.dex 406584 /apex/com.android.art/javalib/okhttp.jar
+[dex] 0x7539178eb08c_d8f6643c80bf4d27.dex 562736 /apex/com.android.art/javalib/core-libart.jar
+[dex] 0x753917ab208c_a55903c580840051.dex 3532 /system/framework/framework-graphics.jar
+[dex] 0x753917b3508c_aeaba419550b1980.dex 9160 /apex/com.android.ondevicepersonalization/javalib/framework-ondevicepersonalization.jar
+[dex] 0x753917b4408c_ff21a25b9a61ff15.dex 286072 /system/framework/ext.jar
+[dex] 0x753917ba208c_e962731aebdf9e0e.dex 11976 /apex/com.android.adservices/javalib/framework-sdksandbox.jar
+[dex] 0x753917c3708c_0fb0ec853776e6ad.dex 6064 /apex/com.android.sdkext/javalib/framework-sdkextensions.jar
+[dex] 0x753917cbe08c_65b410585218a436.dex 612 /apex/com.android.permission/javalib/framework-permission.jar
+[dex] 0x753917ead08c_a55903c580840051.dex 3532 /system/framework/framework-graphics.jar
+[dex] done 51
+[dex] finished [51]
