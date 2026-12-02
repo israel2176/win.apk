@@ -1,0 +1,191 @@
+# Core compatibility: what is measured, what is missing, what to adopt
+
+Win.apk's core (the loader, the Bionic shim, the JNI layer, the framework and
+its services, graphics) should behave as Android does, on Windows' resources.
+This document measures how far that is true today, lists the existing projects
+and test suites that could close the gaps or put a number on them, and proposes
+an order of work. The launcher, the shell extension, the site and the Settings
+pages are out of scope.
+
+Everything below was measured or fetched on 2026-12-02. A number has its
+source beside it; where something could not be verified, it says so.
+
+## 1. Measurement
+
+### Sources
+
+| What | Source |
+|---|---|
+| Stubs apps reach at run time (`host/stub_hits.h`) | The full sweep and the smoke run of `main`, [CI run 46806381832](https://github.com/israel2176/win.apk/actions/runs/46806381832): 92 logs (`compat-sweep` artifact), 10 logs (`smoke`) |
+| The shim against Bionic | `libc.map.txt`, `libm.map.txt`, `libdl.map.txt` of `platform/bionic` at `android-14.0.0_r1`: the public symbols x86_64 has (the `LIBC_PRIVATE` and `LIBC_PLATFORM` versions and other architectures' symbols left out), each looked up among the C strings of that run's `winapk-runtime.exe`, as `windows/test/compat/native_gaps.py` does |
+| What apps import | `native_gaps.py` over the sweep's 92 APKs (`apps.txt`'s pinned versions, from F-Droid): 65 have native code (63 x86_64, 2 arm64-v8a), 2,450 distinct imports |
+| The framework | The class lists of that run's staged jars (`runtime-stage` artifact) |
+| Known gaps | `docs/APPS.md`, `windows/PORTING.md` sections 6 and 7, issue [#136](https://github.com/israel2176/win.apk/issues/136) |
+
+### What the run-time evidence says, and its limit
+
+**No stub was reached.** None of the 92 sweep logs and none of the 10 smoke
+logs has a `not implemented on Windows yet` line: no missing system function,
+no stubbed host native (46 of 1,146 host natives are stubs), no raw system call
+answered `-ENOSYS`, no library that failed to load, no `NoSuchMethodError`,
+`NoClassDefFoundError` or `UnsatisfiedLinkError`. 89 of 92 drew.
+
+That is a statement about first screens. The sweep stops a few frames after
+the first one, so it cannot see what an app calls when it is used. The static
+import lists below are the evidence for that part, and they say what an app
+*can* call, not what it does. The missing measurement is the point of
+section 3.
+
+The three that did not draw:
+
+| App | What the log shows | Layer |
+|---|---|---|
+| Shader Editor (`de.markusfisch.android.shadereditor`) | Access violation reading `0x308` inside ANGLE (`libGLESv2.dll+0x31ff04`) 3.3 s in, called from `winapk-runtime.exe`; the JVM's fatal error handler ends the process. Drew on 2026-11-27 | graphics (GL bridge) |
+| Terminal (`com.termoneplus`) | Runs, its frame has one or two colours. Its library imports `grantpt` (missing) and the shim's `openpty`/`posix_openpt` fail: no pty, so no shell | shim (ptys) |
+| MuPDF | Opens the document picker first; nothing answers it headless. Not a gap | - |
+
+### Gap table, by impact
+
+Impact is the number of the 65 apps with native code whose libraries import
+the symbol (static), unless it says otherwise. "Fix" is a correction inside
+the existing design; "feature" and "structural" start as an issue.
+
+| # | Gap | Evidence | Impact | Layer | Kind |
+|---|---|---|---|---|---|
+| 1 | No measurement past the first screen: no conformance number for the shim, JNI, the framework or GLES | Zero stub hits in 102 logs while 483 libc symbols are absent; every gap below was found by reading code or by a user's crash | all | all | structural (section 3) |
+| 2 | Signals are recorded, never delivered (`src/bionic/signal.cpp`); timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
+| 3 | `fork`/`vfork`/`clone` fail with ENOSYS; no ptys | `fork` 10 apps, `execvp` 7, `waitpid` 9, `popen` 5, `system` 6; Terminal draws blank; [#117](https://github.com/israel2176/win.apk/issues/117) | 10 | shim | feature |
+| 4 | `swprintf` missing: the stub returns 0, which says "wrote nothing" and leaves the buffer as it was | 18 apps (every statically linked libc++: `std::to_wstring`) | 18, rarely called | shim | fix |
+| 5 | `symlink` fails with EPERM | 11 apps | 11 | shim | feature |
+| 6 | `mremap` of a file mapping fails | 9 apps import `mremap` | 9 | shim | fix or feature, undecided |
+| 7 | `getwc`, `ungetwc` missing (and all wide-character stdio: 51 symbols, `fgetwc`, `fputws`, `vswprintf`, `wcsftime`, `wcwidth`...) | `getwc`/`ungetwc` 7 apps (libc++'s `wcin`), `wcwidth` 2, `wcscasecmp`/`wcsncasecmp` 1 | 7, rarely called | shim | fix |
+| 8 | `sendmsg`/`recvmsg` ancillary data dropped on a `socket()` socket | 5 and 6 apps; #136 | 6 | shim | fix |
+| 9 | `inotify` fails | `inotify_add_watch` 4 apps | 4 | shim | feature |
+| 10 | User, group, service and mount databases: `getpwnam`, `getgrnam`, `getservbyname`, `getprotobyname`, `getmntent_r`... (44 symbols) | `getpwnam` 3 apps, `getservbyname` 2, the rest 1 each (OpenVPN, AdAway, VLC) | 3 | shim | fix (Bionic's answers are fixed tables) |
+| 11 | `daemon` missing | 3 apps | 3 | shim | follows #3 |
+| 12 | `flockfile`, `funlockfile` missing: the stub returns, so a `FILE` is not locked across calls | 2 apps (VLC, Trime) | 2 | shim | fix |
+| 13 | Ids and groups on the stub answer 0, which for `getresuid` is untrue (root, and nothing written) | `setgroups` 2 apps, `initgroups` 1; #136 "0 is untrue but low risk" | 2 | shim | fix |
+| 14 | `tmpnam`, `tempnam`, `setlinebuf`, `setlogmask`, `lfind`, `sched_setscheduler`, `res_init`, `close_range` (weak) missing | 1 app each | 1 each | shim | fix |
+| 15 | libm: 128 of 286 symbols missing: all complex functions, most `long double` ones, `remquo`, `lgamma_r`, `nexttoward`, `scalb` | Imported by no app of the corpus | 0 here | shim | fix (Bionic's own sources, section 2) |
+| 16 | `regcomp`, `iconv`, `glob`, `ftw`/`nftw` fail by design | Imported by no app of the corpus | 0 here | shim | fix (Bionic's own sources) |
+| 17 | C11 threads (25 symbols), `pthread_barrier_*`, rwlock and mutex attributes (22), `open_memstream`/`fmemopen`, `hsearch`, `err`/`warn`, `strchrnul`, `rand_r`, `reallocarray`, `ffs`, `statx`, the resolver (80) | Imported by no app of the corpus; the popular-apps pass of 2026-11 (`windows/README.md`) found `<fenv.h>` and wide stdio only | 0 here | shim | fix, as needed |
+| 18 | JNI: a guest env is taken from the env it was called through, not the thread; a thread's guest env is not freed at thread exit; an unsupported `JNI_OnLoad` version is unconfirmed | PORTING "Thunks and JNI", "Not yet confirmed". No test compares with ART | unknown | JNI | fix, once measured |
+| 19 | Loader: static TLS (`TPOFF64`) refused, `dlclose` never unloads, no interposition of a library's own symbols, one linker namespace | PORTING "Loader and shim"; `dlclose` 16 apps, `dl_iterate_phdr` 27 | unknown | loader | structural |
+| 20 | Thunk pool is read-write-execute and has no unwind information | PORTING "Thunks and JNI" | crash reports, antivirus | loader | structural |
+| 21 | System services are Win.apk's own Java, not AOSP's | 2,710 top-level classes in `android-framework.jar` are Win.apk's (153 `android.media`, 121 `android.os`, 111 `android.service`, 109 `android.net`, 106 `android.content`, 101 `android.app`); 2,533 are AOSP's (`aosp-app` 396, `aosp-graphics` 832, `aosp-resources` 264, `aosp-views` 1,041). The activity, task, package and window managers are in `windows/java/aosp_app/` and `aosp_views/` | every app, behaviour unmeasured | services, framework | structural |
+| 22 | Product gaps already listed in `docs/APPS.md`: DRM, Vorbis/FLAC in `MediaCodec`, 32-bit ARM, sensors, GATT server | `ASensorManager_getInstance` 2 apps, `AMediaCodec_createDecoderByType` 1 | see APPS.md | host | feature |
+
+### The shim in numbers
+
+| Library | Public x86_64 symbols (AOSP 14) | In the shim | Imported by the corpus | Of those, missing |
+|---|---:|---:|---:|---:|
+| `libc.so` | 1,424 | 941 (66.1%) | 609 | 33 (94.6% covered) |
+| `libm.so` | 286 | 158 (55.2%) | 91 | 0 |
+| `libdl.so` | 12 | 8 | 6 | 0 |
+
+The 483 missing libc symbols by family: resolver 80, wide-character stdio and
+`wcs*` 51, user/group/host/service databases 44, stdio (memory streams,
+`fgetpos`, locking, `__f*`) 38, C11 threads 25, pthread attributes and barriers
+22, float classification 17, malloc introspection, hooks and fdsan 17, ids and
+process groups 14, System V IPC and named semaphores 12, legacy signals 12,
+BSD `err`/`warn` 11, search 10, unwinder 10, `<uchar.h>` 4, others 116.
+
+A name in the shim says nothing about whether it behaves as Bionic's. 19
+places say at run time that they do not (`say_once`): the ones in the table
+above plus `splice`, `copy_file_range`, `signalfd`, `mlockall`, System V
+shared memory, `gethostbyaddr_r`. No test compares the other 900.
+
+Besides the corpus, the same table for libraries no system provides: Jitsi
+Meet's `libjsc.so` is a split the download lacks (76 symbols), and weak
+references to `OPENSSL_memory_*`, `ZSTD_trace_*`, `sdallocx`, `__gcov_*` are
+absent on Android too.
+
+## 2. Existing projects
+
+Win.apk's own code is AGPL-3.0 (`LICENSE`), not Apache-2.0. Apache-2.0, MIT,
+BSD and ISC code can be taken in with its notice; GPL-3.0 and LGPL-2.1+ code
+can be combined with it; GPL-2.0-only code cannot. Every item taken in is a
+line in `THIRD_PARTY_NOTICES.txt`.
+
+One fact that decides several choices: Android's x86_64 `long double` is IEEE
+binary128 ([ABI guide](https://developer.android.com/ndk/guides/abis)), which
+the shim already converts (`src/bionic/misc.cpp`, "libm"). A libc whose x86_64
+`long double` is the 80-bit x87 type (musl, glibc) has the wrong `*l`
+functions for the guest.
+
+### Recommended
+
+| Project | Licence | What to take | Closes | Why |
+|---|---|---|---|---|
+| **Bionic's own sources**, `platform/bionic` at `android-14.0.0_r1` | Apache-2.0, BSD, ISC, MIT (a `NOTICE` per directory) | The file of each missing function: `libm/upstream-freebsd/lib/msun/` (complex, `remquo`, `lgamma_r`, `ld128/` for `long double`), `libc/upstream-netbsd/lib/libc/regex/`, `upstream-freebsd/lib/libc/gen/glob.c`, `upstream-openbsd/lib/libc/stdlib/` (`lsearch`), `upstream-freebsd/lib/libc/stdlib/` (`hsearch`), `libc/bionic/` (`iconv.cpp`, `ftw.cpp`, `ffs.cpp`, `strchrnul.cpp`) | 15, 16, 17 | It is Android's behaviour by construction, which is the project's first rule, and the shim already does this (`fts`, `strptime`). Pure math, string, regex, glob and search files need only small private headers. Not a fit where the file reaches into Bionic's `FILE` (`libc/stdio/local.h`: wide stdio, memory streams) or `pthread_internal_t` (C11 threads, barriers): those are written over the shim's own stream and thread, checked against Bionic's tests. The binary128 files need compiler-rt's `__*tf*` routines on the Windows target: not tried |
+| **`CtsBionicTestCases`** (Bionic's `tests/`, gtest, one file per header) | Apache-2.0 and BSD (`tests/Android.bp`) | The test program, run by `winapk-runtime --exec` | 1, and a check for 4 to 17 | The only suite that defines "as Bionic". [ATL's bionic_translation](https://gitlab.com/android_translation_layer/bionic_translation) runs the x86_64 binary from Google's CTS zip through its own linker with a list of tests expected to pass (1,369) as a CI gate: the same model as Win.apk's. Obstacles: the runner forks a process per test (`--no_isolate` runs in one process, where a crash ends the run), many tests need `fork`, signals or `/proc`, and the build is Soong only; no NDK build was found, and the prebuilt CTS zip (11.45 GB, [downloads](https://source.android.com/docs/compatibility/cts/downloads)) carries no redistribution terms |
+| **`CtsJniTestCases`** (`cts/tests/tests/jni`: `libjnitest`, `JniCTest`, `JniStaticTest`) | Apache-2.0 | The APK, or its sources built with the SDK | 18 | Plain JNI, no ART internals. ART's own `004-JniTest` includes ART headers and cannot be built alone; `139-register-natives` can |
+| **Robolectric's `integration_tests/ctesque` and `nativegraphics`** | MIT; the graphics tests are AOSP's, Apache-2.0 | ~45 shared tests (`android.graphics`, `view`, `content`, `app`, `text`, `os`, `database`) that Robolectric runs on a JVM and on an emulator alike; ~300 AOSP graphics tests on a plain JVM | 1, 21 | JUnit on a JVM over the same android-all 14 classes Win.apk ships, so no device, no Tradefed, no adb. They need a runner that boots Win.apk's framework instead of Robolectric's (`--java-test` is the door) and the tests' use of shadows removed: effort not measured |
+| **dEQP** ([KhronosGroup/VK-GL-CTS](https://github.com/KhronosGroup/VK-GL-CTS)) | Apache-2.0 | The Android x86_64 build: an APK with a `NativeActivity`, or a plain executable (`-DDEQP_TARGET=android -DDEQP_ANDROID_EXE=ON`); Android's must-pass lists (`android/cts/main/`: GLES2 14,233 cases, GLES3 42,303, EGL 3,702) | 1 for graphics; Shader Editor's kind of crash | The suite Android itself requires of a GL driver, and it exercises Win.apk's GL bridge and ANGLE together. The APK runs its activity in a second process and writes its log to `/sdcard`. Run times known only as Tradefed's hints for a device (GLES2 46 min) |
+
+### For reference, not for code
+
+| Project | Licence | Finding |
+|---|---|---|
+| Android CTS's Java modules (`CtsGraphicsTestCases`, `CtsViewTestCases`, `CtsWidgetTestCases`, `CtsContentTestCases`, `CtsAppTestCases`) | Apache-2.0 | Instrumentation APKs run by Tradefed over adb with `AndroidJUnitRunner`. Graphics and View need only their own APK and JNI library; Widget needs 3 helper APKs, Content about 9 and root, App 11. ATL runs Android 1.6's CTS through stand-in `adb`, `pm` and `am` and reports false positives. Whether a CTS APK runs in Win.apk through an instrumentation start is not verified; it needs `Instrumentation` to be started from outside the app, which Win.apk has no way to ask for today |
+| AOSP's `frameworks/base/services` | Apache-2.0 | The classes are already in the android-all 14 jar (9,229 under `com/android/server/`, among them the activity, package and window manager services). Robolectric does not run them; it shadows them. No precedent was found for running them outside `system_server`, and what native code they need was not verified. A research question, not a plan |
+| `libandroidfw`, `libutils` as source | Apache-2.0 | Both have Windows host builds in AOSP (`windows: { enabled: true }`, for aapt2). `libbinder` has none. Win.apk's resources already run on Robolectric's Java port of libandroidfw; taking the C++ would replace a working layer |
+| Android Translation Layer | GPL-3.0 (main repo); bionic_translation's wrapper code has no licence file | Its framework is its own reimplementation on GTK, its libc a wrapper over glibc, its runtime real ART. The code does not fit; its two test harnesses (above) are the precedent worth following |
+| Waydroid, Anbox | GPL-3.0 | A whole Android image in a Linux container. Nothing to reuse without a Linux kernel |
+| Wine | LGPL-2.1+ | Maps Win32 onto POSIX, the opposite direction. For POSIX on Win32 (`fork`, signals) Cygwin is the reference (LGPL-3.0+ with a linking exception); its code was not examined |
+| FEX-Emu, box64 | MIT | Both translate x86 to ARM64, the opposite of Win.apk's arm64 translation. Their thunk generators (`ThunkLibs/`, `src/wrapped/`) exist; their content was not examined |
+| musl | MIT | Self-contained files, but not Bionic's behaviour, and the wrong `long double`. Second choice after Bionic's own sources, for nothing today |
+| LLVM libc | Apache-2.0 with LLVM exception | Has 49 binary128 math functions on Windows; no complex, regex, wide stdio or threads there. A fallback for `long double` math if Bionic's `ld128` does not build |
+| libcore's tests | Apache-2.0, GPL-2.0 with Classpath exception (ojluni) | Win.apk's core library is OpenJDK 21, so they would measure OpenJDK against libcore, not Win.apk's code |
+
+Not verified: redistribution terms of the prebuilt CTS; an NDK build of
+Bionic's tests; whether the system services run in process; measured dEQP run
+times; the licence of bionic_translation's wrappers.
+
+One thing to check apart from this plan: `src/bionic/stdio.cpp` (fts) and
+`misc.cpp` (strptime) say they are ported from Bionic's OpenBSD files, and
+`THIRD_PARTY_NOTICES.txt` names neither.
+
+## 3. A compatibility number
+
+Four numbers, each a percentage of an external list, each from a job that is
+informational at first (`continue-on-error`, as "AOSP app layer" is) and
+publishes its result as an artifact and in the job summary. A job becomes a
+gate, as the UI gate is, once its list of expected passes is stable: a test
+that passed at the PR's base and fails at its head fails the job.
+
+| Number | Definition | How | Where |
+|---|---|---|---|
+| **Symbols** | Public x86_64 symbols of `libc`, `libm`, `libdl` at `android-14.0.0_r1` the shim has; and the share of the corpus's imports it has | The three map files, pinned in the repository, against `winapk-runtime.exe`'s tables. Today: 66.1% / 55.2% / 66.7%; imports 94.6% / 100% / 100% | Ubuntu, after the Windows build, seconds |
+| **Bionic** | Tests of `CtsBionicTestCases` that pass, of those that pass on a device | The test program under `winapk-runtime --exec ... --no_isolate --gtest_filter=<suite>.*`, one process per suite so that a crash costs one suite; gtest's JSON output; `expected.txt` in the repository | Windows, with the unit tests |
+| **JNI** | `CtsJniTestCases` tests that pass | The APK run as an app, its tests started by a small activity of the harness, results on the log | Windows, runtime tests |
+| **GLES** | dEQP cases of Android's GLES2 and EGL must-pass lists that pass | dEQP's x86_64 Android build, the `.qpa` log read by its `log_to_csv.py` | Windows, by hand at first (time) |
+
+A fifth, **framework**, waits for the runner question above (Robolectric's
+shared tests under `--java-test`).
+
+The Bionic number has one open decision: where the test program comes from.
+Building Bionic's `tests/` outside Soong against the NDK (most files need
+only gtest and libbase's headers) keeps the source pinned and reviewable but
+is work whose size is unknown; fetching the prebuilt CTS zip in CI is 11 GB
+per cache miss and its terms are not stated. The plan below starts with the
+build, a file at a time.
+
+## 4. Order of work
+
+Each step is small, has a test, and changes one layer.
+
+| Step | What | Checked by | Kind |
+|---|---|---|---|
+| M0 | The Symbols number: the map files and the comparison in CI, informational | The job's own summary | new CI job: issue |
+| M1 | Fixes with evidence, in the shim's own style: `swprintf`/`vswprintf` (18 apps), `getwc`/`ungetwc`/`fgetwc` (7), `flockfile`/`funlockfile` (2), then gaps 10, 13, 14 | `test/guest/bionic_guest.c` cases written from Bionic's own tests of each function | fix |
+| M2 | The Bionic number: `string_test`, `stdlib_test`, `ctype_test`, `wchar_test`, `stdio_test`, `math_test`, `pthread_test` built with the NDK and run under `--exec`; `expected.txt` | Itself | new harness: issue |
+| M3 | What M2 fails on, most-imported first; Bionic's own files for gaps 15 and 16 (regex, glob, complex and `long double` math) | M2's number rises; no expected pass lost | fix, per function |
+| M4 | The JNI number, then gap 18's items it shows | `CtsJniTestCases` | new harness: issue |
+| M5 | The GLES number on the GLES2 must-pass list; Shader Editor's crash first, as the one known failure | dEQP | new harness: issue |
+| M6 | Signal delivery (gap 2): a Windows exception or a `kill` to an Android handler with a `ucontext_t`, the red zone kept | Bionic's `signal_test`, M2 | feature: issue |
+| M7 | `fork` and ptys (gap 3), with #117 | Bionic's `unistd_test`, Terminal in the sweep | feature: issue #117 |
+| M8 | The framework number; then whether any system service can come from AOSP | Robolectric's shared tests | research: issue |
+
+M1 needs none of the others. M0 and M2 are what turn "behaves like Android"
+from a rule into a number.
