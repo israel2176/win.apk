@@ -1371,6 +1371,68 @@ static void test_users_and_groups(void) {
     check("getgrouplist with no room: -1 and the count needed", getgrouplist("u0_a7", 10007, groups, &n) == -1 && n == 1, 0);
 }
 
+// Services, protocols, networks and the mount table, as Bionic has them (libc/dns/net/getservent.c,
+// libc/bionic/netdb.cpp, libc/bionic/mntent.cpp).
+struct servent { char* s_name; char** s_aliases; int s_port; char* s_proto; };
+struct mntent { char* mnt_fsname; char* mnt_dir; char* mnt_type; char* mnt_opts; int mnt_freq; int mnt_passno; };
+struct servent* getservbyname(const char*, const char*);
+struct servent* getservbyport(int, const char*);
+struct servent* getservent(void);
+void endservent(void);
+void* getprotobyname(const char*);
+void* getprotobynumber(int);
+void* getnetbyname(const char*);
+FILE* setmntent(const char*, const char*);
+struct mntent* getmntent(FILE*);
+int endmntent(FILE*);
+char* hasmntopt(const struct mntent*, const char*);
+
+static int be16(int port) { return ((port & 0xff) << 8) | ((port >> 8) & 0xff); }
+
+static void test_net_databases_and_mounts(const char* dir) {
+    struct servent* sv = getservbyname("ssh", "tcp");
+    check("getservbyname(ssh, tcp) is port 22, in network order",
+          sv && sv->s_port == be16(22) && !strcmp(sv->s_proto, "tcp") && !strcmp(sv->s_name, "ssh"), 0);
+    sv = getservbyname("smtp", 0);
+    check("getservbyname(smtp) has its alias mail",
+          sv && sv->s_port == be16(25) && sv->s_aliases[0] && !strcmp(sv->s_aliases[0], "mail") && sv->s_aliases[1] == 0, 0);
+    sv = getservbyport(be16(53), "udp");
+    check("getservbyport(53, udp) is domain", sv && !strcmp(sv->s_name, "domain") && !strcmp(sv->s_proto, "udp"), 0);
+    check("getservbyname of an unknown service is NULL", getservbyname("nosuchservice", 0) == 0, 0);
+    check("getservbyname(ssh, sctp) is NULL", getservbyname("ssh", "sctp") == 0, 0);
+    endservent();
+    sv = getservent();
+    check("getservent starts at tcpmux, port 1", sv && !strcmp(sv->s_name, "tcpmux") && sv->s_port == be16(1), 0);
+    sv = getservent();
+    check("getservent goes on to echo", sv && !strcmp(sv->s_name, "echo"), 0);
+    getservbyname("ssh", "tcp");  // a lookup does not move the walk
+    sv = getservent();
+    check("a lookup between two getservent calls does not move the walk", sv && !strcmp(sv->s_name, "echo") &&
+                                                                              !strcmp(sv->s_proto, "udp"), 0);
+    endservent();
+    check("Android has no protocols or networks database",
+          getprotobyname("tcp") == 0 && getprotobynumber(6) == 0 && getnetbyname("loopback") == 0, 0);
+
+    char path[512];
+    snprintf(path, sizeof path, "%s/mounts.txt", dir);
+    FILE* f = fopen(path, "w");
+    if (f) { fputs("proc /proc proc rw,nosuid,relatime 0 0\nnot an entry\n/dev/block/dm-5 /data ext4 ro,seclabel 1 2\n", f); fclose(f); }
+    f = setmntent(path, "r");
+    check("setmntent opens the table", f != 0, 0);
+    if (!f) return;
+    struct mntent* m = getmntent(f);
+    check("getmntent: the first entry's four names",
+          m && !strcmp(m->mnt_fsname, "proc") && !strcmp(m->mnt_dir, "/proc") && !strcmp(m->mnt_type, "proc") &&
+              !strcmp(m->mnt_opts, "rw,nosuid,relatime") && m->mnt_freq == 0 && m->mnt_passno == 0, 0);
+    check("hasmntopt finds a whole option, not a part of one",
+          m && hasmntopt(m, "nosuid") == m->mnt_opts + 3 && hasmntopt(m, "suid") == 0 && hasmntopt(m, "rw") == m->mnt_opts, 0);
+    m = getmntent(f);
+    check("getmntent skips a line that is no entry and reads the numbers",
+          m && !strcmp(m->mnt_dir, "/data") && !strcmp(m->mnt_type, "ext4") && m->mnt_freq == 1 && m->mnt_passno == 2, 0);
+    check("getmntent at the end is NULL", getmntent(f) == 0, 0);
+    check("endmntent is always 1", endmntent(f) == 1 && endmntent(0) == 1, 0);
+}
+
 static void test_zlib(const char* dir) {
     static const unsigned char nine[] = "123456789";
     check("crc32(\"123456789\") is CBF43926", crc32(0, nine, 9) == 0xcbf43926UL, 0);
@@ -3167,6 +3229,7 @@ EXPORT int bionic_test(const char* dir) {
     test_wide_stdio(dir);
     test_search_and_small_libc(dir);
     test_users_and_groups();
+    test_net_databases_and_mounts(dir);
     test_at_and_cacerts(dir);
     test_zlib(dir);
     test_rand48_statfs_getopt(dir);

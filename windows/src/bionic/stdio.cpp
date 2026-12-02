@@ -2436,6 +2436,10 @@ WINAPK_GUEST_ABI int g_fclose(void* f) {
     if (is_funopen && fun.closefn) fun.closefn(fun.cookie);
     return rc;
 }
+WINAPK_GUEST_ABI int g_endmntent(void* f) {
+    if (f) g_fclose(f);
+    return 1;
+}
 WINAPK_GUEST_ABI size_t g_fread(void* buf, size_t sz, size_t n, void* f) { return std::fread(buf, sz, n, host_file(f)); }
 WINAPK_GUEST_ABI size_t g_fwrite(const void* buf, size_t sz, size_t n, void* f) {
     return std::fwrite(buf, sz, n, host_file(f));
@@ -2444,6 +2448,59 @@ WINAPK_GUEST_ABI int g_fputs(const char* s, void* f) { return std::fputs(s, host
 WINAPK_GUEST_ABI int g_fputc(int c, void* f) { return std::fputc(c, host_file(f)); }
 WINAPK_GUEST_ABI int g_putchar(int c) { return std::fputc(c, stdout); }
 WINAPK_GUEST_ABI char* g_fgets(char* s, int n, void* f) { return std::fgets(s, n, host_file(f)); }
+
+// The mount table's entries (Bionic's libc/bionic/mntent.cpp): setmntent is fopen, endmntent
+// fclose and always 1, and an entry is a line "fsname dir type opts freq passno" cut up where it
+// lies in the buffer. Bionic's LP64 struct mntent.
+struct GuestMntent {
+    char* mnt_fsname;
+    char* mnt_dir;
+    char* mnt_type;
+    char* mnt_opts;
+    int mnt_freq;
+    int mnt_passno;
+};
+WINAPK_GUEST_ABI GuestMntent* g_getmntent_r(void* f, GuestMntent* e, char* buf, int buf_len) {
+    std::memset(e, 0, sizeof(*e));
+    while (std::fgets(buf, buf_len, host_file(f)) != nullptr) {
+        int fsname0, fsname1, dir0, dir1, type0, type1, opts0, opts1;
+        if (std::sscanf(buf, " %n%*s%n %n%*s%n %n%*s%n %n%*s%n %d %d", &fsname0, &fsname1, &dir0, &dir1, &type0,
+                        &type1, &opts0, &opts1, &e->mnt_freq, &e->mnt_passno) == 2) {
+            e->mnt_fsname = &buf[fsname0];
+            buf[fsname1] = '\0';
+            e->mnt_dir = &buf[dir0];
+            buf[dir1] = '\0';
+            e->mnt_type = &buf[type0];
+            buf[type1] = '\0';
+            e->mnt_opts = &buf[opts0];
+            buf[opts1] = '\0';
+            return e;
+        }
+    }
+    return nullptr;
+}
+WINAPK_GUEST_ABI GuestMntent* g_getmntent(void* f) {
+    thread_local GuestMntent entry;
+    thread_local char strings[1024];  // BUFSIZ on Android
+    return g_getmntent_r(f, &entry, strings, sizeof strings);
+}
+WINAPK_GUEST_ABI int g_endmntent(void* f);
+WINAPK_GUEST_ABI char* g_hasmntopt(const GuestMntent* mnt, const char* opt) {
+    char* token = mnt->mnt_opts;
+    char* const end = mnt->mnt_opts + std::strlen(mnt->mnt_opts);
+    const size_t opt_len = std::strlen(opt);
+    while (token) {
+        char* const token_end = token + opt_len;
+        if (token_end > end) break;
+        if (std::memcmp(token, opt, opt_len) == 0 &&
+            (*token_end == '\0' || *token_end == ',' || *token_end == '=')) {
+            return token;
+        }
+        token = std::strchr(token, ',');
+        if (token) token++;
+    }
+    return nullptr;
+}
 WINAPK_GUEST_ABI char* g_fgets_chk(char* s, int n, void* f, size_t bn) {
     if (n < 0 || static_cast<size_t>(n) > bn) {
         std::fprintf(stderr, "[win.apk] guest FORTIFY: fgets: prevented buffer overflow\n");
@@ -2984,6 +3041,11 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("putc", g_fputc),
     WINAPK_SHIM("putchar", g_putchar),
     WINAPK_SHIM("fgets", g_fgets),
+    WINAPK_SHIM("setmntent", g_fopen),
+    WINAPK_SHIM("getmntent", g_getmntent),
+    WINAPK_SHIM("getmntent_r", g_getmntent_r),
+    WINAPK_SHIM("endmntent", g_endmntent),
+    WINAPK_SHIM("hasmntopt", g_hasmntopt),
     WINAPK_SHIM("__fgets_chk", g_fgets_chk),
     WINAPK_SHIM("__fread_chk", g_fread_chk),
     WINAPK_SHIM("__fwrite_chk", g_fwrite_chk),

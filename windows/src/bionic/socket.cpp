@@ -2151,6 +2151,94 @@ int no_hostent(void** result, int* h_errnop) {
     if (h_errnop) *h_errnop = 3;
     return -1;
 }
+// ---- services, protocols, networks -----------------------------------------------------
+//
+// Bionic's (libc/dns/net/getservent.c, libc/bionic/netdb.cpp). The services are a table inside
+// libc, android_services.inc, walked from its start for every lookup; the entry returned is the
+// calling thread's. Android has no /etc/protocols and no /etc/networks: those lookups find nothing.
+#include "android_services.inc"
+struct GuestServent {
+    char* s_name;
+    char** s_aliases;
+    int s_port;  // network byte order
+    char* s_proto;
+};
+struct ServentState {
+    GuestServent servent{};
+    const char* next = nullptr;  // where getservent goes on, null at the start
+    std::vector<char> storage;   // the alias pointers, the name and the aliases' text
+};
+ServentState& servent_state() {
+    thread_local ServentState state;
+    return state;
+}
+GuestServent* next_servent(ServentState& rs) {
+    const char* p = rs.next ? rs.next : _services;
+    if (p[0] == 0) return nullptr;
+    const int namelen = p[0];
+    const char* q = p + 1 + namelen + 3;  // the name, the port and the protocol
+    const int count = q[0];
+    q += 1;
+    size_t total = static_cast<size_t>(namelen) + 1 + (count + 1) * sizeof(char*);
+    for (int n = 0; n < count; ++n) {
+        total += 1 + q[0];
+        q += 1 + q[0];
+    }
+    rs.storage.resize(total);
+    char* p2 = rs.storage.data();
+    rs.servent.s_aliases = reinterpret_cast<char**>(p2);
+    p2 += (count + 1) * sizeof(char*);
+    rs.servent.s_name = p2;
+    std::memcpy(p2, p + 1, namelen);
+    p2[namelen] = 0;
+    p2 += namelen + 1;
+    p += 1 + namelen;
+    const int port = (static_cast<unsigned char>(p[0]) << 8) | static_cast<unsigned char>(p[1]);
+    rs.servent.s_port = g_htons(static_cast<uint16_t>(port));
+    static char tcp[] = "tcp", udp[] = "udp";
+    rs.servent.s_proto = p[2] == 't' ? tcp : udp;
+    p += 4;  // the port, the protocol and the alias count
+    int n = 0;
+    for (; n < count; ++n) {
+        const int len = p[0];
+        rs.servent.s_aliases[n] = p2;
+        std::memcpy(p2, p + 1, len);
+        p2[len] = 0;
+        p2 += len + 1;
+        p += len + 1;
+    }
+    rs.servent.s_aliases[n] = nullptr;
+    rs.next = p;
+    return &rs.servent;
+}
+WINAPK_GUEST_ABI void g_endservent() { servent_state().next = nullptr; }
+WINAPK_GUEST_ABI void g_setservent(int) { g_endservent(); }
+WINAPK_GUEST_ABI GuestServent* g_getservent() { return next_servent(servent_state()); }
+WINAPK_GUEST_ABI GuestServent* g_getservbyname(const char* name, const char* proto) {
+    ServentState& rs = servent_state();
+    const char* resume = rs.next;
+    rs.next = nullptr;
+    GuestServent* s;
+    while ((s = next_servent(rs)) != nullptr) {
+        if (std::strcmp(s->s_name, name) == 0 && (!proto || std::strcmp(s->s_proto, proto) == 0)) break;
+    }
+    rs.next = resume;
+    return s;
+}
+WINAPK_GUEST_ABI GuestServent* g_getservbyport(int port, const char* proto) {
+    ServentState& rs = servent_state();
+    const char* resume = rs.next;
+    rs.next = nullptr;
+    GuestServent* s;
+    while ((s = next_servent(rs)) != nullptr) {
+        if (s->s_port == port && (!proto || std::strcmp(s->s_proto, proto) == 0)) break;
+    }
+    rs.next = resume;
+    return s;
+}
+WINAPK_GUEST_ABI void* g_no_netdb_entry() { return nullptr; }
+WINAPK_GUEST_ABI void g_no_netdb() {}
+
 WINAPK_GUEST_ABI int g_gethostbyaddr_r(const void*, uint32_t, int, void*, char*, size_t, void** result,
                                        int* h_errnop) {
     return no_hostent(result, h_errnop);
@@ -2168,6 +2256,21 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__get_h_errno", g_get_h_errno),
     WINAPK_SHIM("gethostbyname2_r", g_gethostbyname2_r),
     WINAPK_SHIM("gethostbyaddr_r", g_gethostbyaddr_r),
+    WINAPK_SHIM("getservent", g_getservent),
+    WINAPK_SHIM("getservbyname", g_getservbyname),
+    WINAPK_SHIM("getservbyport", g_getservbyport),
+    WINAPK_SHIM("setservent", g_setservent),
+    WINAPK_SHIM("endservent", g_endservent),
+    WINAPK_SHIM("getprotobyname", g_no_netdb_entry),
+    WINAPK_SHIM("getprotobynumber", g_no_netdb_entry),
+    WINAPK_SHIM("getprotoent", g_no_netdb_entry),
+    WINAPK_SHIM("getnetbyname", g_no_netdb_entry),
+    WINAPK_SHIM("getnetbyaddr", g_no_netdb_entry),
+    WINAPK_SHIM("getnetent", g_no_netdb_entry),
+    WINAPK_SHIM("setprotoent", g_no_netdb),
+    WINAPK_SHIM("endprotoent", g_no_netdb),
+    WINAPK_SHIM("setnetent", g_no_netdb),
+    WINAPK_SHIM("endnetent", g_no_netdb),
     WINAPK_SHIM("socket", g_socket),
     WINAPK_SHIM("socketpair", g_socketpair),
     WINAPK_SHIM("bind", g_bind),
