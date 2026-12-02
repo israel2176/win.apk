@@ -64,6 +64,10 @@ public interface ResBackend {
     /** The app's AssetManager over its APK, the framework's resources first (new AssetManager(apkPath)). */
     android.content.res.AssetManager openAssets(String apkPath) throws java.io.IOException;
 
+    /** The framework's own resources are loaded, as the first openAssets leaves them: what a
+     *  new AssetManager() of AOSP's code (its manifest parser) stands on. */
+    void ensureSystemAssets();
+
     /** Pushes the process configuration into the system Resources (Resources.updateSystemConfiguration). */
     void updateSystemConfiguration(Configuration cfg, DisplayMetrics metrics);
 

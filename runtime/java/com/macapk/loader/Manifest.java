@@ -1313,7 +1313,20 @@ public final class Manifest {
         return m;
     }
 
+    /** AOSP's parse of the file this thread is reading (AospManifest), null when there is none. */
+    private static final ThreadLocal<AospManifest> AOSP = new ThreadLocal<>();
+
+    /** android:enabled of the component `e` declares under `name`: AOSP's parse of the file, which
+     *  resolves a resource; with none, the literal, absent meaning true. */
+    private static boolean componentEnabled(Element e, String name) {
+        AospManifest aosp = AOSP.get();
+        Boolean b = aosp == null ? null : aosp.enabled(name);
+        if (b != null) return b;
+        return !"false".equalsIgnoreCase(e.getAttributeNS(ANDROID_NS, "enabled"));
+    }
+
     public static Manifest parse(File xml, String apkPath) throws Exception {
+        AOSP.set(AospManifest.of(apkPath));
         Document doc = null;
         if (apkPath != null && !apkPath.isEmpty()) {
             try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(apkPath)) {
@@ -1546,8 +1559,8 @@ public final class Manifest {
             }
             // `<application android:enabled>`, default true. Same
             // absent-means-true shape as every component's android:enabled.
-            applicationEnabled = !"false".equalsIgnoreCase(
-                app.getAttributeNS(ANDROID_NS, "enabled"));
+            applicationEnabled = AOSP.get() != null ? AOSP.get().applicationEnabled
+                : !"false".equalsIgnoreCase(app.getAttributeNS(ANDROID_NS, "enabled"));
             // `<application android:process>`: the default process of every
             // component that declares none (may be a string reference).
             String appProc = resolveStringRef(apkPath, app.getAttributeNS(ANDROID_NS, "process"));
@@ -1632,8 +1645,7 @@ public final class Manifest {
                     String name = child.getAttributeNS(ANDROID_NS, "name");
                     if (name == null || name.isEmpty()) continue;
                     if (name.startsWith(".")) name = pkg + name;
-                    boolean enabled = !"false".equalsIgnoreCase(
-                        child.getAttributeNS(ANDROID_NS, "enabled"));
+                    boolean enabled = componentEnabled(child, name);
                     // MACAPK_MANIFEST_EXPORTED_DEFAULT: AOSP ParsedServiceUtils
                     // (android14 :82-84, :168) reads exported only when present,
                     // else exported = has an <intent-filter> -- the same rule as
@@ -1715,8 +1727,7 @@ public final class Manifest {
                     // ONE shared routine for all five component types
                     // (ParsedMainComponentUtils.java:68-70) and so should we.
                     // Default TRUE.
-                    boolean enabledProv = !"false".equalsIgnoreCase(
-                        child.getAttributeNS(ANDROID_NS, "enabled"));
+                    boolean enabledProv = componentEnabled(child, name);
                     final String provExportedAttr = child.getAttributeNS(ANDROID_NS, "exported");
                     boolean exported = "true".equalsIgnoreCase(provExportedAttr);
                     if (provExportedAttr == null || provExportedAttr.isEmpty()) {
@@ -2332,8 +2343,7 @@ public final class Manifest {
         String parent = attrOrNull(child, "parentActivityName");
         if (parent != null && parent.startsWith(".")) parent = pkg + parent;
 
-        boolean enabled = !"false".equalsIgnoreCase(
-            child.getAttributeNS(ANDROID_NS, "enabled"));
+        boolean enabled = componentEnabled(child, name);
         // MACAPK_MANIFEST_EXPORTED_DEFAULT (default ON). AOSP reads
         // android:exported only when it is PRESENT (ParsedActivityUtils.java
         // :379-381, android14-release) and otherwise sets it from "has an
@@ -2797,8 +2807,9 @@ public final class Manifest {
             // panic CalculatorActivity that ALSO carries MAIN/LAUNCHER
             // (v1.0.92). Dropping this test opens a fake calculator instead of
             // the app.
-            if ("false".equalsIgnoreCase(
-                    comp.getAttributeNS(ANDROID_NS, "enabled"))) continue;
+            String compName = comp.getAttributeNS(ANDROID_NS, "name");
+            if (compName != null && compName.startsWith(".")) compName = pkg + compName;
+            if (!componentEnabled(comp, compName)) continue;
 
             String target = useTarget
                 ? comp.getAttributeNS(ANDROID_NS, "targetActivity")
