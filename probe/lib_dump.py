@@ -26,6 +26,8 @@ def on_message(msg, data):
             img.extend(b"\0" * (end - len(img)))
         img[m["off"]:end] = data
         index.write("range\t%s\t0x%x\t%d\t%s\n" % (m["name"], m["off"], m["size"], m["prot"]))
+    elif m.get("t") == "imp":
+        index.write("imp\t%s\t0x%x\t%s\t0x%x\t%s\n" % (m["name"], m["off"], m["target"], m["toff"], m["sym"]))
     elif m.get("t") == "done":
         done.append(m["n"])
     else:

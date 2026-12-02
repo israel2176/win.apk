@@ -103,7 +103,7 @@ jobs:
             tail -40 /tmp/dexdump.log
             # ... and the in-memory images of the app's native libraries (pairip decrypts code in place).
             timeout 300 python3 "$GITHUB_WORKSPACE/probe/lib_dump.py" "$APID" "$GITHUB_WORKSPACE/probe/lib_dump.js" /tmp/libdump > /tmp/libdump.log 2>&1
-            cat /tmp/libdump.log; cat /tmp/libdump/index.tsv 2>/dev/null | head -60
+            cat /tmp/libdump.log; grep -v "^range" /tmp/libdump/index.tsv 2>/dev/null | head -80
             ( cd /tmp/wx && mkdir -p apkdex && for a in apks/*.apk; do unzip -o -q "$a" 'classes*.dex' -d "apkdex/$(basename "$a" .apk)" 2>/dev/null; done; sha256sum apkdex/*/*.dex ) > /tmp/apkdex.sha 2>/dev/null
             cat /tmp/apkdex.sha
             for f in /tmp/dexdump/*.dex; do
