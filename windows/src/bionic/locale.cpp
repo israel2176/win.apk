@@ -377,6 +377,17 @@ WINAPK_GUEST_ABI int g_wcsncmp(const wchar32* a, const wchar32* b, size_t n) {
     return 0;
 }
 WINAPK_GUEST_ABI int g_wcscoll(const wchar32* a, const wchar32* b) { return g_wcsncmp(a, b, SIZE_MAX); }
+// wcscasecmp and wcsncasecmp: the characters compared as towlower gives them, the difference of the
+// first two that differ.
+WINAPK_GUEST_ABI int g_wcsncasecmp(const wchar32* a, const wchar32* b, size_t n) {
+    for (; n > 0; ++a, ++b, --n) {
+        const wchar32 x = g_towlower(*a), y = g_towlower(*b);
+        if (x != y) return static_cast<int>(x) - static_cast<int>(y);
+        if (!x) return 0;
+    }
+    return 0;
+}
+WINAPK_GUEST_ABI int g_wcscasecmp(const wchar32* a, const wchar32* b) { return g_wcsncasecmp(a, b, SIZE_MAX); }
 WINAPK_GUEST_ABI size_t g_wcsxfrm(wchar32* d, const wchar32* s, size_t n) {
     const size_t len = g_wcsnlen(s, SIZE_MAX);
     if (n > 0) {
@@ -577,6 +588,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("wcsxfrm_l", g_wcsxfrm),
     WINAPK_SHIM("wcsnlen", g_wcsnlen),
     WINAPK_SHIM("wcsncmp", g_wcsncmp),
+    WINAPK_SHIM("wcscasecmp", g_wcscasecmp),
+    WINAPK_SHIM("wcsncasecmp", g_wcsncasecmp),
+    WINAPK_SHIM("wcscasecmp_l", g_wcscasecmp),
+    WINAPK_SHIM("wcsncasecmp_l", g_wcsncasecmp),
     WINAPK_SHIM("wcscoll", g_wcscoll),
     WINAPK_SHIM("wcsxfrm", g_wcsxfrm),
     WINAPK_SHIM("wcschr", g_wcschr),
