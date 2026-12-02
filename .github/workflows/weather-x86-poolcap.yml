@@ -80,7 +80,7 @@ jobs:
           $A shell am force-stop $PKG; $A shell logcat -c
           ( for k in $(seq 1 25); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
           EMPID=$!
-          python3 /tmp/block_exit.py /tmp/block_exit.js 120 > /tmp/be.log 2>&1 &
+          python3 /tmp/block_exit.py /tmp/block_exit.js 600 > /tmp/be.log 2>&1 &
           BEPID=$!
           for i in $(seq 1 12); do sleep 2; WPID=$(cat /tmp/wpid 2>/dev/null); APID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r'); echo "t=$((i*2))s wpid=$WPID alive=$APID"; done
           echo "=== block_exit log ==="; cat /tmp/be.log
@@ -98,12 +98,12 @@ jobs:
             # (their targets: declaring class, dex method index, defining loader) ...
             python3 "$GITHUB_WORKSPACE/probe/hprof_methods.py" /tmp/pool.hprof /tmp/methods.tsv 2>&1 | tail -3 || echo "methods parse failed"
             grep -c "^M" /tmp/methods.tsv; grep "^L" /tmp/methods.tsv | head -20; grep "^M" /tmp/methods.tsv | head -40
-            # ... and every DEX image in the process's memory, minus the APK's own dex files.
-            timeout 300 python3 "$GITHUB_WORKSPACE/probe/dex_dump.py" "$APID" "$GITHUB_WORKSPACE/probe/dex_dump.js" /tmp/dexdump > /tmp/dexdump.log 2>&1
-            tail -40 /tmp/dexdump.log
             # ... and the in-memory images of the app's native libraries (pairip decrypts code in place).
             timeout 300 python3 "$GITHUB_WORKSPACE/probe/lib_dump.py" "$APID" "$GITHUB_WORKSPACE/probe/lib_dump.js" /tmp/libdump > /tmp/libdump.log 2>&1
             cat /tmp/libdump.log; grep -v "^range" /tmp/libdump/index.tsv 2>/dev/null | head -80
+            # ... and every DEX image in the process's memory, minus the APK's own dex files.
+            timeout 300 python3 "$GITHUB_WORKSPACE/probe/dex_dump.py" "$APID" "$GITHUB_WORKSPACE/probe/dex_dump.js" /tmp/dexdump > /tmp/dexdump.log 2>&1
+            tail -40 /tmp/dexdump.log
             ( cd /tmp/wx && mkdir -p apkdex && for a in apks/*.apk; do unzip -o -q "$a" 'classes*.dex' -d "apkdex/$(basename "$a" .apk)" 2>/dev/null; done; sha256sum apkdex/*/*.dex ) > /tmp/apkdex.sha 2>/dev/null
             cat /tmp/apkdex.sha
             for f in /tmp/dexdump/*.dex; do
