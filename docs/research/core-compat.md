@@ -346,10 +346,14 @@ for `enabled`: it does not.
    alone, a manifest Android would refuse at install) there is no parse, the
    log says so once and `Manifest` keeps what it read: a phone would not have
    installed that package. Then an activity's task affinity (its own, else
-   the application's, else the package): 20 differences left, 11 of them an
-   activity's intent filter with no action, which AOSP does not register, 7
-   `POST_NOTIFICATIONS`, which AOSP adds to the requested permissions of an
-   app that targets below 33, and 2 `configChanges`.
+   the application's, else the package), its `configChanges` as
+   `ActivityInfo` holds it on a device (mcc and mnc with what the manifest
+   names), which of an activity's or a receiver's intent filters are
+   registered (AOSP registers none that has no action: 11 activities of the
+   corpus had one), and the permissions requested (AOSP adds
+   `POST_NOTIFICATIONS` to an app that targets below 33: 7 apps). One
+   difference is left of the 82, an intent filter of VLC's start activity,
+   not looked into yet.
 
    What it costs at an app's start, from the smoke apps' logs on Windows
    (CI run 46946430140): the parse takes 155 to 180 ms where it is first asked

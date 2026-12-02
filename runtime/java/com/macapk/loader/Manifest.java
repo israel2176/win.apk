@@ -2161,6 +2161,19 @@ public final class Manifest {
             if (launch != null) launchCategory = CAT_LEANBACK_LAUNCHER;
         }
 
+        // The permissions requested are AOSP's list when it parsed the file: the manifest's that
+        // apply here, and the ones it adds to an app that targets an older release.
+        if (AOSP.get() != null) {
+            java.util.Map<String, UsesPermissionEntry> declared = new java.util.HashMap<>();
+            for (UsesPermissionEntry u : usesPermissions) declared.put(u.name, u);
+            usesPermissions.clear();
+            for (String[] u : AOSP.get().usesPermissions()) {
+                UsesPermissionEntry d = declared.get(u[0]);
+                usesPermissions.add(d != null ? d : new UsesPermissionEntry(
+                    u[0], Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.parseInt(u[1])));
+            }
+        }
+
         NativeLog.i(TAG, "package=" + pkg
                   + " version=" + (version.isEmpty() ? "(none)" : version)
                   + " application=" + appClass
@@ -2368,6 +2381,15 @@ public final class Manifest {
                 filters.add(parseIntentFilter(e));
             }
         }
+        // The filters AOSP registered: an activity's or a receiver's with no action is not.
+        if (AOSP.get() != null) {
+            java.util.List<java.util.List<String>> actionsOfEach = new java.util.ArrayList<>();
+            for (IntentFilterEntry f : filters) actionsOfEach.add(f.actions);
+            boolean[] registered = AOSP.get().registered(name, actionsOfEach);
+            if (registered != null) {
+                for (int i = filters.size() - 1; i >= 0; i--) if (!registered[i]) filters.remove(i);
+            }
+        }
         if (!setExported) exported = !filters.isEmpty();
 
         return new ActivityEntry(name, target, parent,
@@ -2383,7 +2405,8 @@ public final class Manifest {
             attrEnum(child, "launchMode", LAUNCH_MODES, 0),
             attrEnum(child, "documentLaunchMode", DOCUMENT_LAUNCH_MODES, 0),
             attrEnum(child, "screenOrientation", SCREEN_ORIENTATIONS, -1),
-            attrFlags(child, "configChanges", CONFIG_CHANGES),
+            AOSP.get() != null && AOSP.get().hasActivity(name) ? AOSP.get().configChanges(name)
+                : attrFlags(child, "configChanges", CONFIG_CHANGES),
             attrFlags(child, "windowSoftInputMode", SOFT_INPUT_MODES),
             attrFlags(child, "uiOptions", UI_OPTIONS),
             enabled, exported, dba, isAlias, md, mdTypes, filters);
