@@ -29,12 +29,19 @@
 //   traffic) for getUuids; a fresh SDP search (WSALookupService with
 //   LUP_FLUSHCACHE over every record that names L2CAP, each record's service
 //   classes read by bt::sdp_service_classes) for fetchUuidsWithSdp.
+// - Audio profiles: the paired devices Windows has a link to now
+//   (BLUETOOTH_DEVICE_INFO.fConnected from the paired list, no inquiry) and
+//   which of the audio services it installed for them (A2DP sink; hands-free
+//   or headset), for BluetoothAdapter.getProfileConnectionState and the
+//   BluetoothA2dp / BluetoothHeadset proxies (BluetoothAudioProfiles).
+//   Windows connects and disconnects the profiles itself; nothing here does.
 
 #include "host_natives.h"
 
 #include "bluetooth_util.h"
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -255,6 +262,60 @@ jobjectArray JNICALL Classic_sdpServices(JNIEnv* env, jclass, jstring jaddress) 
     return reached ? to_java(env, uuids) : nullptr;
 }
 
+// BluetoothProfile.HEADSET and A2DP, as bits of the mask nativeConnectedAudio reports.
+constexpr int kHeadsetBit = 1 << 1, kA2dpBit = 1 << 2;
+
+// The audio profiles a set of installed services gives: A2DP for the audio
+// sink (0x110B), HEADSET for hands-free (0x111E) or headset (0x1108).
+int audio_profiles(const GUID* guids, DWORD count) {
+    const bt::Guid sink = bt::bluetooth_uuid(0x110B), handsfree = bt::bluetooth_uuid(0x111E),
+                   headset = bt::bluetooth_uuid(0x1108);
+    int mask = 0;
+    for (DWORD i = 0; i < count; ++i) {
+        const auto* g = reinterpret_cast<const bt::Guid*>(&guids[i]);
+        if (!memcmp(g, &sink, sizeof sink)) mask |= kA2dpBit;
+        if (!memcmp(g, &handsfree, sizeof handsfree) || !memcmp(g, &headset, sizeof headset)) mask |= kHeadsetBit;
+    }
+    return mask;
+}
+
+// The paired devices Windows is connected to now that offer an audio
+// profile, four strings each: name, address, class of device (decimal), the
+// profiles (decimal: 1 << BluetoothProfile.HEADSET | 1 << A2DP). Read from
+// the paired list and the services Windows installed: no radio traffic.
+// Null when the list could not be read.
+jobjectArray JNICALL Classic_connectedAudio(JNIEnv* env, jclass) {
+    BLUETOOTH_DEVICE_SEARCH_PARAMS search{};
+    search.dwSize = sizeof search;
+    search.fReturnAuthenticated = TRUE;
+    search.fReturnRemembered = TRUE;
+    search.fReturnConnected = TRUE;
+    search.fIssueInquiry = FALSE;
+    BLUETOOTH_DEVICE_INFO info{};
+    info.dwSize = sizeof info;
+    std::vector<std::string> out;
+    HBLUETOOTH_DEVICE_FIND find = BluetoothFindFirstDevice(&search, &info);
+    if (!find) return GetLastError() == ERROR_NO_MORE_ITEMS ? to_java(env, out) : nullptr;
+    do {
+        if (info.fConnected && (info.fAuthenticated || info.fRemembered)) {
+            GUID guids[32];
+            DWORD count = 32;
+            const DWORD rc = BluetoothEnumerateInstalledServices(nullptr, &info, &count, guids);
+            const int mask = (rc == ERROR_SUCCESS || rc == ERROR_MORE_DATA) ? audio_profiles(guids, count) : 0;
+            if (mask) {
+                out.push_back(utf8(info.szName));
+                out.push_back(bt::address_text(info.Address.ullLong));
+                out.push_back(std::to_string(info.ulClassofDevice));
+                out.push_back(std::to_string(mask));
+            }
+        }
+        info = {};
+        info.dwSize = sizeof info;
+    } while (BluetoothFindNextDevice(find, &info));
+    BluetoothFindDeviceClose(find);
+    return to_java(env, out);
+}
+
 constexpr const char* kCls = "com.macapk.loader.HostBluetoothClassic";
 
 const HostMethod kMethods[] = {
@@ -263,6 +324,7 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "nativeInstalledServices", "(Ljava/lang/String;)[Ljava/lang/String;",
                        Classic_installedServices),
     WINAPK_HOST_NATIVE(kCls, "nativeSdpServices", "(Ljava/lang/String;)[Ljava/lang/String;", Classic_sdpServices),
+    WINAPK_HOST_NATIVE(kCls, "nativeConnectedAudio", "()[Ljava/lang/String;", Classic_connectedAudio),
 };
 
 }  // namespace
