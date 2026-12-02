@@ -37,7 +37,9 @@ jobs:
             ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:probe-live ) || true
           }
           sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip xz-utils python3-pip jq >/dev/null 2>&1
-          python3 -m pip install -q --break-system-packages frida-tools 2>&1 | tail -2
+          # Pin frida 16.5.9: the latest frida-tools (17.x) fails to load its Java/ART bridge on redroid
+          # Android 13 x86_64 (javaType=undefined), while 16.5.x is known-good there.
+          python3 -m pip install -q --break-system-packages 'frida==16.5.9' 'frida-tools==12.5.1' 2>&1 | tail -2
           FVER=$(frida --version 2>/dev/null | tr -d '\r'); echo "frida core version: $FVER"
           curl -sL --max-time 180 -o /tmp/fs.xz "https://github.com/frida/frida/releases/download/${FVER}/frida-server-${FVER}-android-x86_64.xz" && unxz -f /tmp/fs.xz && ls -l /tmp/fs
 
