@@ -219,6 +219,7 @@ WINAPK_GUEST_ABI size_t g_mbrtowc(wchar32* pwc, const char* s, size_t n, void* p
         st->count = 0;
         return 0;
     }
+    if (n == 0) return 0;  // Bionic's answer for no bytes at all, not "incomplete"
     return decode(pwc, s, n, st);
 }
 WINAPK_GUEST_ABI size_t g_mbrlen(const char* s, size_t n, void* ps) {
@@ -226,7 +227,7 @@ WINAPK_GUEST_ABI size_t g_mbrlen(const char* s, size_t n, void* ps) {
     return g_mbrtowc(nullptr, s, n, state_or(ps, &internal));
 }
 WINAPK_GUEST_ABI int g_mbtowc(wchar32* pwc, const char* s, size_t n) {
-    if (!s) return 0;  // UTF-8 has no shift state
+    if (!s || n == 0) return 0;  // UTF-8 has no shift state; no bytes are no character
     MbState st{};
     const size_t r = decode(pwc, s, n, &st);
     if (r == kIllegal || r == kIncomplete) {
@@ -238,8 +239,16 @@ WINAPK_GUEST_ABI int g_mbtowc(wchar32* pwc, const char* s, size_t n) {
 WINAPK_GUEST_ABI int g_mblen(const char* s, size_t n) { return g_mbtowc(nullptr, s, n); }
 WINAPK_GUEST_ABI int g_mbsinit(const void* ps) { return !ps || static_cast<const MbState*>(ps)->count == 0; }
 
-WINAPK_GUEST_ABI size_t g_wcrtomb(char* s, wchar32 c, void*) {
+// True, with EILSEQ, when `ps` holds the start of a character mbrtowc was reading: no wide character
+// can be written from there.
+bool mid_character(const void* ps) {
+    if (!ps || static_cast<const MbState*>(ps)->count == 0) return false;
+    *guest_errno() = kEILSEQ;
+    return true;
+}
+WINAPK_GUEST_ABI size_t g_wcrtomb(char* s, wchar32 c, void* ps) {
     char buf[4];
+    if (mid_character(ps)) return kIllegal;
     if (!s) return 1;  // resets the state
     const size_t n = encode(buf, c);
     if (n != kIllegal) std::memcpy(s, buf, n);
@@ -296,7 +305,8 @@ WINAPK_GUEST_ABI size_t g_mbstowcs(wchar32* dst, const char* src, size_t len) {
 
 // wcsnrtombs: at most `nwc` characters of `*src`, at most `len` bytes to `dst`
 // (all of them if `dst` is null). A character that does not fit stops it.
-WINAPK_GUEST_ABI size_t g_wcsnrtombs(char* dst, const wchar32** src, size_t nwc, size_t len, void*) {
+WINAPK_GUEST_ABI size_t g_wcsnrtombs(char* dst, const wchar32** src, size_t nwc, size_t len, void* ps) {
+    if (mid_character(ps)) return kIllegal;
     const wchar32* s = *src;
     size_t out = 0;
     for (; nwc > 0; ++s, --nwc) {
@@ -473,16 +483,16 @@ T wide_number(const wchar32* s, wchar32** end, F convert) {
     return v;
 }
 WINAPK_GUEST_ABI glong g_wcstol(const wchar32* s, wchar32** e, int b) {
-    return wide_number<long long>(s, e, [b](const char* n, char** x) { return std::strtoll(n, x, b); });
+    return wide_number<long long>(s, e, [b](const char* n, char** x) { return guest_strtoll(n, x, b); });
 }
 WINAPK_GUEST_ABI long long g_wcstoll(const wchar32* s, wchar32** e, int b) {
-    return wide_number<long long>(s, e, [b](const char* n, char** x) { return std::strtoll(n, x, b); });
+    return wide_number<long long>(s, e, [b](const char* n, char** x) { return guest_strtoll(n, x, b); });
 }
 WINAPK_GUEST_ABI gulong g_wcstoul(const wchar32* s, wchar32** e, int b) {
-    return wide_number<unsigned long long>(s, e, [b](const char* n, char** x) { return std::strtoull(n, x, b); });
+    return wide_number<unsigned long long>(s, e, [b](const char* n, char** x) { return guest_strtoull(n, x, b); });
 }
 WINAPK_GUEST_ABI unsigned long long g_wcstoull(const wchar32* s, wchar32** e, int b) {
-    return wide_number<unsigned long long>(s, e, [b](const char* n, char** x) { return std::strtoull(n, x, b); });
+    return wide_number<unsigned long long>(s, e, [b](const char* n, char** x) { return guest_strtoull(n, x, b); });
 }
 WINAPK_GUEST_ABI double g_wcstod(const wchar32* s, wchar32** e) {
     return wide_number<double>(s, e, [](const char* n, char** x) { return std::strtod(n, x); });

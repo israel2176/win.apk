@@ -227,15 +227,34 @@ unsigned long long binary_unsigned(const char* digits, char** e, bool negative) 
     const unsigned long long v = converted<unsigned long long>([&] { return std::strtoull(digits, e, 2); });
     return negative ? 0 - v : v;
 }
+// A "0x" or "0b" with no digit of its base after it is the number 0 followed by a letter: the end
+// is the letter. The CRT converts nothing and leaves the end at the start. Null for anything else.
+const char* zero_before_letter(const char* s, int base) {
+    while (std::isspace(static_cast<unsigned char>(*s))) ++s;
+    if (*s == '-' || *s == '+') ++s;
+    if (s[0] != '0') return nullptr;
+    const unsigned char letter = static_cast<unsigned char>(s[1] | 0x20), next = static_cast<unsigned char>(s[2]);
+    const bool hex = letter == 'x' && (base == 0 || base == 16) && !std::isxdigit(next);
+    const bool binary = letter == 'b' && (base == 0 || base == 2) && next != '0' && next != '1';
+    return hex || binary ? s + 1 : nullptr;
+}
 // Guest long is 64 bits, so the 64-bit CRT functions back it.
 WINAPK_GUEST_ABI long long g_strtoll(const char* s, char** e, int b) {
     bool negative = false;
     if (const char* digits = binary_digits(s, b, &negative)) return binary_signed(digits, e, negative);
+    if (const char* end = zero_before_letter(s, b)) {
+        if (e) *e = const_cast<char*>(end);
+        return 0;
+    }
     return converted<long long>([&] { return std::strtoll(s, e, b); });
 }
 WINAPK_GUEST_ABI unsigned long long g_strtoull(const char* s, char** e, int b) {
     bool negative = false;
     if (const char* digits = binary_digits(s, b, &negative)) return binary_unsigned(digits, e, negative);
+    if (const char* end = zero_before_letter(s, b)) {
+        if (e) *e = const_cast<char*>(end);
+        return 0;
+    }
     return converted<unsigned long long>([&] { return std::strtoull(s, e, b); });
 }
 WINAPK_GUEST_ABI glong g_strtol(const char* s, char** e, int b) { return g_strtoll(s, e, b); }
@@ -558,6 +577,8 @@ const char* errno_text(int e) {
 }
 
 GuestQuad guest_strtold(const char* s, char** end) { return g_strtold(s, end); }
+long long guest_strtoll(const char* s, char** end, int base) { return g_strtoll(s, end, base); }
+unsigned long long guest_strtoull(const char* s, char** end, int base) { return g_strtoull(s, end, base); }
 
 namespace {
 

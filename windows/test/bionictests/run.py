@@ -78,9 +78,9 @@ with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
     for done in concurrent.futures.as_completed([pool.submit(run_suite, s, n) for s, n in tests.items()]):
         suite, results, log = done.result()
         allres.update(results)
-        with open(os.path.join(out, "logs", suite.replace("/", "_") + ".log"), "w") as f:
+        with open(os.path.join(out, "logs", suite.replace("/", "_") + ".log"), "w", encoding="utf-8", errors="replace") as f:
             f.write(log)
-with open(os.path.join(out, "results.txt"), "w") as f:
+with open(os.path.join(out, "results.txt"), "w", encoding="utf-8", errors="replace") as f:
     for t in sorted(allres):
         f.write(f"{allres[t]} {t}\n")
 count = {}
@@ -91,13 +91,13 @@ summary = [f"SUMMARY bionic tests: {len(allres)} run, " + ", ".join(f"{count[k]}
 lost = []
 expected = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pass.txt")
 if os.path.exists(expected) and not os.environ.get("BIONIC_TEST_SUITES"):
-    want = {line.strip() for line in open(expected) if line.strip() and not line.startswith("#")}
+    want = {line.strip() for line in open(expected, encoding="utf-8") if line.strip() and not line.startswith("#")}
     lost = sorted(want - passed)
     summary.append(f"SUMMARY bionic tests: {len(want)} expected to pass, {len(lost)} no longer do, "
                    f"{len(passed - want)} newly pass")
-    with open(os.path.join(out, "lost.txt"), "w") as f:
+    with open(os.path.join(out, "lost.txt"), "w", encoding="utf-8", errors="replace") as f:
         f.writelines(f"{allres.get(t, 'GONE')} {t}\n" for t in lost)
-with open(os.path.join(out, "summary.md"), "w") as f:
+with open(os.path.join(out, "summary.md"), "w", encoding="utf-8", errors="replace") as f:
     f.write("### Bionic's own tests through the shim\n\n" + "\n".join("- " + l for l in summary) + "\n")
     if lost:
         f.write("\nNo longer passing:\n\n" + "\n".join(f"- `{t}` ({allres.get(t, 'GONE')})" for t in lost[:100]) + "\n")
