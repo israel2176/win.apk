@@ -161,7 +161,7 @@ what to look for in the app or in its log.
 | `native not implemented` in the log | A piece of the Android host that is still missing | Report it with the log |
 | Right at the start, `ClassNotFoundException` for the app's own classes, after a library named like `libexec`, `libjiagu` or `libshell` loads | The app is wrapped by a packer that decrypts its code with ART's internals, which Win.apk (Java on HotSpot) does not have. A packer that hands its code to Android's public class loaders, and raw system calls in its native code, work ([packers](research/packers.md)) | None in Win.apk; a build of the app without the packer, if its maker offers one |
 | `[win.apk] cannot load <library>` in the log | A native library the loader could not load: packed, encrypted, or for another CPU | Report it with the log and the APK's `lib/` folders |
-| The app opens sideways, or narrow | Apps open in landscape; an app that fixes portrait opens portrait | The app's details page, **Window > Orientation**; or Settings > Apps > Default orientation for all apps |
+| The app opens sideways, or narrow | Apps open in portrait; an app that fixes landscape opens landscape | The app's details page, **Window > Orientation**; or Settings > Apps > Default orientation for all apps |
 | **Wiz has stopped** or **Wiz keeps stopping** | The app crashed: an error it did not handle. When its log's `FATAL EXCEPTION` is a `NoSuchMethodError` or `NoClassDefFoundError` naming an `android.` class, Win.apk's framework lacks something the app or Android's own code calls | [Report it](troubleshooting.md#reporting-a-problem) with the log (**Report a problem** under the message) |
 | **Wiz isn't responding** | The app's main thread did not take a click or key for five seconds | **Wait** once; if it comes back each time at the same place, report it with the log |
 | An app opens Windows' Open dialog before its own screen | The app's first screen is Android's document picker (MuPDF) | Pick a file there: the app opens it |
@@ -207,6 +207,7 @@ automated run; nobody has used it), *Does not start*, *Does not install*.
 | Privacy Friendly Sudoku | 101 (`org.secuso.privacyfriendlysudoku`) | F-Droid | Boots | Boots headless on every CI run: code conversion, `Application.onCreate`, the first activity and 30 frames | every CI run | |
 | Klooni | 860 (`dev.lonami.klooni`) | F-Droid | Works | libGDX: OpenGL ES from Java; draws and takes input | `windows/PORTING.md`, section 8 | |
 | Tensy | 2 (`se.voxelmanip.tensy`) | F-Droid | Works | SDL 3: OpenGL ES from native code through a SurfaceView; draws and takes input | `windows/PORTING.md`, section 8 | |
+| itsme | 4.29.1 (`be.bmid.itsme`) | Google Play | Does not start | Belgian government eID. A DexGuard-style native protector scans the call stack for an ART-only frame layout (Win.apk's Java engine is HotSpot, not ART), and above that the app requires hardware-backed Play Integrity / key attestation, which no emulator or translation layer can produce without forging Google's hardware signature. Not supportable | 2026-12-01 | [#359](https://github.com/israel2176/win.apk/issues/359) |
 
 ### Adding a row
 

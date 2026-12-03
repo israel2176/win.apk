@@ -837,6 +837,16 @@ jobs:
             windows/test/java/android/webkit/AliExpressCompatTest.java
           "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/aliexpress-compat-test);$cp" android.webkit.AliExpressCompatTest 2>&1 | tee aliexpress-compat-test.log
           grep -q "ALL PASSED" aliexpress-compat-test.log
+      - name: Run the WebView support library test
+        run: |
+          # androidx.webkit's glue (org.chromium.support_lib_glue), from WebView.getWebViewClassLoader():
+          # without it a feature with a framework API, ALGORITHMIC_DARKENING, threw (Hebrew Calendar).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w stage/lib/aosp-views.jar)"
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$cp" -d build/webview-support-lib-test \
+            windows/test/java/android/webkit/WebViewSupportLibTest.java
+          "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/webview-support-lib-test);$cp" android.webkit.WebViewSupportLibTest 2>&1 | tee webview-support-lib-test.log
+          grep -q "ALL PASSED" webview-support-lib-test.log
       - name: Run the ProcessBuilder test (an Android program run by winapk-runtime --exec)
         run: |
           # ProcessBuilder on an app's ELF program goes through winapk-runtime.exe --exec
@@ -1001,6 +1011,16 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/alias-test windows/test/java/com/macapk/loader/ActivityAliasTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/alias-test)" com.macapk.loader.ActivityAliasTest
+      - name: Run the Apache HTTP legacy test
+        run: |
+          # The org.apache.http classes of the boot class path, and of org.apache.http.legacy for an
+          # app that has it, before an app's own copy: Hebrew Calendar died with a LinkageError (#266).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/apache-http-test windows/test/java/com/macapk/loader/ApacheHttpLegacyTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/apache-http-test)" \
+            com.macapk.loader.ApacheHttpLegacyTest | tee apache-http-test.log
+          grep -q "ALL PASSED" apache-http-test.log
       - name: Run the call screening test
         run: |
           # android.telecom's CallScreeningService, InCallService and Call link, and answer as
@@ -1040,6 +1060,21 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/textinput-test windows/test/java/com/macapk/loader/WindowsTextInputTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/textinput-test)" com.macapk.loader.WindowsTextInputTest
+      - name: Run the androidx.webkit glue test
+        run: |
+          # WEB_MESSAGE_LISTENER and DOCUMENT_START_SCRIPT (OgenPlay): androidx finds the glue
+          # (org.chromium.support_lib_glue) and both features, a listener's object and a start script
+          # go into the injected scripts with their origin rules, a message reaches the listener only
+          # from an allowed origin, a reply goes to the sending document. The page side needs WebView2.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$cp" -d build/webkit-glue-test \
+            windows/test/java/android/webkit/SupportLibGlueTest.java \
+            windows/test/java/org/chromium/support_lib_boundary/WebMessageListenerBoundaryInterface.java
+          MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
+            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/webkit-glue-test)" \
+            android.webkit.SupportLibGlueTest 2>&1 | tee webkit-glue-test.log
+          grep -q "ALL PASSED" webkit-glue-test.log
       - name: Run the framework stubs test
         run: |
           # Framework methods that were stubs (windows/test/apicheck/Completeness.java
