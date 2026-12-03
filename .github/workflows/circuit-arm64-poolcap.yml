@@ -77,51 +77,49 @@ jobs:
           cp "$GITHUB_WORKSPACE/probe/hprof_methods.py" /tmp/hprof_methods.py
           cp "$GITHUB_WORKSPACE/probe/pool_java.js" /tmp/pool_java.js
           cp "$GITHUB_WORKSPACE/probe/pool_java.py" /tmp/pool_java.py
-          rm -f /tmp/wpid /tmp/pool.tsv /tmp/pool.hprof
-          $A shell am force-stop $PKG; $A shell logcat -c
+          rm -f /tmp/wpid /tmp/pool.tsv /tmp/pool.hprof /tmp/methods.tsv
           ( for k in $(seq 1 45); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
           EMPID=$!
-          # PRIMARY capture: read the decoded pool straight out of the LIVE app via frida's Java bridge.
-          # No `am dumpheap` (it returned 0 bytes here: release/non-debuggable app that dies during the
-          # cooperative ART dump) and no death race -- block_exit.js NEUTRALIZES exits so the app stays
-          # alive while we reflect every static String field. pool_java.py spawns, holds, waits for the
-          # pairip VM to decode, then writes pool.tsv directly in the injector format.
-          echo "=== frida Java-bridge pool read ==="
-          BE_PKG=$PKG timeout 300 python3 /tmp/pool_java.py /tmp/block_exit.js /tmp/pool_java.js /tmp/pool.tsv > /tmp/pj.log 2>&1
-          echo "pool_java rc=$?"
-          tail -80 /tmp/pj.log
-          PL=$(wc -l < /tmp/pool.tsv 2>/dev/null || echo 0); PL=${PL:-0}
-          echo "=== pool.tsv lines after java-read: $PL ==="
-          echo "=== logcat (pairip/firebase/exit) ==="; timeout 30 $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|underwood|route|licens|clone|JavaVM|frida" | tail -30
-          if [ "$PL" -lt 1 ]; then
-            echo "=== FALLBACK: am dumpheap (java bridge yielded nothing) ==="
-            $A shell am force-stop $PKG; $A shell logcat -c
-            BE_PKG=$PKG python3 /tmp/block_exit.py /tmp/block_exit.js 400 > /tmp/be.log 2>&1 &
-            BEPID=$!
-            sleep 8; cat /tmp/be.log
-            best=0; ps=-1
-            for i in $(seq 1 10); do
-              APID=$(timeout 15 $A shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
-              echo "fb iter=$i alive=$APID $(date -u +%H:%M:%S)"
-              [ -z "$APID" ] && { [ "$best" -gt 0 ] && break; sleep 3; continue; }
-              timeout 30 $A shell "su 0 sh -c 'rm -f /data/local/tmp/p.hprof; am dumpheap $APID /data/local/tmp/p.hprof'" 2>&1 | tr -d '\r' | tail -1
-              for w in $(seq 1 15); do sleep 1; s=$(timeout 12 $A shell "su 0 stat -c%s /data/local/tmp/p.hprof 2>/dev/null" 2>/dev/null | tr -d '\r'); [ -n "$s" ] && [ "$s" = "$ps" ] && break; ps=$s; done
-              timeout 12 $A shell "su 0 chmod 644 /data/local/tmp/p.hprof" 2>/dev/null
+          # PRIMARY capture: NO frida. Run 4 proved that our exit-neutralizing hooks push pairip's native
+          # integrity VM into a SIGSEGV inside libpairipcore (offset 0xbe4000) within ~5s -- a detonation
+          # we cause by interfering. Run 1, with NO active hooks, let Circuit reach MainActivity (pool
+          # decoded) and live ~8s before its own license check exits. So: plain `am start`, then RACE
+          # `am dumpheap` inside that healthy ~8s window. redroid is userdebug (ro.debuggable=1) so
+          # dumpheap works for any app. Fire several dumps back-to-back and keep the best valid hprof;
+          # the pairip string pool lives in static String fields captured by hprof_parse.py.
+          best=0
+          for attempt in 1 2 3 4; do
+            echo "=== am-start dumpheap race, attempt $attempt @ $(date -u +%H:%M:%S) ==="
+            $A shell am force-stop $PKG 2>/dev/null; $A shell logcat -c 2>/dev/null
+            $A shell "am start -n $LC" 2>&1 | tr -d '\r' | tail -1
+            # pool decodes during Application.onCreate (~t=2-5s); death from the license check ~t=8s.
+            # Dump at t~=3.5s and again at t~=5.5s to bracket the decoded-and-alive window.
+            for delay in 3.5 5.5 7; do
+              sleep "$delay"
+              APID=$(timeout 12 $A shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+              echo "  t+${delay} pid=$APID"
+              [ -z "$APID" ] && { echo "  (dead) "; break; }
+              timeout 25 $A shell "su 0 sh -c 'rm -f /data/local/tmp/p.hprof; am dumpheap $APID /data/local/tmp/p.hprof'" 2>&1 | tr -d '\r' | tail -1
+              # brief settle; do NOT long-poll (the app may die mid-dump and hang the stat loop)
+              ps=-1; for w in 1 2 3 4 5 6; do sleep 1; s=$(timeout 10 $A shell "su 0 stat -c%s /data/local/tmp/p.hprof 2>/dev/null" 2>/dev/null | tr -d '\r'); [ -n "$s" ] && [ "$s" = "$ps" ] && break; ps=$s; done
+              timeout 10 $A shell "su 0 chmod 644 /data/local/tmp/p.hprof" 2>/dev/null
               timeout 90 $A pull /data/local/tmp/p.hprof /tmp/p.hprof 2>&1 | tr -d '\r' | tail -1
-              sz=$(stat -c%s /tmp/p.hprof 2>/dev/null || echo 0); hdr=$(head -c 12 /tmp/p.hprof 2>/dev/null)
-              echo "fb dump iter=$i size=$sz hdr=$hdr"
-              if [ "$sz" -gt 1000000 ] && printf '%s' "$hdr" | grep -q "JAVA PROFILE"; then cp /tmp/p.hprof /tmp/pool.hprof; best=$sz; [ "$i" -ge 2 ] && break; fi
-              sleep 2
+              sz=$(stat -c%s /tmp/p.hprof 2>/dev/null || echo 0); hdr=$(head -c 18 /tmp/p.hprof 2>/dev/null)
+              echo "  dump size=$sz hdr=[$hdr]"
+              if [ "$sz" -gt "$best" ] && printf '%s' "$hdr" | grep -q "JAVA PROFILE"; then cp /tmp/p.hprof /tmp/pool.hprof; best=$sz; fi
+              break  # one dump per launch (the launch window is short); next attempt relaunches
             done
-            kill $BEPID 2>/dev/null
-            if [ "$best" -gt 0 ]; then
-              python3 /tmp/hprof_parse.py /tmp/pool.hprof /tmp/pool.tsv 2>&1 | tail -3 || echo "parse failed"
-              python3 /tmp/hprof_methods.py /tmp/pool.hprof /tmp/methods.tsv 2>&1 | tail -3 || echo "methods parse failed"
-            else
-              echo "fallback produced no valid heap dump either"
-            fi
+            echo "  tombstone/exit this launch:"; timeout 20 $A logcat -d 2>/dev/null | grep -iE "libpairipcore|tombstone|DEBUG|has died|licens|Firebase" | tail -6
+            [ "$best" -gt 2000000 ] && { echo "=== got a ${best}-byte hprof, stop racing ==="; break; }
+          done
+          echo "=== best hprof: $best bytes ==="
+          if [ "$best" -gt 500000 ]; then
+            python3 /tmp/hprof_parse.py /tmp/pool.hprof /tmp/pool.tsv 2>&1 | tail -4 || echo "parse failed"
+            python3 /tmp/hprof_methods.py /tmp/pool.hprof /tmp/methods.tsv 2>&1 | tail -3 || echo "methods parse failed"
+          else
+            echo "no valid heap dump captured in the live window"
           fi
-          kill $EMPID $BEPID 2>/dev/null; sleep 2
+          kill $EMPID 2>/dev/null; sleep 2
           echo "=== pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
           grep -iE "firebase|google|route|underwood" /tmp/pool.tsv 2>/dev/null | head -10
 
