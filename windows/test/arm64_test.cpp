@@ -177,6 +177,7 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
         check("stack-protected function (guard in TPIDR_EL0[5])",
               static_cast<int>(winapk::arm64::call(fn("arm64_stack_guard"), &seed, 1)) == want);
     }
+    check("TPIDR_EL0[1] is pthread_self's record, Bionic's thread list and tid", call0("arm64_thread_slot") == 15);
     check("libc through the shim (malloc, memcpy, strlen, strcmp, errno)", call0("arm64_libc") == 36);
 
     char buf[256] = {};
