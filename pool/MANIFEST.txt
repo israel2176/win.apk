@@ -1,0 +1,9 @@
+pkg=com.underwood.route_optimiser
+utc=2026-12-03T12:40:12Z
+frida=17.30.1
+pool_lines=2928
+apks:
+f372f895234d4c3687a26d9d4c915f931bf269b7da740c56b2e61d1200efb8ca  /tmp/cx/com.underwood.route_optimiser.apk
+68f2dcca354a4a104214e836cb25ff8cb3a50d9381fec5fd6feb93cfa2dbcf63  /tmp/cx/com.underwood.route_optimiser.config.arm64_v8a.apk
+5236b580e31686d712260e841e82ebd7d672bf5b7b99366261c2fdf65a9b1307  /tmp/cx/com.underwood.route_optimiser.config.iw.apk
+e86eda3fc24d7c0bdf5fb2872472afc4a1788035fa978a8ff28131c67a78e81c  /tmp/cx/com.underwood.route_optimiser.config.xxhdpi.apk

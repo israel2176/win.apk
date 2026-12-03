@@ -1,0 +1,27 @@
+M	rzn	b	Method	com.bugsnag.android.NdkPlugin	15067	0x10280011	dalvik.system.PathClassLoader	0x12c16498
+M	rzn	c	Method	com.bugsnag.android.NdkPlugin	15068	0x10380011	dalvik.system.PathClassLoader	0x12c16498
+M	rzn	d	Method	com.bugsnag.android.NdkPlugin	15056	0x10380011	dalvik.system.PathClassLoader	0x12c16498
+M	rzn	e	Method	com.bugsnag.android.NdkPlugin	15057	0x10380011	dalvik.system.PathClassLoader	0x12c16498
+M	rzn	f	Method	com.bugsnag.android.NdkPlugin	15060	0x10380011	dalvik.system.PathClassLoader	0x12c16498
+M	rzn	g	Method	com.bugsnag.android.NdkPlugin	15063	0x10380011	dalvik.system.PathClassLoader	0x12c16498
+M	p63	a	Method	java.util.concurrent.ScheduledThreadPoolExecutor	23264	0x10280001	boot	0x0
+M	bee	C3	Constructor	java.util.concurrent.atomic.LongAdder	24061	0x10390001	boot	0x0
+M	bee	D3	Method	java.util.concurrent.atomic.LongAdder	24062	0x10080001	boot	0x0
+M	co	h5	Method	android.os.SystemProperties	55613	0x380009	boot	0x0
+M	sun.security.x509.X500Name	principalConstructor	Constructor	javax.security.auth.x500.X500Principal	29807	0x390000	boot	0x0
+M	com.android.okhttp.internal.http.RouteException	addSuppressedExceptionMethod	Method	java.lang.Throwable	3939	0x103a0011	boot	0x0
+M	com.android.org.bouncycastle.jcajce.provider.symmetric.util.GcmSpecUtil	iv	Method	javax.crypto.spec.GCMParameterSpec	29282	0x10380001	boot	0x0
+M	com.android.org.bouncycastle.jcajce.provider.symmetric.util.GcmSpecUtil	tLen	Method	javax.crypto.spec.GCMParameterSpec	29283	0x10380001	boot	0x0
+M	com.android.org.bouncycastle.jcajce.provider.symmetric.util.BaseBlockCipher$AEADGenericBlockCipher	aeadBadTagConstructor	Constructor	javax.crypto.AEADBadTagException	28905	0x10390001	boot	0x0
+M	android.renderscript.RenderScript	registerNativeAllocation	Method	dalvik.system.VMRuntime	856	0x20000101	boot	0x0
+M	android.renderscript.RenderScript	registerNativeFree	Method	dalvik.system.VMRuntime	858	0x20000101	boot	0x0
+M	com.android.internal.os.BinderTransactionNameResolver	NO_GET_DEFAULT_TRANSACTION_NAME_METHOD	Method	com.android.internal.os.BinderTransactionNameResolver	41455	0x280009	boot	0x0
+M	android.icu.text.LocaleDisplayNames	FACTORY_DIALECTHANDLING	Method	android.icu.impl.LocaleDisplayNamesImpl	1239	0x380009	boot	0x0
+M	android.icu.text.LocaleDisplayNames	FACTORY_DISPLAYCONTEXT	Method	android.icu.impl.LocaleDisplayNamesImpl	1240	0x380089	boot	0x0
+M	android.icu.util.ULocale$JDKLocaleHelper	mGetDefault	Method	java.util.Locale	18738	0x10300009	boot	0x0
+M	android.icu.util.ULocale$JDKLocaleHelper	mSetDefault	Method	java.util.Locale	18781	0x10320009	boot	0x0
+M	android.icu.impl.JavaTimeZone	mObservesDaylightTime	Method	java.util.TimeZone	20010	0x10300001	boot	0x0
+L	dalvik.system.PathClassLoader	0x12c16498	10187 classes
+L	java.lang.BootClassLoader	0x705d1cf8	2 classes
+C	$Proxy0	java.lang.BootClassLoader	0x705d1cf8
+C	android.provider.$Proxy1	java.lang.BootClassLoader	0x705d1cf8
