@@ -1,0 +1,96 @@
+name: route-depairip-isolate
+# Isolation experiment for route_optimiser's immediate pairip SIGSEGV on redroid
+# arm64. One redroid boot, three sequential launches, to tell WHAT kills it:
+#   A: plain redroid (rooted, NO frida, NO root-hide) -- pure environment
+#   B: root hidden (su removed + resetprop), NO frida  -- does hiding break it?
+#   C: root hidden + frida-server on default port 27042 -- reproduce the crash
+# If A/B survive and C crashes => frida detection (port 27042) is the cause, and
+# the capture just needs a stealthier frida. If A already crashes => it is the
+# redroid environment itself, and capture here is a dead end without a real device.
+# adbd runs as root (adb root) so `adb shell` can still read tombstones after su
+# is removed (the app runs as its own uid and sees no su -> root hidden from it).
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: write
+env:
+  PKG: com.underwood.route_optimiser
+  FRIDA_VER: "16.7.19"
+  MAGISK_URL: "https://github.com/topjohnwu/Magisk/releases/download/v27.0/Magisk-v27.0.apk"
+jobs:
+  isolate:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot redroid arm64, run 3 launch trials (A plain / B root-hidden / C frida)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -x; set +e
+          LIVE=/tmp/live
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
+          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
+          A="adb -s 127.0.0.1:5555"
+          R=/tmp/result.txt; : > "$R"
+          push_live() { cp "$R" "$LIVE/isolate.txt" 2>/dev/null; ( cd "$LIVE" && git add -A && git commit -q -m "iso $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:route-depairip-live ) || true; }
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip xz-utils >/dev/null 2>&1
+          curl -sL --max-time 180 -o /tmp/fs.xz "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-server-${FRIDA_VER}-android-arm64.xz" && unxz -f /tmp/fs.xz
+          curl -sL --max-time 120 -o /tmp/magisk.apk "$MAGISK_URL" && unzip -o -q /tmp/magisk.apk -d /tmp/magisk 'lib/arm64-v8a/*'
+          mkdir -p /tmp/apks && unzip -o -q "$GITHUB_WORKSPACE/probe/route_optimiser.apks" -d /tmp/apks
+
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+          adb connect 127.0.0.1:5555
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
+            [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+
+          LC="$PKG/com.circuit.ui.MainActivity"
+          $A install-multiple -r -i com.android.vending /tmp/apks/*.apk 2>&1 | tr -d '\r' | tail -1 | tee -a "$R"
+          $A root 2>&1 | tr -d '\r' | tail -1; sleep 3; adb connect 127.0.0.1:5555 >/dev/null 2>&1
+
+          trial() { # $1 = label
+            $A shell am force-stop $PKG 2>/dev/null; sleep 1
+            $A logcat -c 2>/dev/null
+            $A shell am start -W "$LC" >/dev/null 2>&1
+            sleep 2;  P2=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
+            sleep 13; P15=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
+            {
+              echo "===== TRIAL $1 ====="
+              echo "root: dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"
+              echo "frida-server: $($A shell 'ps -A 2>/dev/null | grep -w fs' | tr -d '\r' | head -1)"
+              echo "pid@2s=$P2  pid@15s=$P15  => $( [ -n "$P15" ] && echo SURVIVED || echo DIED )"
+              echo "--- logcat (pairip/segv/activity) ---"
+              $A logcat -d 2>/dev/null | grep -iE "libpairipcore|SIGSEGV|SIGABRT|FATAL EXCEPTION|AndroidRuntime|Displayed $PKG|pairip|Root|frida|integrity|licens" | grep -ivE "bluetooth|rootcanal" | tail -10
+              echo ""
+            } | tee -a "$R"
+            push_live
+          }
+
+          # A: plain redroid (rooted, no frida, no hide)
+          trial "A_plain_rooted_nofrida"
+
+          # B: hide root (frida-server NOT started), keep adbd root for tombstone reads
+          $A push /tmp/magisk/lib/arm64-v8a/libmagisk64.so /data/local/tmp/magisk >/dev/null 2>&1
+          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/magisk; mount -o remount,rw /system 2>/dev/null; for p in /system/bin/su /system/xbin/su /sbin/su /su/bin/su /system/sbin/su /vendor/bin/su /debug_ramdisk/su; do rm -f \$p; done; M=/data/local/tmp/magisk; \$M resetprop -n ro.debuggable 0; \$M resetprop -n ro.secure 1; \$M resetprop -n ro.build.tags release-keys; \$M resetprop -n ro.build.type user; \$M resetprop -n ro.boot.verifiedbootstate green; \$M resetprop -n ro.boot.flash.locked 1; \$M resetprop -n ro.boot.vbmeta.device_state locked; echo hidden'" 2>&1 | tr -d '\r' | tail -1
+          trial "B_roothidden_nofrida"
+
+          # C: start frida-server (default port 27042) and launch again -> reproduce
+          $A push /tmp/fs /data/local/tmp/fs >/dev/null 2>&1
+          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/fs; nohup /data/local/tmp/fs >/dev/null 2>&1 &'" 2>/dev/null
+          sleep 4
+          trial "C_roothidden_frida27042"
+
+          # tombstone of the most recent native crash (adbd is root)
+          {
+            echo "===== TOMBSTONE (latest) ====="
+            TS=$($A shell ls -t /data/tombstones/ 2>/dev/null | tr -d '\r' | grep -v '^$' | head -1)
+            echo "file: $TS"
+            $A shell cat /data/tombstones/$TS 2>/dev/null | tr -d '\r' | grep -iE "signal|fault addr|backtrace|pairip|#0[0-9]|abort message|libc" | head -40
+          } | tee -a "$R"
+          cp "$R" "$LIVE/isolate.txt" 2>/dev/null
+          ( cd "$LIVE" && git add -A && git commit -q -m "isolate done" >/dev/null 2>&1 && git push -q -f origin live:route-depairip-live ) || true
+          echo "=== FULL RESULT ==="; cat "$R"
