@@ -14,6 +14,7 @@
 #include "winapk/mini_bionic.h"
 #include "winapk/x86_syscall.h"
 
+#include <regex>
 #include <algorithm>
 #include <cerrno>
 #include <climits>
@@ -3179,25 +3180,156 @@ WINAPK_GUEST_ABI int g_sysinfo(GuestSysinfo* out) {
     return 0;
 }
 
-// POSIX regular expressions: regcomp fails with REG_ESPACE (12). The fallback's 0 was "compiled", and
-// regexec's 0 "matches", for every pattern and every string.
-// TODO(regex): regcomp/regexec over Bionic's regex_t (re_nsub at offset 8) -- std::regex has the POSIX
-// basic and extended grammars.
-WINAPK_GUEST_ABI int g_regcomp() {
-    static std::atomic<bool> said{false};
-    say_once(said, "regcomp()", "POSIX regular expressions are not implemented yet; the call fails with REG_ESPACE");
-    return 12;
+// ---- <regex.h> -------------------------------------------------------------------------------
+// POSIX regular expressions over the C++ library's, which has both POSIX grammars and their
+// leftmost-longest rule; Bionic's own is Henry Spencer's. regex_t is Bionic's: the count of
+// subexpressions at offset 8, which callers read, and a pointer that is ours.
+struct GuestRegex {
+    int magic;
+    size_t nsub;
+    const char* endp;  // REG_PEND: where the pattern ends
+    void* guts;
+};
+struct GuestRegmatch {
+    int64_t so, eo;
+};
+struct CompiledRegex {
+    std::regex re;
+    bool nosub = false, newline = false;
+};
+constexpr int kRegMagic = 62053;  // Spencer's MAGIC1, what a compiled regex_t starts with
+constexpr int kRegNoMatch = 1, kRegBadPat = 2, kRegEspace = 12, kRegInvArg = 16;
+
+int reg_error_of(std::regex_constants::error_type e) {
+    using namespace std::regex_constants;
+    if (e == error_collate) return 3;
+    if (e == error_ctype) return 4;
+    if (e == error_escape) return 5;
+    if (e == error_backref) return 6;
+    if (e == error_brack) return 7;
+    if (e == error_paren) return 8;
+    if (e == error_brace) return 9;
+    if (e == error_badbrace) return 10;
+    if (e == error_range) return 11;
+    if (e == error_badrepeat) return 13;
+    if (e == error_space || e == error_complexity || e == error_stack) return kRegEspace;
+    return kRegBadPat;
 }
-WINAPK_GUEST_ABI int g_regexec() { return 1; }  // REG_NOMATCH
-WINAPK_GUEST_ABI size_t g_regerror(int, const void*, char* buf, size_t size) {
-    static const char kText[] = "regular expressions are not implemented";
+
+// cflags: REG_EXTENDED 1, REG_ICASE 2, REG_NOSUB 4, REG_NEWLINE 8, REG_NOSPEC 16, REG_PEND 32.
+WINAPK_GUEST_ABI int g_regcomp(GuestRegex* preg, const char* pattern, int cflags) {
+    if ((cflags & 1) && (cflags & 16)) return kRegInvArg;
+    std::string text = (cflags & 32) ? std::string(pattern, preg->endp) : std::string(pattern);
+    if (cflags & 16) {  // REG_NOSPEC: the pattern is a plain string
+        std::string plain;
+        for (const char c : text) {
+            if (std::strchr("\\[]*.^$", c)) plain += '\\';
+            plain += c;
+        }
+        text.swap(plain);
+    }
+    auto flags = (cflags & 1) ? std::regex::extended : std::regex::basic;
+    if (cflags & 2) flags |= std::regex::icase;
+    if (cflags & 4) flags |= std::regex::nosubs;
+    auto* compiled = new CompiledRegex;
+    try {
+        compiled->re.assign(text, flags);
+    } catch (const std::regex_error& e) {
+        delete compiled;
+        return reg_error_of(e.code());
+    } catch (const std::bad_alloc&) {
+        delete compiled;
+        return kRegEspace;
+    }
+    compiled->nosub = (cflags & 4) != 0;
+    compiled->newline = (cflags & 8) != 0;
+    preg->magic = kRegMagic;
+    preg->nsub = compiled->re.mark_count();
+    preg->guts = compiled;
+    return 0;
+}
+
+// eflags: REG_NOTBOL 1, REG_NOTEOL 2, REG_STARTEND 4 (the string is pmatch[0]'s range).
+WINAPK_GUEST_ABI int g_regexec(const GuestRegex* preg, const char* string, size_t nmatch, GuestRegmatch* pmatch,
+                               int eflags) {
+    if (!preg || preg->magic != kRegMagic || !preg->guts) return 2;
+    const auto* compiled = static_cast<const CompiledRegex*>(preg->guts);
+    const char* first = string;
+    const char* last;
+    if (eflags & 4) {
+        if (!pmatch || pmatch[0].eo < pmatch[0].so) return kRegInvArg;
+        first = string + pmatch[0].so;
+        last = string + pmatch[0].eo;
+    } else {
+        last = string + std::strlen(string);
+    }
+    if (compiled->nosub) nmatch = 0;
+    std::cmatch found;
+    bool matched = false;
+    try {
+        // REG_NEWLINE: ^ and $ also match at a newline and no '.' or bracket crosses one, so each
+        // line is searched as a string of its own.
+        for (const char* line = first;;) {
+            const char* end = compiled->newline ? std::find(line, last, '\n') : last;
+            auto flags = std::regex_constants::match_default;
+            if ((eflags & 1) && line == first) flags |= std::regex_constants::match_not_bol;
+            if ((eflags & 2) && end == last) flags |= std::regex_constants::match_not_eol;
+            if (std::regex_search(line, end, found, compiled->re, flags)) {
+                matched = true;
+                break;
+            }
+            if (end == last) break;
+            line = end + 1;
+        }
+    } catch (const std::regex_error&) {
+        return kRegEspace;
+    } catch (const std::bad_alloc&) {
+        return kRegEspace;
+    }
+    if (!matched) return kRegNoMatch;
+    for (size_t i = 0; i < nmatch; ++i) {
+        const bool has = i < found.size() && found[i].matched;
+        pmatch[i].so = has ? found[i].first - string : -1;
+        pmatch[i].eo = has ? found[i].second - string : -1;
+    }
+    return 0;
+}
+
+// Bionic's texts (Spencer's regerror). The length the whole text needs, with its NUL.
+WINAPK_GUEST_ABI size_t g_regerror(int code, const GuestRegex*, char* buf, size_t size) {
+    static const char* const kTexts[] = {
+        "*** unknown regexp error code ***",
+        "regexec() failed to match",
+        "invalid regular expression",
+        "invalid collating element",
+        "invalid character class",
+        "trailing backslash (\\)",
+        "invalid backreference number",
+        "brackets ([ ]) not balanced",
+        "parentheses not balanced",
+        "braces not balanced",
+        "invalid repetition count(s)",
+        "invalid character range",
+        "out of memory",
+        "repetition-operator operand invalid",
+        "empty (sub)expression",
+        "\"can't happen\" -- you found a bug",
+        "invalid argument to regex routine",
+        "illegal byte sequence",
+    };
+    const char* text = kTexts[code >= 1 && code <= 17 ? code : 0];
     if (buf && size) {
-        std::strncpy(buf, kText, size - 1);
+        std::strncpy(buf, text, size - 1);
         buf[size - 1] = '\0';
     }
-    return sizeof(kText);
+    return std::strlen(text) + 1;
 }
-WINAPK_GUEST_ABI void g_regfree(void*) {}
+WINAPK_GUEST_ABI void g_regfree(GuestRegex* preg) {
+    if (!preg || preg->magic != kRegMagic) return;
+    delete static_cast<CompiledRegex*>(preg->guts);
+    preg->magic = 0;
+    preg->guts = nullptr;
+}
 
 // ---- what popular apps import that nothing answered -----------------------------------------
 // Each of these went to the loader's missing-function stub, which returns 0: a quotient of 0

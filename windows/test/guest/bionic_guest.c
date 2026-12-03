@@ -2529,6 +2529,8 @@ void* iconv_open(const char*, const char*);
 size_t iconv(void*, char**, size_t*, char**, size_t*);
 int iconv_close(void*);
 int regcomp(void*, const char*, int);
+int regexec(const void*, const char*, size_t, void*, int);
+void regfree(void*);
 void* mremap(void*, size_t, size_t, int, ...);
 int mlock(const void*, size_t);
 int munlock(const void*, size_t);
@@ -2805,8 +2807,18 @@ static void test_missing_forms(const char* dir) {
           cd != (void*)-1 && iconv(cd, &from, &from_left, &to, &to_left) == 0 && from_left == 0 && to_left == 9 &&
               memcmp(utf8, "a\xd7\x90\xf0\x9f\x98\x80", 7) == 0, 0);
     check("iconv_close", iconv_close(cd) == 0, 0);
-    char re[64];
-    check("regcomp does not claim to have compiled", regcomp(re, "a+", 1) != 0, 0);
+    // POSIX regular expressions: both grammars, the offsets of a match and of a subexpression.
+    struct { int magic; size_t nsub; const char* endp; void* guts; } re;
+    struct { long so, eo; } m[2];
+    check("regcomp of an extended expression", regcomp(&re, "b(c+)d", 1) == 0 && re.nsub == 1, 0);
+    check("regexec finds it and its subexpression",
+          regexec(&re, "abccd", 2, m, 0) == 0 && m[0].so == 1 && m[0].eo == 5 && m[1].so == 2 && m[1].eo == 4, 0);
+    check("regexec: no match is REG_NOMATCH", regexec(&re, "abd", 0, 0, 0) == 1, 0);
+    regfree(&re);
+    check("regcomp of a basic expression, where + is a plain character",
+          regcomp(&re, "a+", 0) == 0 && regexec(&re, "a+", 0, 0, 0) == 0 && regexec(&re, "aa", 0, 0, 0) == 1, 0);
+    regfree(&re);
+    check("regcomp refuses an unbalanced parenthesis with REG_EPAREN", regcomp(&re, "(a", 1) == 8, 0);
     // mremap: a private anonymous mapping grows (in place or moved, with its bytes), shrinks in place, and
     // moves to a fixed address; an address off a page is EINVAL.
     {

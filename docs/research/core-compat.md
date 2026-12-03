@@ -463,6 +463,7 @@ Bionic's test of it, and `iconv`, which only refused, now converts:
 | `<complex.h>` | all 57 |
 | `<string.h>`, `<stdlib.h>` | `strchrnul`, `memset_explicit`, `swab`, `getsubopt`, `insque`/`remque`, `imaxabs`/`imaxdiv`, the `_l` forms, `0b` numbers in the `strtol` family, `hsearch` with its `_r` forms |
 | `<iconv.h>` | `iconv_open`, `iconv`, `iconv_close` as Bionic's own: ASCII, UTF-8, UTF-16, UTF-32, `wchar_t`, `//IGNORE`, `//TRANSLIT` |
+| `<regex.h>` | `regcomp`, `regexec`, `regerror`, `regfree` over the C++ library's POSIX grammars (they only refused); `REG_NEWLINE` by searching each line. Bionic's own is Henry Spencer's, so an expression at the edge of the grammar may be read differently |
 | `<wchar.h>`, `<uchar.h>` | `wcpcpy`, `wcsncat`, `wcsspn`, `wcstok`, `wcsdup`, `wmempcpy`, `towctrans`, `wcstoimax`, `fputwc`/`fputws`, `mbrtoc16`/`c16rtomb`, `mbrtoc32`/`c32rtomb` |
 | `<threads.h>`, `<pthread.h>` | C11 threads (`thrd_*`, `mtx_*`, `cnd_*`, `tss_*`, `call_once`), barriers, the rwlock, barrier, mutex-protocol and inherit-sched attributes |
 | `<stdio.h>`, files | `fgetpos`/`fsetpos`, `creat64`, `freopen64`, `statvfs64`, `posix_fadvise64`, `futimes`, `lutimes`, `futimesat` |
@@ -492,13 +493,13 @@ Wrong answers put right on the way:
   done. `statx` answers from `fstatat` now; the others are `ENOSYS`, as on a
   phone or on a kernel older than the call.
 
-After them, under Wine: **1,893 of 2,723 pass**, none lost. The numbers the
+After them, under Wine: **1,907 of 2,723 pass**, none lost. The numbers the
 project goes by are the Windows job's: Wine's C runtime rounds and computes
 some `<math.h>` results differently from Windows' UCRT.
 
 ### What is left
 
-830 tests do not pass (about 700 fail, 84 end the process, 12 do not end, 30 skip
+816 tests do not pass (about 690 fail, 84 end the process, 12 do not end, 30 skip
 themselves). By Bionic's suite, the largest:
 
 | Suite | Not passing | Mostly |
