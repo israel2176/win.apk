@@ -1307,11 +1307,15 @@ WINAPK_GUEST_ABI char* g_getcwd(char* buf, size_t n) {
         if (c == '\\') c = '/';
     }
     if (s[0] != '/') s.insert(0, 1, '/');
-    if (!buf) return _strdup(s.c_str());
+    // Bionic's rules: with no buffer one is allocated, of the size asked for or, asked for 0, to fit;
+    // a buffer of no size is EINVAL.
+    if (!buf && n == 0) return _strdup(s.c_str());
+    if (n == 0) return *guest_errno() = kEINVAL, nullptr;
     if (s.size() + 1 > n) {
         *guest_errno() = kERANGE;
         return nullptr;
     }
+    if (!buf && !(buf = static_cast<char*>(std::malloc(n)))) return *guest_errno() = kENOMEM, nullptr;
     std::memcpy(buf, s.c_str(), s.size() + 1);
     return buf;
 }

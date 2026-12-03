@@ -22,6 +22,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <climits>
 #include <condition_variable>
 #include <cstddef>
@@ -1586,11 +1588,48 @@ WINAPK_GUEST_ABI int64_t g_sendto_chk(int fd, const void* buf, size_t n, size_t 
     return g_sendto(fd, buf, n, flags, addr, len);
 }
 
+// inet_aton as Bionic's: one to four numbers, each decimal, octal (0) or hex (0x), the last filling
+// the bytes left ("127.1" is 127.0.0.1). inet_pton takes none of that.
+WINAPK_GUEST_ABI int g_inet_aton(const char* s, in_addr* out) {
+    unsigned long long parts[4];
+    size_t i = 0;
+    for (; i < 4; ++i) {
+        char* end;
+        errno = 0;
+        if (!std::isdigit(static_cast<unsigned char>(*s))) return 0;  // strtoull would take a sign or spaces
+        parts[i] = std::strtoull(s, &end, 0);
+        if (errno != 0 || end == s || (*end != '.' && *end != '\0')) return 0;
+        if (*end == '\0') break;
+        s = end + 1;
+    }
+    if (i == 4) return 0;
+    for (size_t k = 0; k < i; ++k) {
+        if (parts[k] > 0xff) return 0;
+    }
+    if (parts[i] > (0xffffffffull >> (8 * i))) return 0;
+    uint32_t result = static_cast<uint32_t>(parts[i]);
+    for (size_t k = 0; k < i; ++k) result |= static_cast<uint32_t>(parts[k]) << (24 - 8 * k);
+    if (out) out->s_addr = htonl(result);
+    return 1;
+}
 WINAPK_GUEST_ABI uint32_t g_inet_addr(const char* s) {
     in_addr a;
-    return ::inet_pton(AF_INET, s, &a) == 1 ? a.s_addr : INADDR_NONE;
+    return g_inet_aton(s, &a) ? a.s_addr : INADDR_NONE;
 }
-WINAPK_GUEST_ABI int g_inet_aton(const char* s, in_addr* out) { return ::inet_pton(AF_INET, s, out) == 1; }
+// inet_network: a network number in host order, its one to four numbers a byte each.
+WINAPK_GUEST_ABI uint32_t g_inet_network(const char* s) {
+    uint32_t result = 0;
+    for (int i = 0; i < 4; ++i) {
+        char* end;
+        if (!std::isdigit(static_cast<unsigned char>(*s))) return INADDR_NONE;
+        const unsigned long long part = std::strtoull(s, &end, 0);
+        if (part > 0xff || (*end != '.' && *end != '\0')) return INADDR_NONE;
+        result = (result << 8) | static_cast<uint32_t>(part);
+        if (*end == '\0') return result;
+        s = end + 1;
+    }
+    return INADDR_NONE;
+}
 WINAPK_GUEST_ABI char* g_inet_ntoa(in_addr a) {
     static thread_local char buf[16];
     return const_cast<char*>(::inet_ntop(AF_INET, &a, buf, sizeof(buf)));
@@ -2354,6 +2393,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("inet_ntop", g_inet_ntop),
     WINAPK_SHIM("inet_addr", g_inet_addr),
     WINAPK_SHIM("inet_aton", g_inet_aton),
+    WINAPK_SHIM("inet_network", g_inet_network),
     WINAPK_SHIM("inet_lnaof", g_inet_lnaof),
     WINAPK_SHIM("inet_netof", g_inet_netof),
     WINAPK_SHIM("inet_makeaddr", g_inet_makeaddr),
