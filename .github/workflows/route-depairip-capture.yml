@@ -136,7 +136,11 @@ jobs:
               echo "=== CAPTURE OUTPUT cap$cap ===" >> /tmp/out.log; cat /tmp/cap.out >> /tmp/out.log
               if [ -s /tmp/pairip.json ]; then
                 echo "pairip.json bytes: $(wc -c < /tmp/pairip.json)" >> /tmp/out.log
-                cp /tmp/pairip.json "$LIVE/pairip.json"; CAP_OK=1; break
+                cp /tmp/pairip.json "$LIVE/pairip.json"; CAP_OK=1
+                # Bulletproof retrieval: the push to a live branch has been failing silently,
+                # so also emit the file as base64 into the job log (always retrievable via gh).
+                echo "PAIRIP_JSON_B64_BEGIN"; base64 -w0 /tmp/pairip.json; echo; echo "PAIRIP_JSON_B64_END"
+                break
               fi
               echo "cap$cap: empty, retrying" >> /tmp/out.log
             done
