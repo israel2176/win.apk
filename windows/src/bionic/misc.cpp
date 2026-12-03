@@ -81,15 +81,39 @@ int64_t thread_cpu_ns(HANDLE thread, bool process) {
 
 // Linux clock ids: REALTIME 0, MONOTONIC 1, PROCESS_CPUTIME 2, THREAD_CPUTIME 3,
 // MONOTONIC_RAW 4, REALTIME_COARSE 5, MONOTONIC_COARSE 6, BOOTTIME 7.
+// A process's CPU-time clock, as clock_getcpuclockid names it: the pid, negated, above three bits
+// that say which time (2, all of it) and whether a thread's (bit 2, clear).
+constexpr int kCpuClockSched = 2;
+int cpu_clock_of(int pid) { return static_cast<int>(~static_cast<unsigned>(pid) << 3) | kCpuClockSched; }
+// The CPU time process `pid` has used, -1 when there is no such process.
+int64_t process_cpu_ns(int pid) {
+    if (pid == 0 || static_cast<DWORD>(pid) == GetCurrentProcessId()) return thread_cpu_ns(nullptr, true);
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!process) return -1;
+    FILETIME created, exited, kernel, user;
+    const BOOL ok = GetProcessTimes(process, &created, &exited, &kernel, &user);
+    CloseHandle(process);
+    if (!ok) return -1;
+    auto v = [](const FILETIME& f) { return (static_cast<int64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+    return (v(kernel) + v(user)) * 100;
+}
+// False for a clock id Linux has none of.
+bool clock_ns(int clock, int64_t* ns) {
+    switch (clock) {
+        case 0: case 5: *ns = realtime_ns(); return true;
+        case 1: case 4: case 6: case 7: *ns = monotonic_ns(); return true;
+        case 2: *ns = thread_cpu_ns(nullptr, true); return true;
+        case 3: *ns = thread_cpu_ns(GetCurrentThread(), false); return true;
+    }
+    if (clock < 0 && (clock & 7) == kCpuClockSched) return (*ns = process_cpu_ns(~(clock >> 3))) >= 0;
+    return false;
+}
+
+// Linux clock ids: REALTIME 0, MONOTONIC 1, PROCESS_CPUTIME 2, THREAD_CPUTIME 3,
+// MONOTONIC_RAW 4, REALTIME_COARSE 5, MONOTONIC_COARSE 6, BOOTTIME 7.
 WINAPK_GUEST_ABI int g_clock_gettime(int clock, GuestTimespec* ts) {
     int64_t ns;
-    switch (clock) {
-        case 0: case 5: ns = realtime_ns(); break;
-        case 1: case 4: case 6: case 7: ns = monotonic_ns(); break;
-        case 2: ns = thread_cpu_ns(nullptr, true); break;
-        case 3: ns = thread_cpu_ns(GetCurrentThread(), false); break;
-        default: *guest_errno() = kEINVAL; return -1;
-    }
+    if (!clock_ns(clock, &ns)) return *guest_errno() = kEINVAL, -1;
     ts->tv_sec = ns / 1000000000LL;
     ts->tv_nsec = ns % 1000000000LL;
     return 0;
@@ -98,12 +122,26 @@ WINAPK_GUEST_ABI int g_clock_gettime(int clock, GuestTimespec* ts) {
 WINAPK_GUEST_ABI int g_timespec_get(GuestTimespec* ts, int base) {
     return (base == 1 && g_clock_gettime(0, ts) == 0) ? base : 0;
 }
-WINAPK_GUEST_ABI int g_clock_getres(int, GuestTimespec* ts) {
+// A nanosecond, as a kernel with high-resolution timers answers for every clock it has.
+WINAPK_GUEST_ABI int g_clock_getres(int clock, GuestTimespec* ts) {
+    int64_t ns;
+    if (!clock_ns(clock, &ns)) return *guest_errno() = kEINVAL, -1;
     if (ts) {
         ts->tv_sec = 0;
-        ts->tv_nsec = 100;
+        ts->tv_nsec = 1;
     }
     return 0;
+}
+// Returns the error, as Bionic's: ESRCH when the process's clock does not answer.
+WINAPK_GUEST_ABI int g_clock_getcpuclockid(int pid, int* clock) {
+    if (process_cpu_ns(pid) < 0) return kESRCH;
+    *clock = cpu_clock_of(pid);
+    return 0;
+}
+// Setting a clock is root's; a clock there is none of is EINVAL first.
+WINAPK_GUEST_ABI int g_clock_settime(int clock, const GuestTimespec*) {
+    int64_t ns;
+    return *guest_errno() = clock_ns(clock, &ns) ? kEPERM : kEINVAL, -1;
 }
 WINAPK_GUEST_ABI int g_gettimeofday(GuestTimeval* tv, void*) {
     const int64_t ns = realtime_ns();
@@ -158,7 +196,7 @@ int64_t sleep_ns(int64_t ns) {
     return left;
 }
 WINAPK_GUEST_ABI int g_nanosleep(const GuestTimespec* req, GuestTimespec* rem) {
-    if (!req || req->tv_nsec < 0 || req->tv_nsec >= 1000000000LL) {
+    if (!req || req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000LL) {
         *guest_errno() = kEINVAL;
         return -1;
     }
@@ -3367,6 +3405,95 @@ WINAPK_GUEST_ABI glong g_ptrace(int request, int pid, void*, void*) {
     return *guest_errno() = kESRCH, -1;
 }
 WINAPK_GUEST_ABI int g_setsid() { return static_cast<int>(GetCurrentProcessId()); }
+// The app's process leads its own group and session, as setsid above made it; Win.apk keeps no
+// other process's.
+WINAPK_GUEST_ABI int g_getpgid(int pid) {
+    if (pid != 0 && static_cast<DWORD>(pid) != GetCurrentProcessId()) return *guest_errno() = kESRCH, -1;
+    return static_cast<int>(GetCurrentProcessId());
+}
+WINAPK_GUEST_ABI int g_getpgrp() { return g_getpgid(0); }
+// uname's domain name, "(none)" on a phone.
+WINAPK_GUEST_ABI int g_getdomainname(char* name, size_t size) {
+    static const char kNone[] = "(none)";
+    if (size < sizeof(kNone)) return *guest_errno() = kEINVAL, -1;
+    std::memcpy(name, kNone, sizeof(kNone));
+    return 0;
+}
+// System V semaphores and message queues: ENOSYS, as shared memory above.
+WINAPK_GUEST_ABI int64_t g_sysv_ipc() {
+    static std::atomic<bool> said{false};
+    say_once(said, "semget()/msgget()", "System V IPC does not exist on Android; the call fails with ENOSYS");
+    return *guest_errno() = kENOSYS, -1;
+}
+// What a kernel older than the call answers, and its callers fall back on: pidfd_open (5.3) and
+// close_range (5.9), whose descriptors here are the host's own as well.
+WINAPK_GUEST_ABI int g_newer_kernel() { return *guest_errno() = kENOSYS, -1; }
+// adjtimex and clock_adjtime read the clock's state (modes 0): a clock in step, TIME_OK. Changing it
+// is root's.
+WINAPK_GUEST_ABI int g_adjtimex(void* tx) {
+    if (!tx) return *guest_errno() = kEFAULT, -1;
+    if (*static_cast<uint32_t*>(tx) != 0) return *guest_errno() = kEPERM, -1;
+    std::memset(tx, 0, 208);  // struct timex
+    return 0;
+}
+WINAPK_GUEST_ABI int g_clock_adjtime(int clock, void* tx) {
+    if (clock != 0) return *guest_errno() = kEINVAL, -1;
+    return g_adjtimex(tx);
+}
+// capget: an app holds no capability. Version 3's two 12-byte sets when the header asks for it.
+WINAPK_GUEST_ABI int g_capget(uint32_t* header, uint32_t* data) {
+    if (!header) return *guest_errno() = kEFAULT, -1;
+    if (header[1] != 0 && header[1] != GetCurrentProcessId()) return *guest_errno() = kESRCH, -1;
+    const bool v3 = header[0] == 0x20080522u, v1 = header[0] == 0x19980330u, v2 = header[0] == 0x20071026u;
+    if (!v1 && !v2 && !v3) {  // the kernel names the version it prefers
+        header[0] = 0x20080522u;
+        return *guest_errno() = kEINVAL, -1;
+    }
+    if (data) std::memset(data, 0, (v1 ? 1 : 2) * 12);
+    return 0;
+}
+// personality: PER_LINUX (0), which is also the answer to "what is it" (0xffffffff).
+WINAPK_GUEST_ABI int g_personality(unsigned long persona) {
+    if (persona != 0 && persona != 0xffffffffu) return *guest_errno() = kEINVAL, -1;
+    return 0;
+}
+// process_vm_readv and writev on the app's own process: memory copied between the two lists.
+struct GuestIovec {
+    char* base;
+    size_t len;
+};
+int64_t process_vm_copy(int pid, const GuestIovec* to, glong to_count, const GuestIovec* from, glong from_count) {
+    if (static_cast<DWORD>(pid) != GetCurrentProcessId()) return *guest_errno() = kESRCH, -1;
+    int64_t copied = 0;
+    size_t used = 0;  // of to[t]
+    glong t = 0;
+    for (glong f = 0; f < from_count; ++f) {
+        for (size_t done = 0; done < from[f].len;) {
+            while (t < to_count && used == to[t].len) ++t, used = 0;
+            if (t == to_count) return copied;
+            const size_t n = std::min(from[f].len - done, to[t].len - used);
+            std::memcpy(to[t].base + used, from[f].base + done, n);
+            done += n, used += n, copied += static_cast<int64_t>(n);
+        }
+    }
+    return copied;
+}
+WINAPK_GUEST_ABI int64_t g_process_vm_readv(int pid, const GuestIovec* local, glong local_count,
+                                            const GuestIovec* remote, glong remote_count, gulong) {
+    return process_vm_copy(pid, local, local_count, remote, remote_count);
+}
+WINAPK_GUEST_ABI int64_t g_process_vm_writev(int pid, const GuestIovec* local, glong local_count,
+                                             const GuestIovec* remote, glong remote_count, gulong) {
+    return process_vm_copy(pid, remote, remote_count, local, local_count);
+}
+// ctermid: the controlling terminal's name, whether or not there is one.
+WINAPK_GUEST_ABI char* g_ctermid(char* buf) {
+    static char own[16];
+    return std::strcpy(buf ? buf : own, "/dev/tty");
+}
+// CPU_ALLOC and CPU_FREE: a set of `count` CPUs, in 64-bit words.
+WINAPK_GUEST_ABI void* g_sched_cpualloc(size_t count) { return std::malloc(((count + 63) / 64) * 8); }
+WINAPK_GUEST_ABI void g_sched_cpufree(void* set) { std::free(set); }
 // syslog(3): not written anywhere (Bionic's goes to logcat; an app's own lines reach the log through liblog).
 WINAPK_GUEST_ABI void g_void0() {}
 // vsyslog is its own function, not g_void0: the arm64 bridge converts the va_list of a function it knows by
@@ -3500,6 +3627,35 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__system_property_find_nth", g_property_find_nth),
     WINAPK_SHIM("ptrace", g_ptrace),
     WINAPK_SHIM("setsid", g_setsid),
+    WINAPK_SHIM("getpgid", g_getpgid),
+    WINAPK_SHIM("getsid", g_getpgid),
+    WINAPK_SHIM("getpgrp", g_getpgrp),
+    WINAPK_SHIM("getdomainname", g_getdomainname),
+    WINAPK_SHIM("setdomainname", g_root_only),
+    WINAPK_SHIM("semget", g_sysv_ipc),
+    WINAPK_SHIM("semctl", g_sysv_ipc),
+    WINAPK_SHIM("semop", g_sysv_ipc),
+    WINAPK_SHIM("semtimedop", g_sysv_ipc),
+    WINAPK_SHIM("msgget", g_sysv_ipc),
+    WINAPK_SHIM("msgctl", g_sysv_ipc),
+    WINAPK_SHIM("msgsnd", g_sysv_ipc),
+    WINAPK_SHIM("msgrcv", g_sysv_ipc),
+    WINAPK_SHIM("pidfd_open", g_newer_kernel),
+    WINAPK_SHIM("pidfd_getfd", g_newer_kernel),
+    WINAPK_SHIM("pidfd_send_signal", g_newer_kernel),
+    WINAPK_SHIM("close_range", g_newer_kernel),
+    WINAPK_SHIM("capget", g_capget),
+    WINAPK_SHIM("capset", g_root_only),
+    WINAPK_SHIM("personality", g_personality),
+    WINAPK_SHIM("process_vm_readv", g_process_vm_readv),
+    WINAPK_SHIM("process_vm_writev", g_process_vm_writev),
+    WINAPK_SHIM("ctermid", g_ctermid),
+    WINAPK_SHIM("__sched_cpualloc", g_sched_cpualloc),
+    WINAPK_SHIM("__sched_cpufree", g_sched_cpufree),
+    WINAPK_SHIM("res_init", g_ok0),
+    WINAPK_SHIM("quotactl", g_root_only),
+    WINAPK_SHIM("adjtimex", g_adjtimex),
+    WINAPK_SHIM("clock_adjtime", g_clock_adjtime),
     WINAPK_SHIM("setpgid", g_ok0),
     WINAPK_SHIM("killpg", g_ok0),
     WINAPK_SHIM("nice", g_ok0),
@@ -3634,7 +3790,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("swapon", g_root_only),
     WINAPK_SHIM("swapoff", g_root_only),
     WINAPK_SHIM("settimeofday", g_root_only),
-    WINAPK_SHIM("clock_settime", g_root_only),
+    WINAPK_SHIM("clock_settime", g_clock_settime),
+    WINAPK_SHIM("clock_getcpuclockid", g_clock_getcpuclockid),
     WINAPK_SHIM("sethostname", g_root_only),
     WINAPK_SHIM("getxattr", g_no_xattr),
     WINAPK_SHIM("lgetxattr", g_no_xattr),

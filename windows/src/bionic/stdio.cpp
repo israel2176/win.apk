@@ -1151,6 +1151,55 @@ WINAPK_GUEST_ABI int g_fstatat(int dirfd, const char* path, GuestStat* g, int fl
     std::string p;
     return at_path(dirfd, path, &p) ? g_stat(p.c_str(), g) : -1;
 }
+// statx: fstatat's answer in the newer struct, with the basic fields (STATX_BASIC_STATS); the birth
+// time is not kept.
+struct GuestStatxTime {
+    int64_t sec;
+    uint32_t nsec;
+    int32_t reserved;
+};
+struct GuestStatx {
+    uint32_t mask, blksize;
+    uint64_t attributes;
+    uint32_t nlink, uid, gid;
+    uint16_t mode, spare0;
+    uint64_t ino, size, blocks, attributes_mask;
+    GuestStatxTime atime, btime, ctime, mtime;
+    uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+    uint64_t mnt_id;
+    uint32_t dio_mem_align, dio_offset_align;
+    uint64_t spare3[12];
+};
+static_assert(sizeof(GuestStatx) == 256, "Linux's struct statx");
+WINAPK_GUEST_ABI int g_statx(int dirfd, const char* path, int flags, unsigned, GuestStatx* x) {
+    GuestStat st;
+    if (!path || !x) return *guest_errno() = kEFAULT, -1;
+    if (g_fstatat(dirfd, path, &st, flags & 0x1100) != 0) return -1;  // AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW
+    std::memset(x, 0, sizeof(*x));
+    x->mask = 0x7ff;
+    x->blksize = static_cast<uint32_t>(st.st_blksize);
+    x->nlink = static_cast<uint32_t>(st.st_nlink);
+    x->uid = st.st_uid;
+    x->gid = st.st_gid;
+    x->mode = static_cast<uint16_t>(st.st_mode);
+    x->ino = st.st_ino;
+    x->size = static_cast<uint64_t>(st.st_size);
+    x->blocks = static_cast<uint64_t>(st.st_blocks);
+    x->atime = {st.st_atime_sec, static_cast<uint32_t>(st.st_atime_nsec), 0};
+    x->ctime = {st.st_ctime_sec, static_cast<uint32_t>(st.st_ctime_nsec), 0};
+    x->mtime = {st.st_mtime_sec, static_cast<uint32_t>(st.st_mtime_nsec), 0};
+    x->rdev_major = static_cast<uint32_t>((st.st_rdev >> 8) & 0xfff);  // the kernel's major and minor of a dev_t
+    x->rdev_minor = static_cast<uint32_t>((st.st_rdev & 0xff) | ((st.st_rdev >> 12) & 0xfff00));
+    x->dev_major = static_cast<uint32_t>((st.st_dev >> 8) & 0xfff);
+    x->dev_minor = static_cast<uint32_t>((st.st_dev & 0xff) | ((st.st_dev >> 12) & 0xfff00));
+    return 0;
+}
+// syncfs, readahead and sync_file_range ask the kernel to write or read ahead of need: nothing to
+// do for an open file, EBADF for a descriptor that is none.
+WINAPK_GUEST_ABI int g_file_hint(int fd) {
+    GuestStat st;
+    return g_fstat(fd, &st);
+}
 WINAPK_GUEST_ABI int g_access(const char* path, int mode) {
     // /proc/self/maps is no file on disk, yet it is there and readable, as open() and
     // fopen() have it. Mono asks before it starts ("Mono requires /proc to be mounted."
@@ -1165,7 +1214,10 @@ WINAPK_GUEST_ABI int g_access(const char* path, int mode) {
     // _waccess knows no X_OK (1); anything readable counts.
     return _waccess(file_path(path).c_str(), mode & 6) < 0 ? fail_crt() : 0;
 }
-WINAPK_GUEST_ABI int g_faccessat(int dirfd, const char* path, int mode, int) {
+// Bionic's rules: the mode is F_OK or a mask of R_OK, W_OK and X_OK, and no flag is taken (it has
+// neither AT_SYMLINK_NOFOLLOW nor AT_EACCESS).
+WINAPK_GUEST_ABI int g_faccessat(int dirfd, const char* path, int mode, int flags) {
+    if ((mode != 0 && (mode & ~7) != 0 && (mode & 7) == 0) || flags != 0) return *guest_errno() = kEINVAL, -1;
     std::string p;
     return at_path(dirfd, path, &p) ? g_access(p.c_str(), mode) : -1;
 }
@@ -1312,7 +1364,8 @@ WINAPK_GUEST_ABI int g_fchmod(int fd, unsigned mode) {
     if (!fd_host_path(fd, &w)) return -1;
     return chmod_attributes(w, mode);
 }
-WINAPK_GUEST_ABI int g_fchmodat(int dirfd, const char* path, unsigned mode, int) {
+WINAPK_GUEST_ABI int g_fchmodat(int dirfd, const char* path, unsigned mode, int flags) {
+    if (flags & ~0x100) return *guest_errno() = kEINVAL, -1;  // AT_SYMLINK_NOFOLLOW is the only flag
     std::string p;
     if (!at_path(dirfd, path, &p)) return -1;
     return g_chmod(p.c_str(), mode);
@@ -2999,6 +3052,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("fstat", g_fstat),
     WINAPK_SHIM("fstat64", g_fstat),
     WINAPK_SHIM("fstatat", g_fstatat),
+    WINAPK_SHIM("statx", g_statx),
+    WINAPK_SHIM("syncfs", g_file_hint),
+    WINAPK_SHIM("readahead", g_file_hint),
+    WINAPK_SHIM("sync_file_range", g_file_hint),
     WINAPK_SHIM("memfd_create", g_memfd_create),
     WINAPK_SHIM("ASharedMemory_create", g_ASharedMemory_create),
     WINAPK_SHIM("ASharedMemory_getSize", g_ASharedMemory_getSize),
