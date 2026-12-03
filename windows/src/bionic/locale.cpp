@@ -611,6 +611,61 @@ WINAPK_GUEST_ABI wchar32 g_towctrans(wchar32 c, uintptr_t mapping) {
     return c;
 }
 
+// ---- <uchar.h> -------------------------------------------------------------------------------
+// char32_t is wchar_t here, so mbrtoc32 and c32rtomb are mbrtowc and wcrtomb. A char16_t above the
+// basic plane is two surrogates: the second waits in the state (count 0x80, mbrtoc16's low one;
+// 0x81, c16rtomb's high one), as Bionic keeps it.
+WINAPK_GUEST_ABI size_t g_mbrtoc16(char16_t* pc16, const char* s, size_t n, void* ps) {
+    static thread_local MbState internal;
+    MbState* st = state_or(ps, &internal);
+    if (st->count == 0x80) {
+        if (pc16) *pc16 = static_cast<char16_t>(st->seq[0] | (st->seq[1] << 8));
+        st->count = 0;
+        return static_cast<size_t>(-3);
+    }
+    if (!s) {
+        st->count = 0;
+        return 0;
+    }
+    wchar32 c = 0;
+    const size_t r = decode(&c, s, n, st);
+    if (r == kIllegal || r == kIncomplete) return r;
+    if (c < 0x10000) {
+        if (pc16) *pc16 = static_cast<char16_t>(c);
+        return r;
+    }
+    const wchar32 v = c - 0x10000;
+    const char16_t low = static_cast<char16_t>(0xdc00 | (v & 0x3ff));
+    if (pc16) *pc16 = static_cast<char16_t>(0xd800 | (v >> 10));
+    st->seq[0] = static_cast<unsigned char>(low & 0xff);
+    st->seq[1] = static_cast<unsigned char>(low >> 8);
+    st->count = 0x80;
+    return r;
+}
+WINAPK_GUEST_ABI size_t g_c16rtomb(char* s, char16_t c16, void* ps) {
+    static thread_local MbState internal;
+    MbState* st = state_or(ps, &internal);
+    if (!s) {
+        st->count = 0;
+        return 1;
+    }
+    wchar32 c = c16;
+    if (st->count == 0x81) {
+        const wchar32 high = static_cast<wchar32>(st->seq[0] | (st->seq[1] << 8));
+        st->count = 0;
+        if (c16 < 0xdc00 || c16 > 0xdfff) return *guest_errno() = 84, kIllegal;
+        c = 0x10000 + ((high - 0xd800) << 10) + (c16 - 0xdc00);
+    } else if (c16 >= 0xd800 && c16 <= 0xdbff) {
+        st->seq[0] = static_cast<unsigned char>(c16 & 0xff);
+        st->seq[1] = static_cast<unsigned char>(c16 >> 8);
+        st->count = 0x81;
+        return 0;
+    } else if (c16 >= 0xdc00 && c16 <= 0xdfff) {
+        return *guest_errno() = 84, kIllegal;
+    }
+    return g_wcrtomb(s, c, nullptr);
+}
+
 const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("nl_langinfo", g_nl_langinfo),
     WINAPK_SHIM("nl_langinfo_l", g_nl_langinfo),
@@ -694,6 +749,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("wcstod", g_wcstod),
     WINAPK_SHIM("wcstof", g_wcstof),
     WINAPK_SHIM("wcstold", g_wcstold),
+    WINAPK_SHIM("mbrtoc32", g_mbrtowc),
+    WINAPK_SHIM("c32rtomb", g_wcrtomb),
+    WINAPK_SHIM("mbrtoc16", g_mbrtoc16),
+    WINAPK_SHIM("c16rtomb", g_c16rtomb),
     WINAPK_SHIM("wcpcpy", g_wcpcpy),
     WINAPK_SHIM("wcpncpy", g_wcpncpy),
     WINAPK_SHIM("wcsncat", g_wcsncat),
