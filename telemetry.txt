@@ -1,5 +1,7 @@
-STATUS: capturing (6s)
-UTC: 12:39:56
+STATUS: capturing (12s)
+UTC: 12:40:04
 --- pid ---
+2221
 --- capture lines ---
+0 /tmp/pool.tsv
 --- cap log ---
