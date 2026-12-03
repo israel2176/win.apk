@@ -1,0 +1,5 @@
+STATUS: redroid up, app installed, frida-server running
+UTC: 12:39:55
+--- pid ---
+--- capture lines ---
+--- cap log ---
