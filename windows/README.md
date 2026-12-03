@@ -3046,7 +3046,12 @@ every such change is listed here:
   attach. `com/google/android/gms/common/GooglePlayServicesUtilLight.java`:
   `isGooglePlayServicesAvailable(int, Context)`, the form R8 leaves when it
   reorders the parameters across an app's copy of play-services-basement
-  (eBay).
+  (eBay). `com/macapk/loader/AppClassLoader.java` (`oracleAnswersAppCopy`):
+  that class stands in for the app's own copy only when the copy declares no
+  non-private member ours lacks; an app whose R8 renamed the members gets its
+  own copy, as the rest of the GMS family (Baseus: its
+  GoogleApiAvailabilityLight read the version code as field `a`,
+  `NoSuchFieldError` at start; `GmsDeviceOracleTest`).
 - `runtime/java/com/macapk/dex/MethodSplitter.java` (`cloneableHandlers`),
   `Translator.java` (`emitHandlerClones`, `labelFor`): a handler copied into
   each part may hold a short forward branch to an instruction of its own

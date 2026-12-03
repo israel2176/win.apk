@@ -1237,6 +1237,102 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         return has;
     }
 
+    /** Per device oracle: whether ours stands in for the app's own copy. */
+    private final java.util.concurrent.ConcurrentHashMap<String, Boolean> oracleFits =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Whether our device oracle {@code dotted} can replace the app's own copy of
+     *  it: the app has none, or every non-private field and method of the app's
+     *  copy is in ours, with the same name, descriptor and static-ness. Ours
+     *  replaces the whole class, so a member the app's code may reach that ours
+     *  lacks is a NoSuchFieldError or NoSuchMethodError at the call. R8 renames
+     *  play-services-basement's members in an app that shrinks it whole
+     *  (Baseus 2.8.6.1: GOOGLE_PLAY_SERVICES_VERSION_CODE is `a`, a static field
+     *  its GoogleApiAvailabilityLight.<clinit> reads; isGooglePlayServicesAvailable
+     *  is `h`), and no list of names in ours can follow that. Such an app gets its
+     *  own copy, the GMS family's child-first rule, and with it the verdict its
+     *  own code reaches, as on a phone. Private members are not compared: only the
+     *  class itself calls them, and ours replaces the class. */
+    private boolean oracleAnswersAppCopy(String dotted) {
+        Boolean fits = oracleFits.get(dotted);
+        if (fits != null) return fits;
+        boolean result = true;
+        try {
+            byte[] app = macapkClassBytes(dotted);
+            if (app != null) {
+                byte[] ours;
+                try (java.io.InputStream in = AppClassLoader.class.getClassLoader()
+                        .getResourceAsStream(dotted.replace('.', '/') + ".class")) {
+                    ours = in == null ? null : in.readAllBytes();
+                }
+                if (ours != null) {
+                    java.util.Set<String> have = declaredMembers(ours, false);
+                    java.util.List<String> missing = new java.util.ArrayList<>();
+                    for (String m : declaredMembers(app, true)) {
+                        if (!have.contains(m)) missing.add(m);
+                    }
+                    if (!missing.isEmpty()) {
+                        result = false;
+                        NativeLog.i(TAG, "device oracle " + dotted + ": the app's own copy declares "
+                            + missing.size() + " member(s) ours has not (" + String.join(", ",
+                                missing.subList(0, Math.min(6, missing.size())))
+                            + (missing.size() > 6 ? ", ..." : "") + "), so the app's copy answers");
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            NativeLog.w(TAG, "device oracle " + dotted + ": the app's copy not read (" + t + "), ours answers");
+        }
+        oracleFits.put(dotted, result);
+        return result;
+    }
+
+    /** The fields and methods a class file declares, as "name:descriptor" with a
+     *  "static " prefix for a static one; without the private ones when
+     *  {@code skipPrivate}, and never the class initializer. */
+    static java.util.Set<String> declaredMembers(byte[] cls, boolean skipPrivate) throws IOException {
+        java.io.DataInputStream d = new java.io.DataInputStream(new java.io.ByteArrayInputStream(cls));
+        if (d.readInt() != 0xCAFEBABE) throw new IOException("not a class file");
+        d.readUnsignedShort();
+        d.readUnsignedShort();
+        int n = d.readUnsignedShort();
+        String[] utf8 = new String[n];
+        for (int i = 1; i < n; i++) {
+            int tag = d.readUnsignedByte();
+            switch (tag) {
+                case 1: utf8[i] = d.readUTF(); break;
+                case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18: d.readInt(); break;
+                case 5: case 6: d.readLong(); i++; break;
+                case 7: case 8: case 16: case 19: case 20: d.readUnsignedShort(); break;
+                case 15: d.readUnsignedByte(); d.readUnsignedShort(); break;
+                default: throw new IOException("constant pool tag " + tag);
+            }
+        }
+        d.readUnsignedShort();
+        d.readUnsignedShort();
+        d.readUnsignedShort();
+        int interfaces = d.readUnsignedShort();
+        for (int i = 0; i < interfaces; i++) d.readUnsignedShort();
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (int kind = 0; kind < 2; kind++) {  // fields, then methods
+            int count = d.readUnsignedShort();
+            for (int i = 0; i < count; i++) {
+                int access = d.readUnsignedShort();
+                String name = utf8[d.readUnsignedShort()];
+                String desc = utf8[d.readUnsignedShort()];
+                int attrs = d.readUnsignedShort();
+                for (int a = 0; a < attrs; a++) {
+                    d.readUnsignedShort();
+                    d.skipNBytes(d.readInt() & 0xFFFFFFFFL);
+                }
+                if ("<clinit>".equals(name)) continue;
+                if (skipPrivate && (access & 0x0002) != 0) continue;
+                out.add(((access & 0x0008) != 0 ? "static " : "") + name + ":" + desc);
+            }
+        }
+        return out;
+    }
+
     /** True when {@code dotted} belongs to a child-first GMS family (minus the
      *  assetpacks exclusion), OR to the unrelated-but-same-mechanism
      *  {@link #CHILD_FIRST_MISC_PREFIXES} set (legacy org.apache.http.*). See
@@ -1246,9 +1342,10 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         // DEVICE ORACLES answer a question about this device, so this device
         // answers them. See PARENT_FIRST_DEVICE_ORACLES for the admission rule
         // and for why the neighbouring GoogleApiAvailability* classes must NOT
-        // be added here.
+        // be added here. Unless the app's own copy has members ours lacks
+        // (oracleAnswersAppCopy): then the app's copy is the one it can link to.
         for (String c : PARENT_FIRST_DEVICE_ORACLES) {
-            if (dotted.equals(c)) return false;
+            if (dotted.equals(c)) return !oracleAnswersAppCopy(c);
         }
         // Keep our REAL local-delivery impl parent-first (do NOT let the app's
         // bundled play-asset-delivery copy shadow AssetPackManagerImpl).
