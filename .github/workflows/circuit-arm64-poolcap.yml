@@ -1,0 +1,114 @@
+name: circuit-arm64-poolcap
+# Capture Circuit Route Planner's pairip string pool on redroid ARM64 (shared pairip solution).
+# Circuit (com.underwood.route_optimiser) is arm64-only, so unlike Weather XL (#229, x86_64) it must
+# run on a native arm64 runner. The genuine pairip VM decodes a per-build pool into static String
+# fields at startup; on Win.apk that VM false-detonates (clone(220)/ENOSYS), so the fields stay null
+# (FirebaseInitProvider NPE). Here we run the EXACT same split APKs on a real arm64 kernel where the VM
+# decodes correctly, launch NORMALLY (decode never under a debugger), then hold the process alive with
+# frida NATIVE exit-hooks so the license check cannot kill it, and dump every non-null static String
+# field with `am dumpheap` + hprof_parse.py. The pool is committed to the circuit-pool branch (the
+# Win.apk machine's NetFree blocks Actions artifacts but not branch reads), and the Win.apk injector
+# (MACAPK_PAIRIP_INJECT_STRINGS) replays it so Circuit's pool is populated.
+on:
+  push:
+    branches: [ claude/circuit-arm64-poolcap ]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  poolcap:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture Circuit pairip string pool (redroid arm64, late frida attach)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -x; set +e
+          PKG=com.underwood.route_optimiser
+          A="adb -s 127.0.0.1:5555"
+          LIVE=/tmp/live
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
+          ( cd "$LIVE" && git config user.email "actions@github.com" && git config user.name "poolcap-ci" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
+          emit() {
+            { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
+              echo "--- pid ---"; $A shell pidof $PKG 2>&1 | tr -d '\r';
+              echo "--- capture lines ---"; wc -l /tmp/pool.tsv 2>/dev/null;
+              echo "--- cap log ---"; tail -25 /tmp/cap.log 2>/dev/null; } > "$LIVE/telemetry.txt"
+            ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:circuit-live ) || true
+          }
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip xz-utils python3-pip jq >/dev/null 2>&1
+          # frida native hooks only (its Java bridge is unreliable on redroid); arm64 server to match runner.
+          python3 -m pip install -q --break-system-packages frida-tools 2>&1 | tail -2
+          FVER=$(frida --version 2>/dev/null | tr -d '\r'); echo "frida core version: $FVER"
+          curl -sL --max-time 180 -o /tmp/fs.xz "https://github.com/frida/frida/releases/download/${FVER}/frida-server-${FVER}-android-arm64.xz" && unxz -f /tmp/fs.xz && ls -l /tmp/fs
+
+          # The EXACT split APKs the Win.apk machine runs (committed to this branch), pool matches byte-for-byte.
+          mkdir -p /tmp/cx && cp "$GITHUB_WORKSPACE/probe/circuit/"*.apk /tmp/cx/
+          ls -l /tmp/cx; sha256sum /tmp/cx/*.apk
+
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+          adb connect 127.0.0.1:5555
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
+            [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+          echo "boot_completed=$($A shell getprop sys.boot_completed | tr -d '\r')"
+          echo "abilist=$($A shell getprop ro.product.cpu.abilist | tr -d '\r')"
+          $A root 2>&1 | tr -d '\r'; sleep 3; adb connect 127.0.0.1:5555 >/dev/null 2>&1
+          $A install-multiple -r -i com.android.vending /tmp/cx/*.apk 2>&1 | tr -d '\r' | tail -3
+          echo "installed: $($A shell pm path $PKG 2>&1 | tr -d '\r' | head -6)"
+          LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
+          echo "launch component: $LC"
+
+          # frida-server as root, idle in the background. It does NOT touch the app until we attach.
+          $A push /tmp/fs /data/local/tmp/fs 2>&1 | tail -1
+          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/fs; nohup /data/local/tmp/fs >/dev/null 2>&1 &'"
+          sleep 4
+          echo "frida-server:"; $A shell "su 0 sh -c 'ps -A | grep -i fs'" 2>&1 | tr -d '\r' | head
+          frida-ps -U 2>&1 | head -3
+          emit "redroid up, app installed, frida-server running"
+
+          cp "$GITHUB_WORKSPACE/probe/block_exit.js" /tmp/block_exit.js
+          cp "$GITHUB_WORKSPACE/probe/block_exit.py" /tmp/block_exit.py
+          cp "$GITHUB_WORKSPACE/probe/hprof_parse.py" /tmp/hprof_parse.py
+          cp "$GITHUB_WORKSPACE/probe/hprof_methods.py" /tmp/hprof_methods.py
+          rm -f /tmp/wpid
+          $A shell am force-stop $PKG; $A shell logcat -c
+          ( for k in $(seq 1 25); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
+          EMPID=$!
+          BE_PKG=$PKG python3 /tmp/block_exit.py /tmp/block_exit.js 600 > /tmp/be.log 2>&1 &
+          BEPID=$!
+          for i in $(seq 1 15); do sleep 2; WPID=$(cat /tmp/wpid 2>/dev/null); APID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r'); echo "t=$((i*2))s wpid=$WPID alive=$APID"; done
+          echo "=== block_exit log ==="; cat /tmp/be.log
+          echo "=== logcat (pairip/firebase/exit) ==="; $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|underwood|route|licens|clone" | tail -30
+          APID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+          echo "dumpheap target pid=$APID"
+          if [ -n "$APID" ]; then
+            $A shell "su 0 am dumpheap $APID /data/local/tmp/pool.hprof" 2>&1 | tr -d '\r' | tail -2
+            sleep 5
+            $A shell "su 0 sh -c 'chmod 644 /data/local/tmp/pool.hprof; ls -l /data/local/tmp/pool.hprof'" 2>&1 | tr -d '\r'
+            $A pull /data/local/tmp/pool.hprof /tmp/pool.hprof 2>&1 | tr -d '\r' | tail -1
+            ls -l /tmp/pool.hprof
+            python3 /tmp/hprof_parse.py /tmp/pool.hprof /tmp/pool.tsv 2>&1 | tail -3 || echo "parse failed"
+            python3 /tmp/hprof_methods.py /tmp/pool.hprof /tmp/methods.tsv 2>&1 | tail -3 || echo "methods parse failed"
+          else
+            echo "app not alive; cannot dumpheap"
+          fi
+          kill $EMPID $BEPID 2>/dev/null; sleep 2
+          echo "=== pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
+          grep -iE "firebase|google|route|underwood" /tmp/pool.tsv 2>/dev/null | head -10
+
+          # Publish the captured pool to the orphan circuit-pool branch for the Win.apk injector.
+          RES=/tmp/res
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$RES"
+          ( cd "$RES" && git config user.email "actions@github.com" && git config user.name "poolcap-ci" && git checkout --orphan result && git rm -rf . >/dev/null 2>&1
+            mkdir -p pool
+            cp /tmp/pool.tsv pool/pool.tsv 2>/dev/null || echo "NO POOL" > pool/pool.tsv
+            cp /tmp/methods.tsv pool/methods.tsv 2>/dev/null || true
+            { echo "pkg=$PKG"; echo "utc=$(date -u +%FT%TZ)"; echo "frida=$FVER"; echo "pool_lines=$(wc -l < /tmp/pool.tsv 2>/dev/null)";
+              echo "apks:"; sha256sum /tmp/cx/*.apk; } > pool/MANIFEST.txt
+            git add -A && git commit -q -m "circuit pool $(date -u +%FT%TZ)" && git push -q -f origin result:circuit-pool ) || echo "publish failed"
+          echo "=== published to circuit-pool ==="

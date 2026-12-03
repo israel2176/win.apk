@@ -30,7 +30,8 @@ if (sc) {
   Interceptor.attach(sc, {
     onEnter: function (args) {
       var nr = args[0].toInt32();
-      if (nr === 231 || nr === 60) { send('BLOCKED syscall ' + nr); hang(); }
+      // x86_64: exit_group=231 exit=60 ; arm64: exit_group=94 exit=93
+      if (nr === 231 || nr === 60 || nr === 94 || nr === 93) { send('BLOCKED syscall ' + nr); hang(); }
     }
   });
   n++;

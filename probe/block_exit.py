@@ -2,9 +2,9 @@
 # Spawn Weather XL under frida (NATIVE hooks only -- the Java bridge is dead on redroid x86_64), install
 # block_exit.js to hang every process-exit path, resume, and stay attached so the hooks persist. Writes
 # the pid to /tmp/wpid so the workflow can `am dumpheap` the (now un-killable) live process. Issue #229.
-import sys, time, frida
+import os, sys, time, frida
 
-PKG = "com.exovoid.weather.app"
+PKG = os.environ.get("BE_PKG", "com.exovoid.weather.app")
 SCRIPT = sys.argv[1] if len(sys.argv) > 1 else "block_exit.js"
 WAIT = int(sys.argv[2]) if len(sys.argv) > 2 else 120
 
