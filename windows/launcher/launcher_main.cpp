@@ -36,8 +36,8 @@
 // behind a splash that stays until the runtime says its window is up
 // (WINAPK_READY_EVENT); if the app ends first the splash says so, with the
 // log. The app window size and orientation picked in the settings reach the
-// runtime as WINAPK_PHONE_SIZE. Apps open in landscape, the shape of a PC
-// screen, unless the settings say portrait; an app's details page turns one
+// runtime as WINAPK_PHONE_SIZE. Apps open in portrait, the shape of a phone,
+// unless the settings say landscape; an app's details page turns one
 // app the other way (library\<name>.orientation), and an app whose manifest
 // fixes its launched activity's orientation always gets that one.
 //
@@ -124,6 +124,7 @@
 #include "maintenance.h"
 #include "settings.h"
 #include "store_app.h"
+#include "third_party_stores.h"
 #include "update_signer.h"
 #include "updates.h"
 #include "../host/window_fit.h"
@@ -255,6 +256,11 @@ const wchar_t* tr(const wchar_t* en) {
          L"ממיר ברקע קוד ARM לקוד של המחשב, כדי שהאפליקציות ירוצו מהר יותר. פועל בעדיפות נמוכה."},
         {L"Report Google Play as the installer", L"דיווח על Google Play כמקור ההתקנה"},
         {L"Links", L"קישורים"},
+        {L"Open supported links in the app", L"פתיחת קישורים נתמכים באפליקציה"},
+        {L"Needs Win.apk's Chrome extension.", L"דורש את התוסף של Win.apk ל-Chrome."},
+        {L"Win.apk's Chrome extension", L"התוסף של Win.apk ל-Chrome"},
+        {L"Add it to Chrome once. It sends Win.apk only links of your apps' sites.", L"מוסיפים אותו ל-Chrome פעם אחת. הוא שולח ל-Win.apk רק קישורים של האתרים של האפליקציות שלך."},
+        {L"Get the extension", L"להתקנת התוסף"},
         {L"Open a link in its app", L"פתיחת קישור באפליקציה שלו"},
         {L"A link that opened in the browser instead of its app: paste it here.",
          L"קישור שנפתח בדפדפן במקום באפליקציה: מדביקים אותו כאן."},
@@ -449,19 +455,38 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Library", L"ספרייה"},
         {L"Store", L"חנות"},
         {L"Starting the Store…", L"מפעיל את החנות…"},
+        // Third-party stores (third_party_stores.h)
+        {L"OgenPlay", L"עוגן פליי"},
+        {L"Stores", L"חנויות"},
+        {L"Starting the store…", L"מפעיל את החנות…"},
+        {L"{0} as a store", L"{0} כחנות"},
+        {L"Shows {0} in the pane and lets it install apps. Anyone can publish apps in it, and they are not checked "
+         L"as in Google Play.",
+         L"מציג את {0} בחלונית ומאפשר לה להתקין אפליקציות. כל אחד יכול להעלות אליה אפליקציות, והן לא נבדקות "
+         L"כמו ב-Google Play."},
+        {L"Turn on {0}?", L"להפעיל את {0}?"},
+        {L"Apps from unknown sources can put your PC and data at risk. Install from {0} only apps you trust.", L"אפליקציות ממקורות לא מוכרים עלולות לסכן את המחשב ואת הנתונים שלך. כדאי להתקין מ-{0} רק אפליקציות שסומכים עליהן."},
+        {L"Turn on", L"הפעלה"},
+        {L"Get {0}", L"השגת {0}"},
+        {L"Download {0} from its site and open the file: Win.apk installs it and shows it here. Only the copy "
+         L"its developer signed is shown.",
+         L"מורידים את {0} מהאתר שלה ופותחים את הקובץ: Win.apk מתקין אותה ומציג אותה כאן. רק העותק שהמפתח "
+         L"שלה חתם עליו מוצג."},
+        {L"Open its site", L"פתיחת האתר"},
+        {L"This copy of {0} is not signed by its developer, so Win.apk does not show it as a store.",
+         L"העותק הזה של {0} לא חתום על ידי המפתח שלה, ולכן Win.apk לא מציג אותו כחנות."},
+        {L"{0} closed", L"{0} נסגרה"},
+        {L"{0} didn't start", L"{0} לא נפתחה"},
+        {L"Open {0}", L"פתיחת {0}"},
+        {L"{0} opened in its own window.", L"{0} נפתחה בחלון נפרד."},
+        {L"{0} asks to install it. It asks for: {1}.", L"{0} מבקשת להתקין אותה. היא מבקשת: {1}."},
+        {L"{0} asks to install another app right after the last one.",
+         L"{0} מבקשת להתקין אפליקציה נוספת מיד אחרי הקודמת."},
+        {L"{0} asks to install it. Who signed it could not be checked.",
+         L"{0} מבקשת להתקין אותה. לא ניתן לבדוק מי חתם עליה."},
         // The install helper (helper_main): an app asks to replace another with another developer's copy
-        {L"{0} asks to replace it with a copy signed by another developer than the installed {1}. It would get the "
-         L"app's data, sign-ins included. A phone does not install it over the app. Replace only if you trust where "
-         L"the copy came from.",
-         L"{0} מבקשת להחליף אותה בעותק שחתום על ידי מפתח אחר מזה של {1} המותקנת. הוא יקבל את הנתונים של "
-         L"האפליקציה, כולל ההתחברויות. טלפון לא מתקין אותו מעל האפליקציה. כדאי להחליף רק אם העותק הגיע ממקור "
-         L"שסומכים עליו."},
-        {L"{0} asks to replace it with a file whose signature does not verify, so who made it is not known. It would "
-         L"get the data of the installed {1}, sign-ins included. A phone does not install it. Replace only if you "
-         L"trust where the file came from.",
-         L"{0} מבקשת להחליף אותה בקובץ שהחתימה שלו לא מאומתת, ולכן לא ידוע מי יצר אותו. הוא יקבל את הנתונים "
-         L"של {1} המותקנת, כולל ההתחברויות. טלפון לא מתקין אותו. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים "
-         L"עליו."},
+        {L"Package conflicts with the installed {1}: it's signed by another developer. It would get all of {1}'s data.", L"החבילה מתנגשת עם {1} המותקנת, כי היא חתומה על ידי מפתח אחר. היא תקבל את כל הנתונים של {1}."},
+        {L"Package isn't signed, so its maker is unknown. It would get all of {1}'s data.", L"החבילה לא חתומה, ולכן לא ידוע מי יצר אותה. היא תקבל את כל הנתונים של {1}."},
         {L"Not installed: it is an older version than the installed {0}.",
          L"לא הותקנה: זו גרסה ישנה יותר מ-{0} המותקנת."},
         {L"Getting the Store…", L"מוריד את החנות…"},
@@ -541,8 +566,7 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Allow {0} to display over other apps?", L"לאפשר ל-{0} להציג מעל אפליקציות אחרות?"},
         {L"Close", L"סגירה"},
         {L"Notification access", L"גישה להתראות"},
-        {L"Win.apk can't give {0} notification access. Windows has no feed of other apps' notifications for an Android app to read.",
-         L"Win.apk לא יכולה לתת ל-{0} גישה להתראות. ב-Windows אין זרם התראות של אפליקציות אחרות שאפליקציית Android תוכל לקרוא."},
+        {L"Notification access isn't available on Windows.", L"גישה להתראות לא זמינה ב-Windows."},
         {L"Accessibility", L"נגישות"},
         {L"Win.apk can't run {0} as an accessibility service. There is no Android accessibility framework on Windows for it to observe or act through.",
          L"Win.apk לא יכולה להריץ את {0} כשירות נגישות. ב-Windows אין מסגרת נגישות של Android שדרכה יוכל לצפות או לפעול."},
@@ -583,10 +607,7 @@ const wchar_t* tr(const wchar_t* en) {
          L"ל-{0} אין מסך שנפתח ממסך הבית, ולכן גם בטלפון אין לה סמל. אלה המסכים שאפליקציות אחרות יכולות לפתוח; "
          L"המסך שייבחר ייפתח מעכשיו, ואפשר לשנות אותו בפרטי האפליקציה."},
         {L"{0} cannot be opened", L"לא ניתן לפתוח את {0}"},
-        {L"It has no screen to open from a launcher, and none that other apps may open. It works for other apps "
-         L"(as a plug-in or a service), which open it themselves.",
-         L"אין לה מסך שנפתח ממסך הבית, ואף מסך שאפליקציות אחרות רשאיות לפתוח. היא פועלת בשביל אפליקציות אחרות "
-         L"(כתוסף או כשירות), והן פותחות אותה בעצמן."},
+        {L"This app has no screen of its own.", L"לאפליקציה הזו אין מסך משלה."},
         {L"OK", L"אישור"},
         {L"Screen it opens", L"המסך שנפתח"},
         {L"Asked when it opens", L"ייבחר בעת הפתיחה"},
@@ -598,7 +619,7 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Cancelled", L"בוטלה"},
         {L"Close {0} first, then install it again.", L"יש לסגור קודם את {0}, ואז להתקין אותה שוב."},
         {L"Close {0} first, then remove it.", L"יש לסגור קודם את {0}, ואז להסיר אותה."},
-        {L"Closes the app at once, as Force stop does on a phone.", L"סוגר את האפליקציה מיד, כמו \"עצירה בכפייה\" בטלפון."},
+        {L"If you force stop the app, it may misbehave.", L"אם תאלץ עצירה של האפליקציה, ייתכן שהיא לא תפעל כראוי."},
         {L"Run files  ·  {0}", L"קבצי ההרצה  ·  {0}"},
         {L"What Win.apk prepared to run the app: {0}", L"מה ש-Win.apk הכינה כדי להריץ את האפליקציה: {0}"},
         {L"Copy details", L"העתקת הפרטים"},
@@ -608,20 +629,12 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Open report", L"פתיחת דיווח"},
         {L"Check whether it was already reported", L"בדיקה אם הבעיה כבר דווחה"},
         {L"Opens a GitHub issue with the app's details and log", L"פותח דיווח ב-GitHub עם פרטי האפליקציה והיומן"},
-        {L"A GitHub form opens with the version and system details and the log's error lines filled in, with your "
-         L"user name taken out; look them over before you post. The whole log is selected in its folder for you to "
-         L"attach; nothing is sent automatically.",
-         L"ייפתח טופס ב-GitHub עם פרטי הגרסה והמערכת ושורות השגיאה מהיומן, בלי שם המשתמש שלך; כדאי לעבור עליהן לפני "
-         L"הפרסום. היומן המלא יסומן בתיקייה לצירוף; שום דבר לא נשלח אוטומטית."},
+        {L"A GitHub form opens with the version and errors (you can review it before posting).", L"ייפתח טופס ב-GitHub עם פרטי הגרסה והשגיאות (אפשר לעבור עליו לפני השליחה)."},
         {L"Couldn't install", L"ההתקנה נכשלה"},
         {L"This app is built only for 32-bit ARM, which Win.apk cannot run. Download its x86_64 or arm64-v8a build.",
          L"האפליקציה הזו בנויה רק לארם 32 ביט, ו-Win.apk לא יכול להריץ אותה. הורד את הגרסה שלה ל-x86_64 או ל-arm64-v8a."},
-        {L"This app has code only for {0}, which Win.apk cannot run. Download its x86_64 or arm64-v8a build.",
-         L"לאפליקציה הזו יש קוד רק ל-{0}, ו-Win.apk לא יכול להריץ אותו. הורד את הגרסה שלה ל-x86_64 או ל-arm64-v8a."},
-        {L"This file is only a part of an app. Install the app's whole bundle (.apkm, .xapk or .apks), or all of its "
-         L".apk files together.",
-         L"הקובץ הזה הוא רק חלק מאפליקציה. יש להתקין את החבילה המלאה של האפליקציה (‎.apkm, ‎.xapk או ‎.apks), או את כל "
-         L"קובצי ה-‎.apk‎ שלה יחד."},
+        {L"App not installed as app isn't compatible with this PC (it's built only for {0}).", L"האפליקציה לא הותקנה כי היא לא תואמת למחשב הזה (היא בנויה רק ל-{0})."},
+        {L"App not installed as the package is incomplete. Install all its files together.", L"האפליקציה לא הותקנה כי החבילה חסרה. יש להתקין את כל הקבצים שלה יחד."},
         {L"This app comes in parts, and some are missing. Install the app's whole bundle (.apkm, .xapk or .apks), or "
          L"all of its .apk files together.",
          L"האפליקציה הזו מורכבת מכמה חלקים, וחלק מהם חסרים. יש להתקין את החבילה המלאה של האפליקציה (‎.apkm, ‎.xapk או "
@@ -681,13 +694,13 @@ const wchar_t* tr(const wchar_t* en) {
         {L"The install was cancelled. The app stays as it was.", L"ההתקנה בוטלה. האפליקציה נשארת כפי שהייתה."},
         {L"They're in the Start menu.", L"הן בתפריט התחל."},
         {L"This app has no permissions to set.", L"לאפליקציה הזו אין הרשאות להגדיר."},
-        {L"This file has no code for PCs. Install the full bundle (.apkm, .xapk or .apks) that includes the arm64-v8a part.", L"בקובץ הזה אין קוד למחשב. יש להתקין את החבילה המלאה (‎.apkm, ‎.xapk או ‎.apks) שכוללת את החלק arm64-v8a."},
+        {L"App not installed as app isn't compatible with this PC. Install the full bundle (.apkm, .xapk or .apks).", L"האפליקציה לא הותקנה כי היא לא תואמת למחשב הזה. יש להתקין את החבילה המלאה (‎.apkm, ‎.xapk או ‎.apks)."},
         {L"This log is written the next time the app is opened or installed.", L"היומן ייכתב בפעם הבאה שהאפליקציה תיפתח או תותקן."},
         {L"Troubleshooting", L"פתרון בעיות"},
         {L"Turning a permission off closes {0}.", L"כיבוי הרשאה סוגר את {0}."},
-        {L"What was not installed yet is left out. An app that was being updated stays as it was.", L"מה שעוד לא הותקן לא יותקן. אפליקציה שהייתה באמצע עדכון נשארת כפי שהייתה."},
+        {L"Installs that haven't started will be canceled.", L"התקנות שעוד לא התחילו יבוטלו."},
         {L"Win.apk could not convert this app. See the log for details.", L"Win.apk לא הצליחה להמיר את האפליקציה. פרטים נוספים ביומן."},
-        {L"Win.apk could not copy this file into its library. Check that the disk has free space, then try again.", L"Win.apk לא הצליחה להעתיק את הקובץ לספרייה שלה. בדוק שיש מקום פנוי בדיסק ונסה שוב."},
+        {L"App not installed. There may not be enough free space.", L"האפליקציה לא הותקנה. ייתכן שאין מספיק מקום פנוי."},
         {L"Win.apk could not start its runtime. See the log for details.", L"Win.apk לא הצליחה להפעיל את סביבת ההרצה שלה. פרטים נוספים ביומן."},
         {L"A part of Win.apk is missing or does not load. Install Win.apk again.", L"חלק מ־Win.apk חסר או לא נטען. התקן את Win.apk מחדש."},
         {L"Win.apk still asks you before each app it installs.", L"Win.apk עדיין תשאל אותך לפני כל אפליקציה שתותקן."},
@@ -998,14 +1011,14 @@ const PhonePreset kPhonePresets[] = {
     {L"800 × 1280  (10\" tablet)", 800, 1280},
 };
 
-// The orientation apps open in. The settings' default is landscape, the
-// shape of a PC screen: `Landscape` absent means landscape (earlier versions
-// opened portrait, so an explicit 0 from them still means portrait). An app can be
+// The orientation apps open in. The settings' default is portrait, the shape
+// of a phone, which is what an app is laid out for: `Landscape` absent means
+// portrait (a 1 the settings wrote still means landscape). An app can be
 // turned the other way on its own, and an app whose manifest fixes the
 // orientation of its launched activity gets that whatever was picked.
 enum Orientation { kOrientUnset = -1, kPortrait = 0, kLandscape = 1 };
 
-bool landscape_default() { return setting(L"Landscape", 1) != 0; }
+bool landscape_default() { return setting(L"Landscape", 0) != 0; }
 
 std::vector<std::string> package_of(const std::wstring& name);
 
@@ -1561,6 +1574,182 @@ bool app_takes_link(const App& app, const std::wstring& url, bool* unreachable =
     return code == 0;
 }
 
+// ---- The browser extension's native messaging host (app_links.h) ----
+
+// Settings > Links' switch (and the installer's Tasks page): off until turned on.
+bool browser_links_on() { return setting(L"BrowserAppLinks", 0) != 0; }
+
+// The links the extension holds: every app's, less those of a domain whose site said it does not vouch for
+// that app (al::refused_domains).
+std::vector<al::Link> browser_links() {
+    std::vector<al::Link> out;
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);  // 100 ns since 1601: the cache's epoch milliseconds
+    const int64_t now =
+        static_cast<int64_t>(((static_cast<uint64_t>(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ull) /
+                             10000);
+    for (const App& app : library()) {
+        const std::vector<std::string> pkg = package_of(app.name);
+        if (pkg.empty() || system_package(pkg[0])) continue;
+        const std::vector<std::string> refused =
+            al::refused_domains(read_text(outside_verdicts() / utf8_to_wide(pkg[0] + ".properties")), now);
+        for (const al::Link& l : al::parse_hosts_file(read_text(applinks_file(app.name)))) {
+            if (std::find(refused.begin(), refused.end(), al::verify_domain(l.host)) != refused.end()) continue;
+            if (std::find(out.begin(), out.end(), l) == out.end()) out.push_back(l);
+        }
+    }
+    return out;
+}
+
+// Where the browser finds the host: its manifest, in the data folder (always writable), named in the
+// browsers' NativeMessagingHosts keys under HKCU.
+fs::path browser_host_manifest() { return data_dir() / L"browser" / L"com.winapk.applinks.json"; }
+const wchar_t* const kBrowserHostKeys[] = {
+    L"Software\\Google\\Chrome\\NativeMessagingHosts\\com.winapk.applinks",
+    L"Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.winapk.applinks",
+};
+
+// The browsers know the host while the switch is on, and only then. Written again at every start, so an
+// update or a moved install points them at this Win.apk.exe.
+void register_browser_host(bool on) {
+    std::error_code ec;
+    if (!on) {
+        for (const wchar_t* k : kBrowserHostKeys) RegDeleteKeyW(HKEY_CURRENT_USER, k);
+        fs::remove(browser_host_manifest(), ec);
+        return;
+    }
+    fs::create_directories(browser_host_manifest().parent_path(), ec);
+    const std::string text = al::host_manifest(wide_to_utf8(exe_path().wstring()),
+                                               al::allowed_origins(_wgetenv(L"WINAPK_APPLINKS_DEV") &&
+                                                                   wcscmp(_wgetenv(L"WINAPK_APPLINKS_DEV"), L"1") == 0));
+    {
+        std::ofstream f(browser_host_manifest(), std::ios::binary | std::ios::trunc);
+        f << text;
+    }
+    const std::wstring path = browser_host_manifest().wstring();
+    for (const wchar_t* k : kBrowserHostKeys) {
+        RegSetKeyValueW(HKEY_CURRENT_USER, k, nullptr, REG_SZ, path.c_str(),
+                        static_cast<DWORD>((path.size() + 1) * sizeof(wchar_t)));
+    }
+}
+
+// The extension's page in the store of the user's default browser (Edge Add-ons for Edge, else the Chrome
+// Web Store), where it is one "Add" away; the user guide's section while it is not published yet.
+void open_extension_page() {
+    wchar_t buf[128] = {};
+    DWORD size = sizeof(buf);
+    const bool edge =
+        RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice",
+                     L"ProgId", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS &&
+        _wcsnicmp(buf, L"MSEdge", 6) == 0;
+    std::wstring url;
+    if (edge && *al::kEdgeStoreId) {
+        url = L"https://microsoftedge.microsoft.com/addons/detail/" + utf8_to_wide(al::kEdgeStoreId);
+    } else if (*al::kChromeStoreId) {
+        url = L"https://chromewebstore.google.com/detail/" + utf8_to_wide(al::kChromeStoreId);
+    } else if (*al::kEdgeStoreId) {
+        url = L"https://microsoftedge.microsoft.com/addons/detail/" + utf8_to_wide(al::kEdgeStoreId);
+    } else {
+        url = L"https://github.com/israel2176/win.apk/blob/main/docs/USER_GUIDE.md#links-to-apps";
+    }
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// The apps installed before AppMeta wrote applinks.txt get it now (winapk-runtime --app-links <apk> hosts),
+// one at a time, at low priority, when the switch is on. One that fails is tried at the next start.
+DWORD WINAPI applinks_backfill_thread(void*) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    std::error_code ec;
+    for (const App& app : library()) {
+        if (fs::exists(applinks_file(app.name), ec) || system_app(app.name)) continue;
+        HANDLE p = start_runtime(L"--app-links \"" + app.apk.wstring() + L"\" hosts \"" + app_dir(app.name).wstring() +
+                                     L"\"",
+                                 logs_dir() / L"applinks-backfill.log");
+        if (p) wait_exit(p);
+    }
+    return 0;
+}
+
+// The browser's messages: a 32-bit length in the machine's order, then that much UTF-8 JSON.
+bool read_exact(HANDLE h, void* buf, DWORD n) {
+    auto* p = static_cast<char*>(buf);
+    while (n > 0) {
+        DWORD got = 0;
+        if (!ReadFile(h, p, n, &got, nullptr) || got == 0) return false;
+        p += got;
+        n -= got;
+    }
+    return true;
+}
+
+bool read_browser_message(std::string* msg) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    uint32_t len = 0;
+    if (!read_exact(in, &len, sizeof(len)) || len > al::kMaxMessage) return false;
+    msg->assign(len, '\0');
+    return len == 0 || read_exact(in, &(*msg)[0], len);
+}
+
+void write_browser_message(const std::string& json) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    const uint32_t len = static_cast<uint32_t>(json.size());
+    DWORD n = 0;
+    WriteFile(out, &len, sizeof(len), &n, nullptr);
+    WriteFile(out, json.data(), len, &n, nullptr);
+}
+
+// Opens the app with the link: Win.apk.exe --run <app> --view <url>, which the library's process takes if
+// there is one (forward_to_running). A process of its own, out of the browser's job: the browser ends this
+// host once it has its answer, and must not end the app with it.
+bool open_app_with_link(const App& app, const std::wstring& url) {
+    std::wstring cmd = L"\"" + exe_path().wstring() + L"\" --run \"" + app.apk.wstring() + L"\" --view \"" + url + L"\"";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_BREAKAWAY_FROM_JOB, nullptr,
+                             root().c_str(), &si, &pi);
+    if (!ok) ok = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, root().c_str(), &si, &pi);
+    if (!ok) return false;
+    AllowSetForegroundWindow(pi.dwProcessId);  // the browser had the foreground: the app takes it from here
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+std::string browser_reply(const std::string& msg) {
+    std::string type;
+    al::json_string_member(msg, "type", &type);
+    if (type == "hosts") {
+        const bool on = browser_links_on();
+        return al::hosts_reply(on, on ? browser_links() : std::vector<al::Link>{});
+    }
+    if (type == "open") {
+        std::string url;
+        if (!browser_links_on() || !al::json_string_member(msg, "url", &url)) return "{\"opened\":false}";
+        const std::string host = al::host_of(url);
+        // A URL the browser sends is percent-encoded: a quote or a control character in it is not one.
+        const bool plain = url.size() < 8192 && std::none_of(url.begin(), url.end(), [](char c) {
+                               return c == '"' || static_cast<unsigned char>(c) < 0x20;
+                           });
+        if (host.empty() || !plain) return "{\"opened\":false}";
+        const std::wstring wurl = utf8_to_wide(url);
+        for (const App& app : library()) {
+            if (system_app(app.name) || !al::any_covers(host, declared_links(app))) continue;
+            if (app_takes_link(app, wurl) && open_app_with_link(app, wurl))
+                return "{\"opened\":true,\"app\":" + al::json_quote(wide_to_utf8(app.label)) + "}";
+        }
+        return "{\"opened\":false}";
+    }
+    return "{\"error\":\"unknown message\"}";
+}
+
+// Win.apk.exe chrome-extension://<id>/: the browser's host, until the browser closes its end.
+int browser_host_main() {
+    std::string msg;
+    while (read_browser_message(&msg)) write_browser_message(browser_reply(msg));
+    return 0;
+}
+
 bool app_running(const std::wstring& name);
 
 // Where a run of the app logs: logs\run-<name>.log, the run before it kept as run-<name>.1.log.
@@ -1808,6 +1997,7 @@ void cancel_install(const std::wstring& name) {
 
 void write_registry();
 fs::path registry_apk(const std::string& pkg);
+void set_installer_of_record(const std::string& pkg, const std::string& installer);
 
 // The system broker (winapk-runtime --system, with Google services on) plays Android's system_server, and
 // learns a package as PackageManagerService does: at the commit. Each install, update and removal tells it
@@ -2938,7 +3128,7 @@ std::unique_ptr<Gdiplus::Font> glyph_font(float size) {
 constexpr wchar_t kGlyphSettings[] = L"\uE713", kGlyphDownload[] = L"\uE896", kGlyphSearch[] = L"\uE721",
                   kGlyphChevron[] = L"\uE70D", kGlyphCheck[] = L"\uE73E", kGlyphError[] = L"\uE783",
                   kGlyphClock[] = L"\uE823", kGlyphStop[] = L"\uE71A", kGlyphLibrary[] = L"\uE8F1",
-                  kGlyphStore[] = L"\uE719", kGlyphAdd[] = L"\uE710",
+                  kGlyphStore[] = L"\uE719", kGlyphShop[] = L"\uE7BF", kGlyphAdd[] = L"\uE710",
                   kGlyphClear[] = L"\uE894", kGlyphLog[] = L"\uE8A5", kGlyphPackage[] = L"\uE7B8",
                   kGlyphChevronUp[] = L"\uE70E", kGlyphBack[] = L"\uE72B", kGlyphForward[] = L"\uE72A",
                   kGlyphContact[] = L"\uE77B", kGlyphPlay[] = L"\uE768", kGlyphInfo[] = L"\uE946",
@@ -3251,8 +3441,10 @@ bool g_drag_over = false, g_tracking = false;
 bool g_focus_visible = false;  // the selection was reached with the keyboard: it shows a focus ring
 
 // The library's grid, a page (Settings, an app's details, the Google services setup), or an app shown in the window
-// (the Store, Google Play).
-enum View { kLibraryView, kStoreView, kSettingsView, kAppView, kGmsSetupView, kPlayView } g_view = kLibraryView;
+// (the Store, Google Play, a third-party store: kExtraStoreView shows kThirdPartyStores[g_extra]).
+enum View { kLibraryView, kStoreView, kSettingsView, kAppView, kGmsSetupView, kPlayView, kExtraStoreView } g_view =
+    kLibraryView;
+size_t g_extra = 0;  // the third-party store kExtraStoreView shows
 void set_view(View view);
 bool g_setup_from_settings = false;      // the Google services setup was opened from Settings (it goes back there)
 std::set<std::wstring> g_setup_names;    // installs the setup page started: system components, never a tile
@@ -3271,6 +3463,20 @@ struct Embedded {
 };
 Embedded g_store_app{kStoreView, L"Store", L"Starting the Store…"};
 Embedded g_play{kPlayView, L"Google Play", L"Starting Google Play…"};
+// The third-party stores, one each, in kThirdPartyStores' order (third_party_stores.h).
+Embedded g_extras[winapk::launcher::kThirdPartyStoreCount] = {
+    {kExtraStoreView, winapk::launcher::kThirdPartyStores[0].name, L"Starting the store…"}};
+static_assert(winapk::launcher::kThirdPartyStoreCount == 1, "one g_extras initializer per store");
+
+// Every app that can be shown in the window.
+std::vector<Embedded*> all_embedded() {
+    std::vector<Embedded*> out{&g_store_app, &g_play};
+    for (Embedded& e : g_extras) out.push_back(&e);
+    return out;
+}
+bool extra_store_on(size_t i);
+void open_extra_store(size_t i);
+const App* extra_store_app(size_t i, bool check, bool* wrong = nullptr);
 
 // Where getting and updating the Store's app stands (store_app.h). The library's thread only.
 winapk::launcher::StoreSetup g_store_setup;
@@ -3280,7 +3486,15 @@ winapk::launcher::StoreSetup g_store_setup;
 // or its log.
 enum HitKind { kHitNone, kHitNav, kHitAdd, kHitTile, kHitThumb, kHitTrack, kHitRetry, kHitInfoClose, kHitInfoLink,
                kHitBack, kHitPage, kHitAccount, kHitPanelOpen, kHitPanelLog };
-enum NavItem { kNavLibrary, kNavStore, kNavSettings, kNavPlay, kNavCount };
+// kNavExtra + i: the third-party store i, while it is on.
+enum NavItem : int {
+    kNavLibrary,
+    kNavStore,
+    kNavSettings,
+    kNavPlay,
+    kNavExtra,
+    kNavCount = kNavExtra + static_cast<int>(winapk::launcher::kThirdPartyStoreCount)
+};
 struct Hit {
     HitKind kind = kHitNone;
     int tile = -1;
@@ -3529,7 +3743,13 @@ void compute_layout() {
     g_l.rail = RectF(0, 0, rail_w, H);
     const float item_h = px(36), item_w = rail_w - px(16);
     for (int i = 0; i < 2; ++i) g_l.nav[i] = RectF(px(8), px(60) + i * (item_h + px(4)), item_w, item_h);
-    g_l.nav[kNavPlay] = google_services_on() ? RectF(px(8), px(60) + 2 * (item_h + px(4)), item_w, item_h) : RectF();
+    int row = 2;
+    g_l.nav[kNavPlay] = google_services_on() ? RectF(px(8), px(60) + row++ * (item_h + px(4)), item_w, item_h) : RectF();
+    // A third-party store under them while it is on.
+    for (size_t i = 0; i < winapk::launcher::kThirdPartyStoreCount; ++i) {
+        g_l.nav[kNavExtra + i] =
+            extra_store_on(i) ? RectF(px(8), px(60) + row++ * (item_h + px(4)), item_w, item_h) : RectF();
+    }
     g_l.nav[kNavSettings] = RectF(px(8), g_l.rail.GetBottom() - px(12) - item_h, item_w, item_h);
     // The Google account above Settings, at the pane's foot, where the Microsoft Store keeps the profile: only
     // its picture, a square the items' height (the address is its tooltip), where the items' glyphs are.
@@ -3658,7 +3878,7 @@ Hit hit_test(float x, float y) {
         if (contains(g_l.content, x, y)) return {kHitPage, -1};
         return {};
     }
-    if (g_view == kPlayView || g_view == kStoreView) return panel_hit(x, y);
+    if (g_view == kPlayView || g_view == kStoreView || g_view == kExtraStoreView) return panel_hit(x, y);
     if (contains(g_l.add, x, y)) return {kHitAdd, -1};
     if (!contains(g_l.grid, x, y)) return {};
     if (empty_library()) return {};
@@ -3690,17 +3910,20 @@ void paint_rail(Graphics& g) {
         const wchar_t* glyph;
         const wchar_t* label;
     };
-    const Item items[] = {{kGlyphLibrary, L"Library"}, {kGlyphStore, L"Store"}, {kGlyphSettings, L"Settings"},
-                          {kGlyphPlay, L"Google Play"}};
+    Item items[kNavCount] = {{kGlyphLibrary, L"Library"}, {kGlyphStore, L"Store"}, {kGlyphSettings, L"Settings"},
+                             {kGlyphPlay, L"Google Play"}};
+    for (size_t s = 0; s < winapk::launcher::kThirdPartyStoreCount; ++s)
+        items[kNavExtra + s] = {kGlyphShop, winapk::launcher::kThirdPartyStores[s].name};
     for (int i = 0; i < kNavCount; ++i) {
         const RectF& it = g_l.nav[i];
-        if (it.Width <= 0) continue;  // Google Play while Google services are off
+        if (it.Width <= 0) continue;  // Google Play while Google services are off, a third-party store while off
         // The setup page belongs to Google Play when that opened it, and to Settings when its switch did.
         const bool setup = g_view == kGmsSetupView;
         const bool on = (i == kNavLibrary && (g_view == kLibraryView || g_view == kAppView)) ||
                         (i == kNavStore && g_view == kStoreView) ||
                         (i == kNavSettings && (g_view == kSettingsView || (setup && g_setup_from_settings))) ||
-                        (i == kNavPlay && ((setup && !g_setup_from_settings) || g_view == kPlayView));
+                        (i == kNavPlay && ((setup && !g_setup_from_settings) || g_view == kPlayView)) ||
+                        (i >= kNavExtra && g_view == kExtraStoreView && g_extra == static_cast<size_t>(i - kNavExtra));
         const bool hot = g_hot.kind == kHitNav && g_hot.tile == i;
         if (on || hot) fill_round(g, it, px(kRadiusControl), mix(g_t.bg, g_t.text, on ? 0.07f : 0.04f));
         if (on) fill_round(g, RectF(it.X, it.Y + (it.Height - px(16)) / 2, px(3), px(16)), px(1.5f), g_t.accent);
@@ -3942,6 +4165,7 @@ void paint_page(Graphics& g);
 
 void paint_play(Graphics& g);
 void paint_store(Graphics& g);
+void paint_extra_store(Graphics& g);
 
 void paint_main(Graphics& g, float, float) {
     g.Clear(g_t.bg);
@@ -3953,6 +4177,8 @@ void paint_main(Graphics& g, float, float) {
         paint_play(g);
     } else if (g_view == kStoreView) {
         paint_store(g);
+    } else if (g_view == kExtraStoreView) {
+        paint_extra_store(g);
     } else {
         paint_toolbar(g);
         paint_grid(g);
@@ -3964,8 +4190,9 @@ void paint_main(Graphics& g, float, float) {
 // Only what spins: an install's veil, the Store being set up, the Store or Google Play starting. A running app's
 // badge is still, and its starting window keeps its own timer, so a run alone repaints nothing.
 void update_timer() {
-    if (any_pending() || g_store_setup.busy() || g_store_app.state == Embedded::kStarting ||
-        g_play.state == Embedded::kStarting) {
+    bool starting = false;
+    for (const Embedded* e : all_embedded()) starting = starting || e->state == Embedded::kStarting;
+    if (any_pending() || g_store_setup.busy() || starting) {
         SetTimer(g_main, kAnimTimer, 16, nullptr);
     }
     else KillTimer(g_main, kAnimTimer);
@@ -4684,9 +4911,7 @@ void report_problem(HWND parent, const std::wstring& name, const std::wstring& l
                                 url_escape(L"is:issue is:open \"" + (package.empty() ? label : package) + L"\"");
     Prompt p;
     p.question = fmt(L"Report a problem with {0}", {label});
-    p.note = tr(L"A GitHub form opens with the version and system details and the log's error lines filled in, with "
-                L"your user name taken out; look them over before you post. The whole log is selected in its folder "
-                L"for you to attach; nothing is sent automatically.");
+    p.note = tr(L"A GitHub form opens with the version and errors (you can review it before posting).");
     p.link = tr(L"Check whether it was already reported");
     p.on_link = [search] { ShellExecuteW(nullptr, L"open", search.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
     p.buttons = {{IDOK, tr(L"Open report")}, {IDCANCEL, tr(L"Cancel")}};
@@ -5039,8 +5264,7 @@ bool choose_activity(const App& app, const std::vector<StartableActivity>& list,
     p.caption = app.label;
     if (list.empty()) {
         p.question = fmt(L"{0} cannot be opened", {app.label});
-        p.note = tr(L"It has no screen to open from a launcher, and none that other apps may open. It works for other "
-                    L"apps (as a plug-in or a service), which open it themselves.");
+        p.note = tr(L"This app has no screen of its own.");
         p.buttons = {{IDOK, tr(L"OK")}};
         run_dialog(p, owner());
         return false;
@@ -6015,6 +6239,17 @@ std::map<std::string, std::string> apk_facts(const fs::path& apk, const fs::path
     std::wstring text;
     run_runtime_captured(L"--verify-apk " + gms_arg(apk.wstring()), &text, log);
     return facts_of(text);
+}
+
+// Whether `apk` is the third-party store `s` as its developer signed it: its package, a signature that verifies,
+// and the store's certificate among the signers.
+bool is_store_copy(const winapk::launcher::ThirdPartyStore& s, const fs::path& apk, const fs::path& log) {
+    const auto f = apk_facts(apk, log);
+    auto get = [&f](const char* k) {
+        const auto it = f.find(k);
+        return it == f.end() ? std::string() : it->second;
+    };
+    return get("PACKAGE") == s.package && get("VERIFIED") == "1" && winapk::launcher::signed_by(get("SIGNER"), s.signer);
 }
 
 // ---- a file the user opened, read before its install ----
@@ -7112,7 +7347,7 @@ HWND embedded_window(const Embedded& e) { return e.panel ? GetWindow(e.panel, GW
 
 // The app in the window that runs as `name`, or null.
 Embedded* embedded_of(const std::wstring& name) {
-    for (Embedded* e : {&g_store_app, &g_play}) {
+    for (Embedded* e : all_embedded()) {
         if (!e->name.empty() && e->name == name) return e;
     }
     return nullptr;
@@ -7122,17 +7357,18 @@ Embedded* embedded_of(const std::wstring& name) {
 Embedded* shown_embedded() {
     if (g_view == kStoreView) return &g_store_app;
     if (g_view == kPlayView) return &g_play;
+    if (g_view == kExtraStoreView && g_extra < winapk::launcher::kThirdPartyStoreCount) return &g_extras[g_extra];
     return nullptr;
 }
 
 // Each panel's place and visibility: over the whole content while its view is shown and the app is up.
 void place_panels() {
     const RectF& r = g_l.panel;
-    for (Embedded* e : {&g_store_app, &g_play}) {
+    for (Embedded* e : all_embedded()) {
         if (!e->panel) continue;
         MoveWindow(e->panel, static_cast<int>(r.X), static_cast<int>(r.Y), static_cast<int>(r.Width),
                    static_cast<int>(r.Height), TRUE);
-        const bool show = g_view == e->view && e->up();
+        const bool show = shown_embedded() == e && e->up();
         if (show != (IsWindowVisible(e->panel) != FALSE)) ShowWindow(e->panel, show ? SW_SHOW : SW_HIDE);
     }
 }
@@ -7248,13 +7484,15 @@ void embedded_ready(Embedded& e) {
         InvalidateRect(e.panel, nullptr, FALSE);
         fit_embedded_window(e);
         place_panels();
-        if (g_view == e.view) focus_embedded();
+        if (shown_embedded() == &e) focus_embedded();
     } else {
         e.state = Embedded::kIdle;
         e.name.clear();
         place_panels();
-        if (g_view == e.view) set_view(kLibraryView);
-        info(tr(&e == &g_store_app ? L"The Store opened in its own window." : L"Google Play opened in its own window."),
+        if (shown_embedded() == &e) set_view(kLibraryView);
+        info(&e == &g_store_app ? tr(L"The Store opened in its own window.")
+             : &e == &g_play    ? tr(L"Google Play opened in its own window.")
+                                : fmt(L"{0} opened in its own window.", {tr(e.title)}),
              kInfo);
     }
     update_timer();
@@ -7508,6 +7746,7 @@ void store_app_may_install() {
 
 namespace appops {
 void grant_builtin_store();
+void grant_third_party_store(const char* package);
 }
 
 void open_store();
@@ -7563,6 +7802,9 @@ void show_panel_log() {
 // buttons under it.
 Hit panel_hit(float x, float y) {
     const Embedded* e = shown_embedded();
+    // A third-party store with no app: its site.
+    if (g_view == kExtraStoreView && !extra_store_app(g_extra, false))
+        return contains(g_l.panel_open, x, y) ? Hit{kHitPanelOpen, -1} : Hit{};
     const bool setup_failed = g_view == kStoreView && !store_app() &&
                               g_store_setup.step() == winapk::launcher::StoreSetup::Step::kFailed;
     const bool ended = e && (e->state == Embedded::kClosed || e->state == Embedded::kFailed) &&
@@ -7607,6 +7849,124 @@ void paint_store(Graphics& g) {
         return;
     }
     paint_embedded_end(g, g_store_app, kGlyphStore, L"The Store closed", L"The Store didn't start", L"Open the Store");
+}
+
+// ---- third-party stores ----------------------------------------------------------------------------------
+//
+// Another party's store app (third_party_stores.h), shown in the window as Google Play is while its switch is on
+// (Settings > Stores, or the installer's page). Its item opens the store app when the library has the copy its
+// developer signed; else a page saying where to get it, with its site. Its installs are the install helper's
+// (helper_main): without the question, but not without the checks.
+
+std::wstring extra_store_setting(size_t i) { return std::wstring(L"Store") + winapk::launcher::kThirdPartyStores[i].id; }
+
+bool extra_store_on(size_t i) {
+    return i < winapk::launcher::kThirdPartyStoreCount && setting(extra_store_setting(i).c_str(), 0) != 0;
+}
+
+// The signature check of each store's library copy, by its APK file's size and time: --verify-apk once per copy.
+struct StoreCheck {
+    fs::path apk;
+    uintmax_t size = 0;
+    fs::file_time_type time{};
+    bool genuine = false;
+};
+StoreCheck g_store_checks[winapk::launcher::kThirdPartyStoreCount];
+
+// The library's app of store `i`, or null. `check`: read the signature now if this copy was not read yet (a JVM
+// start, a second or two, once per copy); without it only an earlier reading counts. `*wrong`: the library has
+// the package, but not the copy its developer signed.
+const App* extra_store_app(size_t i, bool check, bool* wrong) {
+    if (wrong) *wrong = false;
+    const auto& s = winapk::launcher::kThirdPartyStores[i];
+    const App* app = app_of_package(s.package);
+    if (!app) return nullptr;
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(app->apk, ec);
+    const fs::file_time_type time = fs::last_write_time(app->apk, ec);
+    StoreCheck& c = g_store_checks[i];
+    const bool known = c.apk == app->apk && c.size == size && c.time == time;
+    if (!known) {
+        if (!check) return nullptr;
+        c = {app->apk, size, time, is_store_copy(s, app->apk, install_log(app->name))};
+    }
+    if (!c.genuine && wrong) *wrong = true;
+    return c.genuine ? app : nullptr;
+}
+
+// The store's item in the pane: its app in the window, or the page that says where to get it.
+void open_extra_store(size_t i) {
+    if (i >= winapk::launcher::kThirdPartyStoreCount) return;
+    g_extra = i;
+    set_view(kExtraStoreView);
+    bool wrong = false;
+    const App* app = extra_store_app(i, true, &wrong);
+    if (!app) {
+        if (wrong) info(fmt(L"This copy of {0} is not signed by its developer, so Win.apk does not show it as a store.",
+                            {tr(winapk::launcher::kThirdPartyStores[i].name)}),
+                        kError);
+        InvalidateRect(g_main, nullptr, FALSE);
+        return;
+    }
+    if (extra_store_on(i)) appops::grant_third_party_store(winapk::launcher::kThirdPartyStores[i].package);
+    show_embedded(g_extras[i], *app);
+}
+
+// The button under the store's area: its site while it has no app, else Open again.
+void extra_store_button(size_t i) {
+    if (!extra_store_app(i, false)) {
+        ShellExecuteW(nullptr, L"open", winapk::launcher::kThirdPartyStores[i].site, nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    open_extra_store(i);
+}
+
+// Settings > Stores: a switch for each, which asks first when turned on (what it means, and that Windows does
+// not isolate apps). Turned on, its item comes into the pane and opens; turned off, it leaves the pane and stops
+// installing without asking (its apps stay).
+Row extra_store_row(size_t i) {
+    const auto& s = winapk::launcher::kThirdPartyStores[i];
+    Row r;
+    r.kind = Row::kToggle;
+    r.title = fmt(L"{0} as a store", {tr(s.name)});
+    r.detail = fmt(L"Shows {0} in the pane and lets it install apps. Anyone can publish apps in it, and they are not "
+                   L"checked as in Google Play.",
+                   {tr(s.name)});
+    r.on = extra_store_on(i);
+    r.act = [i](int on) {
+        const auto& st = winapk::launcher::kThirdPartyStores[i];
+        if (on && !confirm(fmt(L"Turn on {0}?", {tr(st.name)}),
+                           fmt(L"Apps from unknown sources can put your PC and data at risk. Install from {0} only apps "
+                               L"you trust.",
+                               {tr(st.name)}),
+                           tr(L"Turn on")))
+            return;  // the page is built again from the setting (activate_page_row): the switch stays off
+        set_setting(extra_store_setting(i).c_str(), static_cast<DWORD>(on));
+        rebuild_tiles();  // its item comes and goes with it
+        if (on) open_extra_store(i);
+    };
+    return r;
+}
+
+// The view under a third-party store's panel: with no app of it, where to get it; once it ran and ended, Open.
+void paint_extra_store(Graphics& g) {
+    const auto& s = winapk::launcher::kThirdPartyStores[g_extra];
+    const Embedded& e = g_extras[g_extra];
+    const App* app = extra_store_app(g_extra, false);
+    paint_embedded_title(g, e, app, L"");
+    if (!app) {
+        paint_empty(g, kGlyphShop, fmt(L"Get {0}", {tr(s.name)}),
+                    fmt(L"Download {0} from its site and open the file: Win.apk installs it and shows it here. Only "
+                        L"the copy its developer signed is shown.",
+                        {tr(s.name)}));
+        draw_button(g, g_l.panel_open, tr(L"Open its site"), g_hot.kind == kHitPanelOpen, true, false);
+        return;
+    }
+    const bool failed = e.state == Embedded::kFailed;
+    if (!failed && e.state != Embedded::kClosed) return;
+    paint_empty(g, kGlyphShop, fmt(failed ? L"{0} didn't start" : L"{0} closed", {tr(s.name)}), L"");
+    draw_button(g, g_l.panel_open, fmt(L"Open {0}", {tr(s.name)}), g_hot.kind == kHitPanelOpen, true, false);
+    if (failed) draw_button(g, g_l.panel_log, tr(L"Show log"), g_hot.kind == kHitPanelLog, false, false);
 }
 
 // The F-Droid catalog earlier versions kept in store\ (catalog.tsv, its icons, downloads): gone with the F-Droid
@@ -7992,10 +8352,34 @@ std::vector<Section> settings_sections() {
     }
     out.push_back({tr(L"Apps"), {size, orient, folders, aot, play, desktop, types}, L""});
 
-    // A link that opened in the browser instead of its app, pasted here (app_links.h).
-    std::vector<Row> link_rows{button_row(tr(L"Open a link in its app"),
-                                          tr(L"A link that opened in the browser instead of its app: paste it here."),
-                                          tr(L"Open a link…"), [] { open_link_dialog(); })};
+    // Other parties' stores (third_party_stores.h): each off until turned on here or on the installer's page.
+    std::vector<Row> stores;
+    for (size_t i = 0; i < winapk::launcher::kThirdPartyStoreCount; ++i) stores.push_back(extra_store_row(i));
+    out.push_back({tr(L"Stores"), stores, L""});
+    // App Links opened in the browser go to the app they belong to (app_links.h).
+    Row links;
+    links.kind = Row::kToggle;
+    links.title = tr(L"Open supported links in the app");
+    links.detail = tr(L"Needs Win.apk's Chrome extension.");
+    links.on = browser_links_on();
+    links.act = [](int on) {
+        set_setting(L"BrowserAppLinks", static_cast<DWORD>(on));
+        register_browser_host(on != 0);
+        if (on) {
+            if (HANDLE t = CreateThread(nullptr, 0, applinks_backfill_thread, nullptr, 0, nullptr)) CloseHandle(t);
+            open_extension_page();
+        }
+    };
+    std::vector<Row> link_rows{links};
+    if (browser_links_on()) {
+        link_rows.push_back(button_row(tr(L"Win.apk's Chrome extension"),
+                                       tr(L"Add it to Chrome once. It sends Win.apk only links of your apps' sites."),
+                                       tr(L"Get the extension"), [] { open_extension_page(); }));
+    }
+    // Without the extension: the link pasted by hand.
+    link_rows.push_back(button_row(tr(L"Open a link in its app"),
+                                   tr(L"A link that opened in the browser instead of its app: paste it here."),
+                                   tr(L"Open a link…"), [] { open_link_dialog(); }));
     out.push_back({tr(L"Links"), std::move(link_rows), L""});
 
     g_account_section = out.size();
@@ -8313,7 +8697,7 @@ void show_info(const App& app) {
                        L""});
         std::vector<Row> manage;
         if (app_is_running(a.name)) {  // the page is built again when that changes (refresh_running)
-            manage.push_back(button_row(tr(L"Stop"), tr(L"Closes the app at once, as Force stop does on a phone."),
+            manage.push_back(button_row(tr(L"Stop"), tr(L"If you force stop the app, it may misbehave."),
                                         tr(L"Stop"), [a] { force_stop(a); }));
         }
         // No "Update from a file": opening or dropping a newer file of the app already installs over it.
@@ -8447,8 +8831,7 @@ std::wstring install_failure_reason(const fs::path& log) {
     bool no_native_code = false;
     log_summary(log, &no_native_code);
     if (no_native_code) {
-        return tr(L"This file has no code for PCs. Install the full bundle (.apkm, .xapk or .apks) that includes "
-                  L"the arm64-v8a part.");
+        return tr(L"App not installed as app isn't compatible with this PC. Install the full bundle (.apkm, .xapk or .apks).");
     }
     // AppInstall's INSTALL_FAILED_NO_MATCHING_ABIS: code only for processors this PC is not, as a device refuses it.
     const std::string abi_tail = read_tail(log, 16384);
@@ -8460,7 +8843,7 @@ std::wstring install_failure_reason(const fs::path& log) {
             list.find("armeabi") != std::string::npos)
             return tr(L"This app is built only for 32-bit ARM, which Win.apk cannot run. Download its x86_64 or "
                       L"arm64-v8a build.");
-        return fmt(L"This app has code only for {0}, which Win.apk cannot run. Download its x86_64 or arm64-v8a build.",
+        return fmt(L"App not installed as app isn't compatible with this PC (it's built only for {0}).",
                    {utf8_to_wide(list)});
     }
     std::error_code ec;
@@ -8469,8 +8852,7 @@ std::wstring install_failure_reason(const fs::path& log) {
     // AppInstall's refusals, Android's own (PackageInstallerSession): the file is a part of an app, not all of it.
     const std::string refused = read_tail(log, 16 * 1024);
     if (refused.find("Full install must include a base package") != std::string::npos)
-        return tr(L"This file is only a part of an app. Install the app's whole bundle (.apkm, .xapk or .apks), or "
-                  L"all of its .apk files together.");
+        return tr(L"App not installed as the package is incomplete. Install all its files together.");
     if (refused.find("INSTALL_FAILED_MISSING_SPLIT") != std::string::npos)
         return tr(L"This app comes in parts, and some are missing. Install the app's whole bundle (.apkm, .xapk or "
                   L".apks), or all of its .apk files together.");
@@ -8480,8 +8862,7 @@ std::wstring install_failure_reason(const fs::path& log) {
     // The launcher's own lines (launcher_error_line): the file did not reach the library.
     const std::string tail = read_tail(log, 4096);
     if (tail.find("[E] launcher: could not ") != std::string::npos)
-        return tr(L"Win.apk could not copy this file into its library. Check that the disk has free space, then try "
-                  L"again.");
+        return tr(L"App not installed. There may not be enough free space.");
     return tr(L"Win.apk could not convert this app. See the log for details.");
 }
 
@@ -8793,7 +9174,7 @@ void copy_install_details(HWND hwnd, const Job& j) {
 bool ask_stop_installing(HWND hwnd) {
     Prompt p;
     p.question = tr(L"Stop installing?");
-    p.note = tr(L"What was not installed yet is left out. An app that was being updated stays as it was.");
+    p.note = tr(L"Installs that haven't started will be canceled.");
     p.buttons = {{IDOK, tr(L"Stop installing")}, {IDCANCEL, tr(L"Keep installing")}};
     p.default_id = IDCANCEL;
     return run_dialog(p, hwnd) == IDOK;
@@ -10377,8 +10758,7 @@ std::wstring failure_reason(const fs::path& log) {
     bool no_native_code = false;
     log_summary(log, &no_native_code);
     if (no_native_code) {
-        return tr(L"This file has no code for PCs. Install the full bundle (.apkm, .xapk or .apks) that includes "
-                  L"the arm64-v8a part.");
+        return tr(L"App not installed as app isn't compatible with this PC. Install the full bundle (.apkm, .xapk or .apks).");
     }
     // Not the app's fault: say so, rather than "the app stopped with an error".
     if (std::wstring why = runtime_failure_reason(log); !why.empty()) return why;
@@ -10866,6 +11246,7 @@ std::wstring tooltip_text(const Hit& h) {
             return tr(h.tile == kNavLibrary ? L"Library"
                       : h.tile == kNavStore ? L"Store"
                       : h.tile == kNavPlay  ? L"Google Play"
+                      : h.tile >= kNavExtra ? winapk::launcher::kThirdPartyStores[h.tile - kNavExtra].name
                                             : L"Settings");
         case kHitAccount:
             return g_account.empty() ? std::wstring(tr(L"Google account: not signed in"))
@@ -10901,9 +11282,9 @@ void create_tooltip() {
 void set_view(View view) {
     if (view == g_view && view == kLibraryView) return;
     // Leaving the Store or Google Play: its panel hides (compute_layout) and the keyboard comes back to the window.
-    for (const Embedded* e : {&g_store_app, &g_play}) {
+    for (const Embedded* e : all_embedded()) {
         const HWND w = embedded_window(*e);
-        if (view != e->view && w && GetFocus() == w) SetFocus(g_main);
+        if ((view != e->view || e != shown_embedded()) && w && GetFocus() == w) SetFocus(g_main);
     }
     g_view = view;
     g_hot = {};
@@ -10918,7 +11299,9 @@ void set_view(View view) {
 
 void apply_language() {
     pick_language();
-    for (HWND w : {g_main, g_install_wnd, g_store_app.panel, g_play.panel}) {
+    std::vector<HWND> windows{g_main, g_install_wnd};
+    for (const Embedded* e : all_embedded()) windows.push_back(e->panel);
+    for (HWND w : windows) {
         if (!w) continue;
         const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
         SetWindowLongPtrW(w, GWL_EXSTYLE, g_rtl ? (ex | WS_EX_LAYOUTRTL) : (ex & ~WS_EX_LAYOUTRTL));
@@ -11059,7 +11442,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == kAnimTimer) {
                 InvalidateRect(hwnd, nullptr, FALSE);
-                for (const Embedded* e : {&g_store_app, &g_play}) {
+                for (const Embedded* e : all_embedded()) {
                     if (e->panel && e->state == Embedded::kStarting) InvalidateRect(e->panel, nullptr, FALSE);
                 }
             }
@@ -11088,12 +11471,17 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case kHitNav:
                     if (h.tile == kNavSettings) show_settings();
                     else if (h.tile == kNavPlay) open_google_play();
+                    else if (h.tile >= kNavExtra) open_extra_store(static_cast<size_t>(h.tile - kNavExtra));
                     else if (h.tile == kNavStore) open_store();
                     else set_view(kLibraryView);
                     break;
                 case kHitAdd: add_from_dialog(); break;
                 case kHitPanelOpen:
-                case kHitRetry: g_view == kStoreView ? open_store() : open_google_play(); break;
+                case kHitRetry:
+                    if (g_view == kStoreView) open_store();
+                    else if (g_view == kExtraStoreView) extra_store_button(g_extra);
+                    else open_google_play();
+                    break;
                 case kHitPanelLog: show_panel_log(); break;
                 case kHitAccount: show_account(); break;
                 case kHitInfoClose: info(L"", kInfo); break;
@@ -11310,6 +11698,16 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             refresh();
             // The Store's own app: no word in the library, the Store's page says how it went.
             const bool store = store_app_installed(*name, how);
+            // A file the user opened: no app installed it, so no store is its installer any more (a phone's
+            // package installer replaces the install source on every install).
+            if (how == InstallEnd::kDone && !store) {
+                const std::vector<std::string> p = package_of(*name);
+                if (!p.empty() && !p[0].empty()) set_installer_of_record(p[0], "");
+                // The third-party store whose "Get" page is showing has its app now: the page becomes the store.
+                if (g_view == kExtraStoreView && !g_extras[g_extra].up() && !p.empty() &&
+                    p[0] == winapk::launcher::kThirdPartyStores[g_extra].package)
+                    open_extra_store(g_extra);
+            }
             // The last of Google's three apps installed: background updates can start.
             if (how == InstallEnd::kDone && !store) maintenance_check();
             job_ended(*name, how);
@@ -11535,7 +11933,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // a maintenance window included (g_closed_by_user, maybe_quit).
             g_closed_by_user = true;
             // The Store and Google Play live in this window: they close with it.
-            for (const Embedded* e : {&g_store_app, &g_play}) {
+            for (const Embedded* e : all_embedded()) {
                 if (!e->name.empty() && e->up()) stop_run(e->name);
             }
             // Work still under way (an install, a splash, an app's window) keeps the process; the library only
@@ -11663,6 +12061,43 @@ void write_registry() {
     }
 }
 
+// <data>\installer-of-record.properties, InstallerOfRecord.java's record (package=installer, a
+// java.util.Properties file): `installer` becomes `pkg`'s, or, empty, it has none. Package names need no escape
+// in a properties file, and every other line is kept as it is. Written whole to a temporary file and renamed, as
+// the Java side writes it, so a reader sees an old or a new file.
+void set_installer_of_record(const std::string& pkg, const std::string& installer) {
+    if (pkg.empty()) return;
+    const fs::path file = data_dir() / L"installer-of-record.properties";
+    std::string kept;
+    bool changed = false;
+    {
+        std::ifstream in(file, std::ios::binary);
+        std::string line;
+        while (std::getline(in, line)) {
+            std::string bare = line;
+            if (!bare.empty() && bare.back() == '\r') bare.pop_back();
+            if (bare.rfind(pkg + "=", 0) == 0) {
+                if (bare == pkg + "=" + installer) return;  // already so
+                changed = true;
+                continue;
+            }
+            kept += line + "\n";
+        }
+    }
+    if (installer.empty() && !changed) return;
+    if (!installer.empty()) kept += pkg + "=" + installer + "\n";
+    std::error_code ec;
+    fs::create_directories(data_dir(), ec);
+    const fs::path tmp =
+        data_dir() / (L"installer-of-record.properties.tmp." + std::to_wstring(GetCurrentProcessId()));
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    f << kept;
+    f.close();
+    if (!f || !MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        fs::remove(tmp, ec);
+    }
+}
+
 // Apps installed before the library recorded packages get theirs read now,
 // in the background, so the registry knows them too. (Only the name: the
 // version comes with the app's next install.)
@@ -11772,7 +12207,31 @@ void notify_library() {
 namespace appops {
 bool caller_is_play_store();
 bool caller_is_builtin_store();
+const winapk::launcher::ThirdPartyStore* caller_third_party_store();
 bool installs_allowed_from_caller();
+}
+
+// When the third-party store `s` last installed without asking (ms since 1970; 0: never), kept beside the
+// library because each install is another helper process.
+fs::path quiet_install_file(const winapk::launcher::ThirdPartyStore& s) {
+    return data_dir() / L"stores" / (std::wstring(s.id) + L".last-install");
+}
+uint64_t now_ms() {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    const uint64_t t = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    return t / 10000 - 11644473600000ull;
+}
+uint64_t last_quiet_install(const winapk::launcher::ThirdPartyStore& s) {
+    std::ifstream in(quiet_install_file(s), std::ios::binary);
+    uint64_t v = 0;
+    in >> v;
+    return v;
+}
+void note_quiet_install(const winapk::launcher::ThirdPartyStore& s) {
+    std::error_code ec;
+    fs::create_directories(quiet_install_file(s).parent_path(), ec);
+    std::ofstream(quiet_install_file(s), std::ios::binary | std::ios::trunc) << now_ms();
 }
 
 // The helper's end, once known: its one JSON line, then "[helper] exit <code>", which tells the asking app's
@@ -11781,6 +12240,7 @@ bool installs_allowed_from_caller();
 int g_helper_code = -1;
 std::string g_helper_pkg;
 bool g_helper_update = false;
+std::string g_helper_installer;  // the third-party store installing, recorded as the app's installer; else empty
 
 int helper_report(int code) {
     helper_say("[helper] exit " + std::to_string(code));
@@ -11810,6 +12270,9 @@ void helper_install_ended(const std::wstring& name) {
     switch (how) {
         case InstallEnd::kDone:
             helper_progress(1.0, "installed");
+            // The installer of record: the third-party store that installed it, as on a phone; any other app's
+            // install leaves none here (a PackageInstaller session's records its installer once told).
+            set_installer_of_record(g_helper_pkg, g_helper_installer);
             notify_library();
             helper_say("{\"ok\":true,\"package\":" + json_string(g_helper_pkg) + ",\"wasUpdate\":\"" +
                        (g_helper_update ? "true" : "false") + "\"}");
@@ -11887,7 +12350,7 @@ int helper_install_ui(const fs::path& apk, const std::wstring& name, const std::
 }
 
 // The file an app hands the helper, copied to where the asking app cannot change it between the checks and
-// the install: what is verified (signer, version) is then what is installed. The copy is
+// the install: what is verified (signer, version, permissions) is then what is installed. The copy is
 // written through a handle no one else may open, then held open read-only with read sharing only, so no
 // process can write, rename or delete it until the helper ends; its SHA-256, taken while it was written, is
 // checked again once it is held, which closes the moment between the two handles.
@@ -11977,8 +12440,8 @@ int helper_main(int argc, wchar_t** argv) {
     if (source != L"android") return helper_fail(2, "args", "--source android is required");
     const std::wstring who = requestor.empty() ? tr(L"An app") : requestor;
     const std::vector<App> apps = library();
-    // The asking app is found in the library (appops::caller_is_play_store, caller_is_builtin_store:
-    // find_app), which this process, no library window, had not read: each of
+    // The asking app is found in the library (appops::caller_is_play_store, caller_is_builtin_store,
+    // caller_third_party_store: find_app), which this process, no library window, had not read: each of
     // them answered "no", so even Google Play and Win.apk's own Store were asked about every install.
     g_apps = apps;
 
@@ -12004,8 +12467,8 @@ int helper_main(int argc, wchar_t** argv) {
         return helper_fail(5, "install", "could not copy the app to " + wide_to_utf8(staged.path.wstring()));
     apk = staged.path.wstring();
 
-    // Which app this is decides what it replaces, so it is read first; with it, who signed it and its version
-    // (winapk-runtime --verify-apk, ApkCheck).
+    // Which app this is decides what it replaces, so it is read first; with it, who signed it and what it asks
+    // for (winapk-runtime --verify-apk, ApkCheck).
     const fs::path helper_log = logs_dir() / L"install-helper.log";
     const std::map<std::string, std::string> facts = apk_facts(apk, helper_log);
     auto fact = [](const std::map<std::string, std::string>& f, const char* key) {
@@ -12030,8 +12493,10 @@ int helper_main(int argc, wchar_t** argv) {
     // as PackageManagerService refuses it (INSTALL_FAILED_VERSION_DOWNGRADE).
     const bool verified = fact(facts, "VERIFIED") == "1";
     bool other_signer = false;
+    bool known = verified;  // who signed it and the installed copy are both known (a store's quiet install)
     if (update) {
         const std::map<std::string, std::string> have = apk_facts(existing->apk, helper_log);
+        known = verified && !fact(have, "SIGNER").empty();
         other_signer = !verified || !winapk::launcher::signer_continues(fact(have, "SIGNER"), fact(have, "PAST"),
                                                                          fact(facts, "SIGNER"), fact(facts, "PAST"));
         const long long now_code = std::atoll(fact(facts, "VERSIONCODE").c_str());
@@ -12043,6 +12508,31 @@ int helper_main(int argc, wchar_t** argv) {
                                                    " is older than the installed " + std::to_string(have_code));
         }
     }
+    // A third-party store the user turned on, the copy its developer signed (third_party_stores.h): it installs
+    // as a phone's store does, without the question, unless the app asks for a guarded permission or installs
+    // follow each other faster than a person taps; and it is the app's installer of record.
+    // What it asks for: its <uses-permission>s and the BIND_* permissions its services are declared with.
+    const std::string asks = fact(facts, "PERMISSIONS") + "," + fact(facts, "BINDS");
+    const winapk::launcher::ThirdPartyStore* store = appops::caller_third_party_store();
+    winapk::launcher::QuietInstall quiet = winapk::launcher::QuietInstall::kYes;
+    if (store) {
+        // One helper at a time decides and notes a store's quiet install: helpers started together would all
+        // read the same last install and go on without the question.
+        HANDLE gate = CreateMutexW(nullptr, FALSE, (L"Local\\WinApk.StoreQuietInstall." + std::wstring(store->id)).c_str());
+        if (gate) WaitForSingleObject(gate, 60'000);
+        quiet = winapk::launcher::quiet_install(last_quiet_install(*store), now_ms(), asks);
+        // A file whose signer is not known (its own, or the installed copy's) is never installed unasked, nor
+        // another developer's copy (the warning below asks).
+        if ((!known || other_signer) && quiet == winapk::launcher::QuietInstall::kYes)
+            quiet = winapk::launcher::QuietInstall::kAskUnsigned;
+        if (quiet == winapk::launcher::QuietInstall::kYes) note_quiet_install(*store);
+        if (gate) {
+            ReleaseMutex(gate);
+            CloseHandle(gate);
+        }
+        g_helper_installer = store->package;
+    }
+    const std::wstring asker = store ? std::wstring(tr(store->name)) : who;
     // The Play Store installs as a phone's system installer does, with no question: it holds INSTALL_PACKAGES
     // there, and the user already chose the app in it. Only the real one: the asking runtime runs the
     // library's com.android.vending and Google signed that APK (appops::caller_is_play_store). Win.apk's own
@@ -12052,20 +12542,33 @@ int helper_main(int argc, wchar_t** argv) {
     const bool system_store = appops::caller_is_play_store() || appops::caller_is_builtin_store();
     // Any other app installs only from a source the user allowed ("Install unknown apps"), as Android's
     // installer checks before its question (PackageInstallerActivity: the blocked dialog, Settings, back).
-    if (!system_store && !appops::installs_allowed_from_caller())
+    // A store the user turned on is a source the user allowed.
+    if (!system_store && !store && !appops::installs_allowed_from_caller())
         return helper_fail(3, "unknown-sources", "installs from this app are not allowed");
     // PackageInstallerActivity's question: the app's name over "Do you want to install this app?" (a new app's
-    // name is not known before its install reads it: its package stands in).
+    // name is not known before its install reads it: its package stands in). A third-party store asks it only
+    // when it must, and then says why.
+    std::wstring why = update ? fmt(L"{0} asks to update it with the copy it has ({1}).", {asker, wpkg})
+                              : fmt(L"{0} asks to install it.", {asker});
+    if (store && quiet == winapk::launcher::QuietInstall::kAskPermissions) {
+        std::wstring list;
+        for (const std::string& p : winapk::launcher::sensitive_permissions(asks)) {
+            const size_t dot = p.rfind('.');
+            list += (list.empty() ? L"" : L", ") + utf8_to_wide(dot == std::string::npos ? p : p.substr(dot + 1));
+        }
+        why = fmt(L"{0} asks to install it. It asks for: {1}.", {asker, list});
+    } else if (store && quiet == winapk::launcher::QuietInstall::kAskTooSoon) {
+        why = fmt(L"{0} asks to install another app right after the last one.", {asker});
+    } else if (store && quiet == winapk::launcher::QuietInstall::kAskUnsigned) {
+        why = fmt(L"{0} asks to install it. Who signed it could not be checked.", {asker});
+    }
+    const bool quietly = store && quiet == winapk::launcher::QuietInstall::kYes;
     if (other_signer) {
         const std::wstring note =
-            verified ? fmt(L"{0} asks to replace it with a copy signed by another developer than the installed {1}. "
-                           L"It would get the app's data, sign-ins included. A phone does not install it over the "
-                           L"app. Replace only if you trust where the copy came from.",
-                           {who, existing->label})
-                     : fmt(L"{0} asks to replace it with a file whose signature does not verify, so who made it is "
-                           L"not known. It would get the data of the installed {1}, sign-ins included. A phone does "
-                           L"not install it. Replace only if you trust where the file came from.",
-                           {who, existing->label});
+            verified ? fmt(L"Package conflicts with the installed {1}: it's signed by another developer. It would get all of {1}'s data.",
+                           {asker, existing->label})
+                     : fmt(L"Package isn't signed, so its maker is unknown. It would get all of {1}'s data.",
+                           {asker, existing->label});
         if (!helper_consent(existing, fmt(L"Replace {0} with a copy from another developer?", {existing->label}),
                             note, tr(L"Replace")))
             return helper_fail(5, "update-incompatible",
@@ -12076,12 +12579,11 @@ int helper_main(int argc, wchar_t** argv) {
     }
     // The warning above was the question: it is not asked twice.
     const bool agreed =
-        system_store || other_signer ||
-        (update ? helper_consent(existing, tr(L"Do you want to update this app?"),
-                                 fmt(L"{0} asks to update it with the copy it has ({1}).", {who, wpkg}), tr(L"Update"))
-                : helper_consent(nullptr, tr(L"Do you want to install this app?"),
-                                 fmt(L"{0} asks to install it.", {who}), tr(L"Install"), wpkg));
+        system_store || quietly || other_signer ||
+        (update ? helper_consent(existing, tr(L"Do you want to update this app?"), why, tr(L"Update"))
+                : helper_consent(nullptr, tr(L"Do you want to install this app?"), why, tr(L"Install"), wpkg));
     if (!agreed) return helper_fail(3, "consent", "declined");
+    if (store && !quietly) note_quiet_install(*store);  // a quiet one was noted when decided
     helper_progress(0.1, "consented");
 
     const std::wstring name = update ? existing->name : file_name_safe(wpkg);
@@ -12906,6 +13408,21 @@ bool caller_is_builtin_store() {
     return !want.empty() && sha256_of(app->apk) == want;
 }
 
+// The third-party store the asking app is, when the user turned it on and the app is the copy its developer
+// signed (third_party_stores.h): the parent runtime runs the library's app of the store's package, and
+// winapk-runtime --verify-apk finds the store's certificate among its signers. Else null: an ordinary app.
+const winapk::launcher::ThirdPartyStore* caller_third_party_store() {
+    Caller c;
+    std::string why;
+    if (!resolve(&c, &why)) return nullptr;
+    const winapk::launcher::ThirdPartyStore* s = winapk::launcher::third_party_store_of(c.id.package);
+    if (!s) return nullptr;
+    if (!extra_store_on(static_cast<size_t>(s - winapk::launcher::kThirdPartyStores))) return nullptr;
+    const App* app = find_app(c.name);
+    if (!app) return nullptr;
+    return is_store_copy(*s, app->apk, logs_dir() / L"install-helper.log") ? s : nullptr;
+}
+
 // ---- the dialog ----------------------------------------------------------------
 //
 // Every question an app asks is the launcher's dialog (Prompt, run_prompt): the
@@ -13160,8 +13677,7 @@ int special_access_info(const Caller& c, const std::string& op) {
     std::wstring main, body;
     if (op == "winapk:notification_listener") {
         main = tr(L"Notification access");
-        body = fmt(L"Win.apk can't give {0} notification access. Windows has no feed of other apps' notifications "
-                   L"for an Android app to read.",
+        body = fmt(L"Notification access isn't available on Windows.",
                    {who});
     } else if (op == "winapk:accessibility") {
         main = tr(L"Accessibility");
@@ -13275,6 +13791,17 @@ void grant_builtin_store() {
     std::string why;
     if (!identity_of(winapk::launcher::kStorePackage, &id) || !mode(id, kInstallApps).empty()) return;
     record(id, {}, {{kInstallApps, "allow"}}, "system", &why);
+}
+
+// A third-party store the user turned on, the copy its developer signed (open_extra_store): the same, so its first
+// download installs instead of sending the user to "Install unknown apps" (canRequestPackageInstalls is that switch;
+// OgenPlay opens MANAGE_UNKNOWN_APP_SOURCES and stops while it is off). A later "Don't allow" stays, and turning the
+// store off leaves the switch as it is, as a phone keeps it.
+void grant_third_party_store(const char* package) {
+    Identity id;
+    std::string why;
+    if (!identity_of(package, &id) || !mode(id, kInstallApps).empty()) return;
+    record(id, {}, {{kInstallApps, "allow"}}, "store", &why);
 }
 
 // ---- app-details --------------------------------------------------------------------
@@ -13974,6 +14501,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
+    // The browser extension's native messaging host (app_links.h): no window, no library process.
+    if (argc >= 2 && winapk::launcher::app_links::is_extension_origin(wide_to_utf8(argv[1]))) {
+        const int code = browser_host_main();
+        LocalFree(argv);
+        OleUninitialize();
+        return code;
+    }
+
     // The watchdog of an app on a device's Wi-Fi: nothing of the library's, no window.
     if (argc >= 2 && wcscmp(argv[1], L"wifi-guard") == 0) {
         const int code = wifi_guard_main(argc, argv);
@@ -14073,6 +14608,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         write_registry();  // apps installed before the registry existed, or by an older launcher
         if (HANDLE t = CreateThread(nullptr, 0, backfill_thread, nullptr, 0, nullptr)) CloseHandle(t);
         remove_maintenance_task();  // earlier builds' scheduled task: background updates are the launcher's now
+        // App Links from the browser (app_links.h): the browsers' host entry follows the switch; the apps
+        // installed before their host list existed get it; the installer's ticked box offers the extension once.
+        register_browser_host(browser_links_on());
+        if (browser_links_on()) {
+            if (HANDLE t = CreateThread(nullptr, 0, applinks_backfill_thread, nullptr, 0, nullptr)) CloseHandle(t);
+            if (setting(L"BrowserAppLinksOffer", 0)) {
+                set_setting(L"BrowserAppLinksOffer", 0);
+                open_extension_page();
+            }
+        }
     }
     seal_gms_tokens();  // an older install's plain Google token, sealed before an app opens
     theme_menus();
