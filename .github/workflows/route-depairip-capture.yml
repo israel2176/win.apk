@@ -1,0 +1,122 @@
+name: route-depairip-capture
+# Capture pairip.json for Circuit Route Planner (com.underwood.route_optimiser),
+# a Google Play pairip-protected, arm64-only app, so RePairip can translate a
+# clean (de-pairiped) APK that Win.apk can run without the native VM / fork guard.
+#
+# The app's pairip VM fills 32 "junk class" static fields at startup; we read
+# them via Frida and write pairip.json. The app also ships libbugsnag-root-
+# detection.so and pairip's own checks, so we HIDE ROOT from the app the way the
+# itsme-arm64-probe run did: start frida-server as root FIRST, then remove every
+# su binary and resetprop the read-only build/boot props. frida-server keeps its
+# privilege (already running); the app no longer sees root.
+on:
+  push:
+    branches: [ claude/route-depairip-capture ]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+env:
+  PKG: com.underwood.route_optimiser
+  FRIDA_VER: "16.7.19"
+  MAGISK_URL: "https://github.com/topjohnwu/Magisk/releases/download/v27.0/Magisk-v27.0.apk"
+jobs:
+  capture:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot redroid arm64 (root hidden), run route_optimiser, capture pairip.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -x; set +e
+          LIVE=/tmp/live
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}" "$LIVE"
+          ( cd "$LIVE" && git checkout --orphan live && git rm -rf . >/dev/null 2>&1 )
+          A="adb -s 127.0.0.1:5555"
+          emit() {
+            { echo "STATUS: $1"; echo "UTC: $(date -u +%H:%M:%S)";
+              echo "--- pid ---"; $A shell pidof $PKG 2>&1 | tr -d '\r';
+              echo "--- out.log tail ---"; tail -50 /tmp/out.log 2>/dev/null;
+              echo "--- cap.out tail ---"; tail -40 /tmp/cap.out 2>/dev/null; } > "$LIVE/telemetry.txt"
+            ( cd "$LIVE" && git add -A && git commit -q -m "t $(date -u +%H:%M:%S)" >/dev/null 2>&1 && git push -q -f origin live:route-depairip-live ) || true
+          }
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip xz-utils python3-pip >/dev/null 2>&1
+          # RePairip's capture needs frida 16.x (17 removed the Java bridge).
+          python3 -m pip install -q --break-system-packages "frida==${FRIDA_VER}" 2>&1 | tail -3
+          python3 -c "import frida; print('frida python', frida.__version__)"
+
+          # frida-server + magisk resetprop tool for arm64
+          curl -sL --max-time 180 -o /tmp/fs.xz "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-server-${FRIDA_VER}-android-arm64.xz" && unxz -f /tmp/fs.xz && ls -l /tmp/fs
+          curl -sL --max-time 120 -o /tmp/magisk.apk "$MAGISK_URL" && unzip -o -q /tmp/magisk.apk -d /tmp/magisk 'lib/arm64-v8a/*'
+
+          # split the stock .apks into its member apks
+          mkdir -p /tmp/apks && unzip -o -q "$GITHUB_WORKSPACE/probe/route_optimiser.apks" -d /tmp/apks && ls -l /tmp/apks/*.apk
+
+          # --- boot redroid (native arm64 on this runner) ---
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+          adb connect 127.0.0.1:5555
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
+            [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+
+          { echo "=== DEVICE ==="; echo "fp=$($A shell getprop ro.build.fingerprint|tr -d '\r')"; \
+            echo "abi=$($A shell getprop ro.product.cpu.abi|tr -d '\r') sdk=$($A shell getprop ro.build.version.sdk|tr -d '\r')"; } > /tmp/out.log
+
+          # install as a Play install (installer=com.android.vending) so pairip's license check is satisfied
+          $A install-multiple -r -i com.android.vending /tmp/apks/*.apk 2>&1 | tr -d '\r' | tail -2 | tee -a /tmp/out.log
+          emit "installed"
+
+          # --- root + frida-server as root, BEFORE hiding root ---
+          $A root 2>&1 | tr -d '\r'; sleep 2; adb connect 127.0.0.1:5555 >/dev/null 2>&1
+          $A push /tmp/magisk/lib/arm64-v8a/libmagisk64.so /data/local/tmp/magisk 2>&1 | tail -1
+          $A push /tmp/fs /data/local/tmp/fs 2>&1 | tail -1
+          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/magisk /data/local/tmp/fs; nohup /data/local/tmp/fs >/dev/null 2>&1 &'"
+          sleep 4
+          echo "frida-server procs:" >> /tmp/out.log; $A shell "su 0 sh -c 'ps -A | grep -i fs'" 2>&1 | tr -d '\r' | head >> /tmp/out.log
+
+          { echo "=== ROOT BEFORE HIDE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') type=$($A shell getprop ro.build.type|tr -d '\r') selinux=$($A shell getenforce|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } >> /tmp/out.log
+          # Hide root from the app: remove every su binary, resetprop the read-only build/boot props.
+          # frida-server is already running as root, so it keeps its privilege.
+          $A shell "su 0 sh -c 'mount -o remount,rw /system 2>/dev/null; for p in /system/bin/su /system/xbin/su /sbin/su /su/bin/su /system/sbin/su /vendor/bin/su /debug_ramdisk/su; do rm -f \$p; done; M=/data/local/tmp/magisk; \$M resetprop -n ro.debuggable 0; \$M resetprop -n ro.secure 1; \$M resetprop -n ro.build.tags release-keys; \$M resetprop -n ro.build.type user; \$M resetprop -n ro.boot.verifiedbootstate green; \$M resetprop -n ro.boot.flash.locked 1; \$M resetprop -n ro.boot.vbmeta.device_state locked; rm -f /data/local/tmp/magisk; echo hidden'" 2>&1 | tr -d '\r' | tail -2 >> /tmp/out.log
+          { echo "=== ROOT AFTER HIDE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') type=$($A shell getprop ro.build.type|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } >> /tmp/out.log
+          emit "root hidden; launching app"
+
+          # --- launch the stock app; pairip's startup VM fills the junk-class fields ---
+          LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
+          echo "launcher component: $LC" >> /tmp/out.log
+          $A logcat -c
+          $A shell am start -W "$LC" 2>&1 | tr -d '\r' | tail -4 >> /tmp/out.log
+
+          # give the VM time to populate, watch that the app stays alive (root hidden => no self-kill)
+          for i in $(seq 1 8); do
+            PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
+            echo "t+$((i*5))s pid=$PID" >> /tmp/out.log
+            $A logcat -d 2>/dev/null | grep -iE "pairip|VMRunner|Root|frida|integrity|licens|SIGSEGV|FATAL|Displayed $PKG" | tail -12 >> /tmp/out.log
+            emit "pre-capture wait ($((i*5))s) pid=$PID"
+            sleep 5
+          done
+
+          # --- capture pairip.json via frida (attach to the running, populated process) ---
+          cp "$GITHUB_WORKSPACE/probe/capture_pairip.py" /tmp/capture_pairip.py
+          cp "$GITHUB_WORKSPACE/probe/junk_classes.txt" /tmp/junk_classes.txt
+          python3 /tmp/capture_pairip.py -p "$PKG" -c /tmp/junk_classes.txt -o /tmp/pairip.json --wait 3 > /tmp/cap.out 2>&1
+          echo "=== CAPTURE OUTPUT ===" >> /tmp/out.log; cat /tmp/cap.out >> /tmp/out.log
+          if [ -s /tmp/pairip.json ]; then
+            echo "pairip.json bytes: $(wc -c < /tmp/pairip.json)" >> /tmp/out.log
+            cp /tmp/pairip.json "$LIVE/pairip.json"
+          else
+            echo "NO pairip.json produced" >> /tmp/out.log
+          fi
+
+          echo "=== LOGCAT (root/frida/pairip/activity) ===" >> /tmp/out.log
+          $A logcat -d 2>/dev/null | grep -iE "pairip|VMRunner|Root|frida|integrity|licens|SIGSEGV|FATAL|AndroidRuntime|Displayed $PKG" | tail -40 >> /tmp/out.log
+
+          cp /tmp/out.log "$LIVE/capture.log" 2>/dev/null
+          cp /tmp/cap.out "$LIVE/cap.out" 2>/dev/null
+          ( cd "$LIVE" && git add -A && git commit -q -m "final capture" >/dev/null 2>&1 && git push -q -f origin live:route-depairip-live ) || true
+          emit "DONE"
+          echo "=== FINAL out.log ==="; cat /tmp/out.log
