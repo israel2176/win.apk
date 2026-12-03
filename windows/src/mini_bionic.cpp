@@ -60,6 +60,7 @@ std::atomic<size_t> g_aligned_count{0};
 void* aligned_block(size_t align, size_t n) {
     if (bionic::guard_heap_on()) return bionic::guard_heap_alloc(n, align, bionic::guest_caller(nullptr));
     if (align <= 16) return std::malloc(n ? n : 1);
+    if (n > SIZE_MAX - align) return nullptr;  // the sum below would wrap to a small block
     void* base = std::malloc(n + align);
     if (!base) return nullptr;
     // Strictly above base, so an aligned pointer is never a plain block.
@@ -138,8 +139,13 @@ WINAPK_GUEST_ABI void* g_memalign(size_t align, size_t n) {
     }
     return aligned_block(align, n);
 }
+// aligned_alloc as Bionic's: the size is a multiple of the alignment, or EINVAL.
 WINAPK_GUEST_ABI void* g_aligned_alloc(size_t align, size_t n) {
-    return valid_alignment(align) ? aligned_block(align, n) : nullptr;
+    if (!valid_alignment(align) || n % align != 0) {
+        *winapk::bionic::guest_errno() = 22;  // Linux EINVAL
+        return nullptr;
+    }
+    return aligned_block(align, n);
 }
 WINAPK_GUEST_ABI void* g_valloc(size_t n) { return aligned_block(4096, n); }
 
