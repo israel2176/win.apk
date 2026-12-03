@@ -10,6 +10,8 @@ name: route-depairip-isolate
 # adbd runs as root (adb root) so `adb shell` can still read tombstones after su
 # is removed (the app runs as its own uid and sees no su -> root hidden from it).
 on:
+  push:
+    branches: [ claude/route-depairip-capture ]
   workflow_dispatch: {}
 permissions:
   contents: write
