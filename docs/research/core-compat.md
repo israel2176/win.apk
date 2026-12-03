@@ -405,12 +405,16 @@ for `enabled`: it does not.
    `REGISTRY` line per answer of the registry.
 
    Found on the way: AOSP's parser refuses the platform's own file, whose
-   `minSdkVersion` is 34, while Win.apk presents API level 29
-   (`PresentedSdk`); the same refusal meets any app that needs more than 29.
-   The platform's permissions are therefore still Win.apk's reading: right in
-   name, group, protection level and flags, with no label or description.
-   The API level presented against the platform shipped (AOSP 14's classes and
-   resources) is a question of its own, not answered here.
+   `minSdkVersion` is 34, in a process that presents a lower API level.
+   Win.apk presents each app its own (`PresentedSdk`: the app's targetSdk
+   within 29..36, never below its minSdk; 29 where there is no app, as in the
+   test), so the refusal meets the platform's file for every app targeting
+   below 34, and another package's file that needs more than this app is
+   presented. The platform's permissions are therefore still Win.apk's
+   reading there: right in name, group, protection level and flags, with no
+   label or description. One API level for every app, the platform's, as a
+   device has, would end it; what that costs is a question of its own, not
+   answered here.
    `getGroupOfPlatformPermission` and `getPlatformPermissionsForGroup` stay
    as they were: on a device they are PermissionController's table, which
    Win.apk has no copy of.
