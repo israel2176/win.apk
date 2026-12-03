@@ -35,6 +35,11 @@ Hebrew versions under `docs/he/` and `README.he.md`.
   with no refactoring, renaming or reformatting the fix does not need; a new feature or a change to the structure
   starts as an issue. Run what a change touches before saying it works. `CONTRIBUTING.md` ("What Win.apk takes",
   "Using AI tools", "If you are an AI agent") has the rest; `AGENTS.md` points other AI tools here.
+- Plan before building. A new idea, feature or structural change is planned in its issue before any code: the
+  question it must answer; a small throwaway spike when the design is uncertain, with its result written down in
+  numbers; the decision and its consequences; exit criteria the work is checked against; shortcuts taken, each
+  recorded with its proper fix. When the maintainer brings a new idea, remind them of this (in Hebrew) and offer
+  that plan first.
 
 ## Layout
 
