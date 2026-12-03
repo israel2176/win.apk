@@ -1921,6 +1921,81 @@ jobs:
             artrun-out/summary.md
             artrun-out/lost.txt
 
+  bionic-tests-build:
+    # Bionic's own tests (AOSP 14's bionic/tests) as one Android x86_64 program, built with the NDK
+    # (windows/test/bionictests/build.sh; r26d, fetched only when the program is not cached).
+    name: Bionic's tests, built (informational)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: program
+        with:
+          path: bionic-tests-out
+          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc') }}
+      - name: Build
+        if: steps.program.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/bionictests/build.sh "$RUNNER_TEMP/bionictests"
+          mkdir -p bionic-tests-out
+          cp "$RUNNER_TEMP/bionictests/bionic-tests" "$RUNNER_TEMP/bionictests/not-compiled.txt" \
+            "$RUNNER_TEMP/bionictests/not-linked.txt" bionic-tests-out/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bionic-tests-program
+          retention-days: 3
+          path: bionic-tests-out
+
+  bionic-tests:
+    # That program run through the shim on Windows, a process per suite (windows/test/bionictests/run.py,
+    # docs/research/core-compat.md section 8): how much of Bionic's behaviour the shim has, by
+    # Google's own tests. On pull requests only, informational, and not one of "CI result"'s
+    # stages: the summary says how many pass and which of windows/test/bionictests/pass.txt no longer do.
+    name: Bionic's tests through the shim (informational)
+    needs: [changes, build, bionic-tests-build]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
+      needs.bionic-tests-build.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: winapk-binaries
+          path: build
+      - uses: actions/download-artifact@v8
+        with:
+          name: bionic-tests-program
+          path: bionic-tests-out
+      - name: The tests
+        continue-on-error: true
+        run: |
+          mkdir -p bionic-root
+          rc=0
+          python windows/test/bionictests/run.py bionic-results "$(cygpath -w "$PWD/bionic-tests-out/bionic-tests")" \
+            "$(cygpath -w "$PWD/bionic-root")" -- "$PWD/build/winapk-exec-test.exe" || rc=$?
+          cat bionic-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bionic-tests
+          retention-days: 7
+          path: |
+            bionic-results/results.txt
+            bionic-results/summary.md
+            bionic-results/lost.txt
+            bionic-results/logs/**
+
   ui-oracle:
     # The UI gate's first half, on Linux and beside the Windows build: Android's
     # lines (the UI probe and gate.txt's apps on Robolectric, gate_oracle.sh) and
