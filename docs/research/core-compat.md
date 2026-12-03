@@ -450,14 +450,14 @@ nullptr` itself and the shim's function is never called.
 
 ### What it found
 
-The first run, on the shim as it was: **1,426 of 2,723 pass**. The largest
+The first run, on the shim as it was (under Wine): **1,426 of 2,723 pass**. The largest
 cause was not a wrong answer but a missing function. The tests import 403
 functions the shim did not have, and a missing import is not a link error
 here: the loader gives it a stub that returns 0, so the caller goes on with a
 wrong value. An app meets the same.
 
-273 functions were added, each as Bionic defines it and each checked by
-Bionic's test of it, and `iconv`, which only refused, now converts:
+322 functions were added, each as Bionic defines it and each checked by
+Bionic's test of it; `iconv` and `regcomp`, which only refused, now work:
 
 | Area | Added |
 |---|---|
@@ -495,27 +495,28 @@ Wrong answers put right on the way:
   done. `statx` answers from `fstatat` now; the others are `ENOSYS`, as on a
   phone or on a kernel older than the call.
 
-After them, under Wine: **1,938 of 2,723 pass**, none lost. The numbers the
-project goes by are the Windows job's: Wine's C runtime rounds and computes
-some `<math.h>` results differently from Windows' UCRT.
+After them, on Windows (CI run 47013146880): **1,956 of 2,723 pass, 71.8%**
+(1,938 under Wine, whose C runtime computes some `<math.h>` results
+differently). `pass.txt` is that run's list.
 
 ### What is left
 
-785 tests do not pass (about 660 fail, 84 end the process, 12 do not end, 30 skip
-themselves). By Bionic's suite, the largest:
+767 tests do not pass: 667 fail, 58 end the process, 9 do not end and 33 skip
+themselves. By Bionic's suite:
 
 | Suite | Not passing | Mostly |
-|---|---|---|
+|---|---:|---|
 | `stdio`, `stdio_ext` (each test twice, with and without FORTIFY) | 248 | `fmemopen`, `open_memstream`, `funopen`, the wide `scanf` family, `%a` and `%La` digits, `%C`/`%S`, `%m`, the stream's buffer and its close-on-exec flag |
-| `unistd` (twice likewise), `spawn` | 123 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `pathconf`, `brk`, `getpgrp`/`getsid`, `sysconf(_SC_ARG_MAX)` |
-| `pthread` | 67 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, cancellation |
-| `math_h` (twice, the second with long double) | 40 | results one unit in the last place off, rounding modes; Wine's, to be judged on Windows |
-| `time` | 35 | POSIX timers, `mktime` and `strftime` with `TZ`, `clock_getres`, CPU-time clocks |
+| `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `pathconf`, `brk`, `sysconf(_SC_ARG_MAX)` |
+| Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `glob` and `nftw` (not there), `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
+| `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
 | `signal` | 34 | `sigqueue`, `sigaltstack`, `sigsuspend`, real-time signals (#391) |
-| `stdlib` | 33 | pseudo-terminals, `system`, `realpath`'s errors |
-| `wchar`, `wctype`, `uchar` | 40 | wide streams, characters above U+FFFF where the host's `wchar_t` is 16-bit |
-| `sys_stat`, `dirent`, `fcntl`, `glob`, `ftw`, `sys_xattr` | 74 | `O_TMPFILE`, `scandirat`, `glob`, `nftw`, extended attributes |
-| The other suites, a few each | 188 | |
+| `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |
+| `time` | 26 | POSIX timers, which are created and never fire; `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (below) |
+| `stdlib` | 22 | pseudo-terminals, `system`, `realpath` (below) |
+| `netdb` | 19 | `gethostbyaddr`, `gethostent`, the host names of loopback |
+| `math_h` (twice, the second with long double) | 12 | a result one unit in the last place off |
+| The other suites, a few each | 146 | |
 
 Three findings the numbers do not show:
 
@@ -528,15 +529,18 @@ Three findings the numbers do not show:
   (`/data/user/0/<pkg>`): three spellings of one place. Which one native
   code should see belongs with the path mapping (`paths.cpp`), not here.
 - The tests read `/proc` for much of what they check (a thread's state, the
-  mappings, the open descriptors): about 60 of the failures are that and not
+  mappings, the open descriptors): about 30 of the failures are that and not
   the function under test. An app on Android 10 and later cannot read most
   of it either.
 
-Two of these are not point fixes: `stdio` and `math_h`. They are answered by
-the host's C runtime, whose formatting and last digits are Microsoft's, and
-each difference is patched in the shim after the fact. Bionic's own `stdio`
-(OpenBSD's, over `read`/`write`) and its `libm` (FreeBSD's msun) are plain C
-with the licences the shim already carries; built into the shim over its
-`read`, `write` and `lseek`, they would give Android's answers by
-construction and close those two rows at once. That replaces a layer, so it
+Three of these are not point fixes: `stdio`, `math_h` and `time`. The first
+two are answered by the host's C runtime, whose formatting and last digits are
+Microsoft's, and each difference is patched in the shim after the fact; time
+zones are Windows' (a zone is "STD" or "DST", `TZ` is not read, `%Z` prints
+Windows' name of the zone). Bionic's own `stdio` (OpenBSD's, over
+`read`/`write`), its `libm` (FreeBSD's msun) and its `tzcode` (over the
+tzdata file every Android has) are plain C with the licences the shim already
+carries; built into the shim over its `read`, `write` and `lseek`, they would
+give Android's answers by construction and close most of 286 tests' worth at
+once. That replaces a layer, so it
 is an issue (#388), not a change made here.
