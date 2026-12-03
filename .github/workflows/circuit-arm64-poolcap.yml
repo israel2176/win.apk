@@ -18,7 +18,7 @@ permissions:
 jobs:
   poolcap:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Capture Circuit pairip string pool (redroid arm64, late frida attach)
@@ -81,34 +81,39 @@ jobs:
           EMPID=$!
           BE_PKG=$PKG python3 /tmp/block_exit.py /tmp/block_exit.js 600 > /tmp/be.log 2>&1 &
           BEPID=$!
-          # Early + repeated dumpheap: the pairip VM decodes the static-String pool within the first few
-          # seconds (by the time Application/MainActivity run). We keep the LAST successful live dump, so
-          # even if the license check kills the app before the exit-hooks catch every path, we still hold
-          # a heap with the decoded pool. A valid hprof starts with "JAVA PROFILE" and is >1MB.
+          # The exit-hooks NEUTRALIZE exit/kill WITHOUT parking threads, so the app stays alive AND its
+          # ART threads stay runnable -- `am dumpheap` reaches its GC safepoint (parking deadlocked it).
+          # Every adb call is wrapped in `timeout` so a stuck emulator can never hang the job to the wall.
+          # The pairip VM decodes the static-String pool within the first seconds; we keep the richest
+          # valid dump (JAVA PROFILE header, >1MB).
           rm -f /tmp/pool.hprof
+          sleep 6   # let hooks install and the pool decode
+          echo "=== block_exit log (early) ==="; cat /tmp/be.log
           best=0
-          for i in $(seq 1 24); do
-            sleep 3
-            APID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
-            WPID=$(cat /tmp/wpid 2>/dev/null)
-            echo "t=$((i*3))s wpid=$WPID alive=$APID"
-            [ -z "$APID" ] && { [ "$best" -gt 0 ] && echo "app gone; have a dump, stop" && break; continue; }
-            [ "$i" -lt 2 ] && continue   # give the pool a moment to decode
-            $A shell "su 0 sh -c 'rm -f /data/local/tmp/p.hprof; am dumpheap $APID /data/local/tmp/p.hprof'" 2>&1 | tr -d '\r' | tail -1
-            sleep 3
-            $A shell "su 0 chmod 644 /data/local/tmp/p.hprof" 2>/dev/null
-            $A pull /data/local/tmp/p.hprof /tmp/p.hprof 2>&1 | tr -d '\r' | tail -1
+          for i in $(seq 1 12); do
+            APID=$(timeout 15 $A shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+            echo "iter=$i alive=$APID best=$best $(date -u +%H:%M:%S)"
+            if [ -z "$APID" ]; then
+              [ "$best" -gt 0 ] && { echo "app gone; have a dump, stop"; break; }
+              sleep 3; continue
+            fi
+            timeout 30 $A shell "su 0 sh -c 'rm -f /data/local/tmp/p.hprof; am dumpheap $APID /data/local/tmp/p.hprof'" 2>&1 | tr -d '\r' | tail -1
+            # wait for the dump file size to stabilize (dump finished), up to ~12s
+            ps=-1
+            for w in $(seq 1 12); do sleep 1; s=$(timeout 12 $A shell "su 0 stat -c%s /data/local/tmp/p.hprof 2>/dev/null" 2>/dev/null | tr -d '\r'); [ -n "$s" ] && [ "$s" = "$ps" ] && break; ps=$s; done
+            timeout 12 $A shell "su 0 chmod 644 /data/local/tmp/p.hprof" 2>/dev/null
+            timeout 90 $A pull /data/local/tmp/p.hprof /tmp/p.hprof 2>&1 | tr -d '\r' | tail -1
             sz=$(stat -c%s /tmp/p.hprof 2>/dev/null || echo 0)
             hdr=$(head -c 12 /tmp/p.hprof 2>/dev/null)
-            echo "dump t=$((i*3))s size=$sz hdr=$hdr"
+            echo "dump iter=$i size=$sz hdr=$hdr"
             if [ "$sz" -gt 1000000 ] && printf '%s' "$hdr" | grep -q "JAVA PROFILE"; then
               cp /tmp/p.hprof /tmp/pool.hprof; best=$sz
-              # Stop once we have two good dumps in a row (pool is stable) to save time.
-              [ "$i" -ge 4 ] && echo "have stable dump, stop" && break
+              [ "$i" -ge 2 ] && { echo "have stable dump, stop"; break; }
             fi
+            sleep 2
           done
           echo "=== block_exit log ==="; cat /tmp/be.log
-          echo "=== logcat (pairip/firebase/exit) ==="; $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|underwood|route|licens|clone" | tail -30
+          echo "=== logcat (pairip/firebase/exit) ==="; timeout 30 $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|underwood|route|licens|clone" | tail -30
           if [ -f /tmp/pool.hprof ] && [ "$best" -gt 0 ]; then
             ls -l /tmp/pool.hprof
             python3 /tmp/hprof_parse.py /tmp/pool.hprof /tmp/pool.tsv 2>&1 | tail -3 || echo "parse failed"
