@@ -75,51 +75,51 @@ jobs:
           cp "$GITHUB_WORKSPACE/probe/block_exit.py" /tmp/block_exit.py
           cp "$GITHUB_WORKSPACE/probe/hprof_parse.py" /tmp/hprof_parse.py
           cp "$GITHUB_WORKSPACE/probe/hprof_methods.py" /tmp/hprof_methods.py
-          rm -f /tmp/wpid
+          cp "$GITHUB_WORKSPACE/probe/pool_java.js" /tmp/pool_java.js
+          cp "$GITHUB_WORKSPACE/probe/pool_java.py" /tmp/pool_java.py
+          rm -f /tmp/wpid /tmp/pool.tsv /tmp/pool.hprof
           $A shell am force-stop $PKG; $A shell logcat -c
-          ( for k in $(seq 1 25); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
+          ( for k in $(seq 1 45); do emit "capturing ($((k*6))s)"; sleep 6; done ) &
           EMPID=$!
-          BE_PKG=$PKG python3 /tmp/block_exit.py /tmp/block_exit.js 600 > /tmp/be.log 2>&1 &
-          BEPID=$!
-          # The exit-hooks NEUTRALIZE exit/kill WITHOUT parking threads, so the app stays alive AND its
-          # ART threads stay runnable -- `am dumpheap` reaches its GC safepoint (parking deadlocked it).
-          # Every adb call is wrapped in `timeout` so a stuck emulator can never hang the job to the wall.
-          # The pairip VM decodes the static-String pool within the first seconds; we keep the richest
-          # valid dump (JAVA PROFILE header, >1MB).
-          rm -f /tmp/pool.hprof
-          sleep 6   # let hooks install and the pool decode
-          echo "=== block_exit log (early) ==="; cat /tmp/be.log
-          best=0
-          for i in $(seq 1 12); do
-            APID=$(timeout 15 $A shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
-            echo "iter=$i alive=$APID best=$best $(date -u +%H:%M:%S)"
-            if [ -z "$APID" ]; then
-              [ "$best" -gt 0 ] && { echo "app gone; have a dump, stop"; break; }
-              sleep 3; continue
+          # PRIMARY capture: read the decoded pool straight out of the LIVE app via frida's Java bridge.
+          # No `am dumpheap` (it returned 0 bytes here: release/non-debuggable app that dies during the
+          # cooperative ART dump) and no death race -- block_exit.js NEUTRALIZES exits so the app stays
+          # alive while we reflect every static String field. pool_java.py spawns, holds, waits for the
+          # pairip VM to decode, then writes pool.tsv directly in the injector format.
+          echo "=== frida Java-bridge pool read ==="
+          BE_PKG=$PKG timeout 300 python3 /tmp/pool_java.py /tmp/block_exit.js /tmp/pool_java.js /tmp/pool.tsv > /tmp/pj.log 2>&1
+          echo "pool_java rc=$?"
+          tail -80 /tmp/pj.log
+          PL=$(wc -l < /tmp/pool.tsv 2>/dev/null || echo 0); PL=${PL:-0}
+          echo "=== pool.tsv lines after java-read: $PL ==="
+          echo "=== logcat (pairip/firebase/exit) ==="; timeout 30 $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|underwood|route|licens|clone|JavaVM|frida" | tail -30
+          if [ "$PL" -lt 1 ]; then
+            echo "=== FALLBACK: am dumpheap (java bridge yielded nothing) ==="
+            $A shell am force-stop $PKG; $A shell logcat -c
+            BE_PKG=$PKG python3 /tmp/block_exit.py /tmp/block_exit.js 400 > /tmp/be.log 2>&1 &
+            BEPID=$!
+            sleep 8; cat /tmp/be.log
+            best=0; ps=-1
+            for i in $(seq 1 10); do
+              APID=$(timeout 15 $A shell pidof $PKG 2>/dev/null | tr -d '\r' | awk '{print $1}')
+              echo "fb iter=$i alive=$APID $(date -u +%H:%M:%S)"
+              [ -z "$APID" ] && { [ "$best" -gt 0 ] && break; sleep 3; continue; }
+              timeout 30 $A shell "su 0 sh -c 'rm -f /data/local/tmp/p.hprof; am dumpheap $APID /data/local/tmp/p.hprof'" 2>&1 | tr -d '\r' | tail -1
+              for w in $(seq 1 15); do sleep 1; s=$(timeout 12 $A shell "su 0 stat -c%s /data/local/tmp/p.hprof 2>/dev/null" 2>/dev/null | tr -d '\r'); [ -n "$s" ] && [ "$s" = "$ps" ] && break; ps=$s; done
+              timeout 12 $A shell "su 0 chmod 644 /data/local/tmp/p.hprof" 2>/dev/null
+              timeout 90 $A pull /data/local/tmp/p.hprof /tmp/p.hprof 2>&1 | tr -d '\r' | tail -1
+              sz=$(stat -c%s /tmp/p.hprof 2>/dev/null || echo 0); hdr=$(head -c 12 /tmp/p.hprof 2>/dev/null)
+              echo "fb dump iter=$i size=$sz hdr=$hdr"
+              if [ "$sz" -gt 1000000 ] && printf '%s' "$hdr" | grep -q "JAVA PROFILE"; then cp /tmp/p.hprof /tmp/pool.hprof; best=$sz; [ "$i" -ge 2 ] && break; fi
+              sleep 2
+            done
+            kill $BEPID 2>/dev/null
+            if [ "$best" -gt 0 ]; then
+              python3 /tmp/hprof_parse.py /tmp/pool.hprof /tmp/pool.tsv 2>&1 | tail -3 || echo "parse failed"
+              python3 /tmp/hprof_methods.py /tmp/pool.hprof /tmp/methods.tsv 2>&1 | tail -3 || echo "methods parse failed"
+            else
+              echo "fallback produced no valid heap dump either"
             fi
-            timeout 30 $A shell "su 0 sh -c 'rm -f /data/local/tmp/p.hprof; am dumpheap $APID /data/local/tmp/p.hprof'" 2>&1 | tr -d '\r' | tail -1
-            # wait for the dump file size to stabilize (dump finished), up to ~12s
-            ps=-1
-            for w in $(seq 1 12); do sleep 1; s=$(timeout 12 $A shell "su 0 stat -c%s /data/local/tmp/p.hprof 2>/dev/null" 2>/dev/null | tr -d '\r'); [ -n "$s" ] && [ "$s" = "$ps" ] && break; ps=$s; done
-            timeout 12 $A shell "su 0 chmod 644 /data/local/tmp/p.hprof" 2>/dev/null
-            timeout 90 $A pull /data/local/tmp/p.hprof /tmp/p.hprof 2>&1 | tr -d '\r' | tail -1
-            sz=$(stat -c%s /tmp/p.hprof 2>/dev/null || echo 0)
-            hdr=$(head -c 12 /tmp/p.hprof 2>/dev/null)
-            echo "dump iter=$i size=$sz hdr=$hdr"
-            if [ "$sz" -gt 1000000 ] && printf '%s' "$hdr" | grep -q "JAVA PROFILE"; then
-              cp /tmp/p.hprof /tmp/pool.hprof; best=$sz
-              [ "$i" -ge 2 ] && { echo "have stable dump, stop"; break; }
-            fi
-            sleep 2
-          done
-          echo "=== block_exit log ==="; cat /tmp/be.log
-          echo "=== logcat (pairip/firebase/exit) ==="; timeout 30 $A logcat -d 2>/dev/null | grep -iE "pairip|firebase|fatal|AndroidRuntime|underwood|route|licens|clone" | tail -30
-          if [ -f /tmp/pool.hprof ] && [ "$best" -gt 0 ]; then
-            ls -l /tmp/pool.hprof
-            python3 /tmp/hprof_parse.py /tmp/pool.hprof /tmp/pool.tsv 2>&1 | tail -3 || echo "parse failed"
-            python3 /tmp/hprof_methods.py /tmp/pool.hprof /tmp/methods.tsv 2>&1 | tail -3 || echo "methods parse failed"
-          else
-            echo "no valid live heap dump captured"
           fi
           kill $EMPID $BEPID 2>/dev/null; sleep 2
           echo "=== pool.tsv lines: $(wc -l < /tmp/pool.tsv 2>/dev/null) ==="
