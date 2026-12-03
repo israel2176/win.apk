@@ -42,7 +42,7 @@ status=0
     -Dwinapk.test.host="$OUT/libplainjvm_host.so" \
     -cp "$CP:$OUT/classes" ManifestCompare "${files[@]}" > "$OUT/manifest-compare.txt" 2>&1 || status=$?
 
-grep -a -E '^(AOSP-ERROR|AOSP-THROW|OWN-THROW|SUMMARY)' "$OUT/manifest-compare.txt" || true
+grep -a -E '^(AOSP-ERROR|AOSP-THROW|OWN-THROW|REGISTRY|SUMMARY)' "$OUT/manifest-compare.txt" || true
 {
     echo "### Manifest reader against AOSP's parser"
     echo
@@ -53,5 +53,6 @@ grep -a -E '^(AOSP-ERROR|AOSP-THROW|OWN-THROW|SUMMARY)' "$OUT/manifest-compare.t
     grep -a '^SUMMARY-FIELD	' "$OUT/manifest-compare.txt" | awk -F'\t' '{print "| `" $2 "` | " $3 " |"}' || true
     echo
     grep -a -E '^(AOSP-ERROR|AOSP-THROW|OWN-THROW)	' "$OUT/manifest-compare.txt" | cut -c1-300 | sed 's/^/- /' || true
+    grep -a -E '^REGISTRY	(DIFFERS|THROW)' "$OUT/manifest-compare.txt" | cut -c1-300 | sed 's/^/- /' || true
 } > "$OUT/summary.md"
 exit "$status"

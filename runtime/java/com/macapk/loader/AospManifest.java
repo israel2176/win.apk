@@ -7,7 +7,9 @@
 // a resource (WorkManager's SystemAlarmService is enabled="@bool/..." and disabled on a phone) and
 // Manifest.java took for enabled; then an activity's task affinity, which is the application's
 // when the activity names none; its configChanges; which of its intent filters are registered
-// (none without an action); and the permissions the package requests.
+// (none without an action); the permissions the package requests; and the permissions and
+// permission groups it declares, each made into the record PackageManager hands out by the system
+// server's own PackageInfoUtils.
 //
 // One parse per file, kept. Where AOSP's parser cannot read the file (a bundle that is not an APK,
 // one split alone, a manifest Android would refuse at install, a JVM with no AOSP resources or
@@ -50,6 +52,9 @@ final class AospManifest {
      *  this API level, and the ones AOSP adds to an app that targets an older one
      *  (POST_NOTIFICATIONS below 33, the storage and phone-state ones of the first releases). */
     private final List<String[]> usesPermissions = new ArrayList<>();  // { name, flags }
+    /** The <permission> and <permission-tree> elements, in order, and the <permission-group>s. */
+    private final List<com.android.server.pm.pkg.component.ParsedPermission> permissions;
+    private final List<com.android.server.pm.pkg.component.ParsedPermissionGroup> permissionGroups;
     private final String packageName;
 
     private AospManifest(ParsedPackage p) {
@@ -65,6 +70,8 @@ final class AospManifest {
         for (com.android.server.pm.pkg.component.ParsedUsesPermission u : p.getUsesPermissions()) {
             usesPermissions.add(new String[] { u.getName(), Integer.toString(u.getUsesPermissionFlags()) });
         }
+        permissions = p.getPermissions();
+        permissionGroups = p.getPermissionGroups();
         note(p.getReceivers());
         note(p.getServices());
         note(p.getProviders());
@@ -121,6 +128,27 @@ final class AospManifest {
 
     /** The requested permissions (above), each { name, usesPermissionFlags }. */
     List<String[]> usesPermissions() { return usesPermissions; }
+
+    /** PackageInfo.permissions as the system server fills it for these flags: every <permission>
+     *  and <permission-tree>, in order. `trees` false leaves the trees out: the permissions the
+     *  package defines. */
+    List<android.content.pm.PermissionInfo> permissions(long flags, boolean trees) {
+        List<android.content.pm.PermissionInfo> out = new ArrayList<>(permissions.size());
+        for (com.android.server.pm.pkg.component.ParsedPermission p : permissions) {
+            if (!trees && p.isTree()) continue;
+            out.add(com.android.server.pm.parsing.PackageInfoUtils.generatePermissionInfo(p, flags));
+        }
+        return out;
+    }
+
+    /** The <permission-group>s, each as PackageManager.getPermissionGroupInfo answers for these flags. */
+    List<android.content.pm.PermissionGroupInfo> permissionGroups(long flags) {
+        List<android.content.pm.PermissionGroupInfo> out = new ArrayList<>(permissionGroups.size());
+        for (com.android.server.pm.pkg.component.ParsedPermissionGroup g : permissionGroups) {
+            out.add(com.android.server.pm.parsing.PackageInfoUtils.generatePermissionGroupInfo(g, flags));
+        }
+        return out;
+    }
 
     // path -> { length, modified, AospManifest or NONE }
     private static final Map<String, Object[]> PARSED = new ConcurrentHashMap<>();

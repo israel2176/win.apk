@@ -386,6 +386,41 @@ for `enabled`: it does not.
    `PackageInfoUtils`, one kind of component at a time, `Manifest.java`
    shrinking with it; the comparison is the test at each step.
 
+   **The first kind is built: permissions.** `PackageInfoUtils` is in
+   `lib/aosp-app.jar` (`aosp_app_take.sh`, `PARSER_TAKE`), and the permissions
+   and permission groups a package declares are its records of AOSP's parse
+   (`Manifest.permissionInfos`, `permissionGroupInfos`): label, description,
+   icon, background permission and known certificates with the name, group,
+   protection level and flags Win.apk's reader kept, and the permission trees
+   `PackageInfo.permissions` holds on a device. The three places that built a
+   `PermissionInfo` by hand (`getPackageInfo`, `getPackageArchiveInfo`, the
+   broker's declarations) ask for it; Win.apk's `PermissionGroupInfo` is
+   deleted for AOSP's. With them `getPermissionInfo`,
+   `getPermissionGroupInfo`, `getAllPermissionGroups` and
+   `queryPermissionsByGroup`, which threw or answered nothing, answer as a
+   device's permission registry does, from the platform's manifest
+   (`framework-res-34.apk`, 911 permissions), the app's and those of the
+   installed packages the app may see. `windows/test/manifest/` compares the
+   declared permissions of the 92 apps (no difference) and prints a
+   `REGISTRY` line per answer of the registry.
+
+   Found on the way: AOSP's parser refuses the platform's own file, whose
+   `minSdkVersion` is 34, while Win.apk presents API level 29
+   (`PresentedSdk`); the same refusal meets any app that needs more than 29.
+   The platform's permissions are therefore still Win.apk's reading: right in
+   name, group, protection level and flags, with no label or description.
+   The API level presented against the platform shipped (AOSP 14's classes and
+   resources) is a question of its own, not answered here.
+   `getGroupOfPlatformPermission` and `getPlatformPermissionsForGroup` stay
+   as they were: on a device they are PermissionController's table, which
+   Win.apk has no copy of.
+
+   Next, in this order: the application record
+   (`generateApplicationInfo`), then activities and receivers, services,
+   providers. Those generators take the system's state of the package
+   (`PackageStateInternal`, `PackageUserStateInternal`), which Win.apk has to
+   give them first: enabled settings, install time, the data directories.
+
 ## 7. ART's run-tests through the DEX converter
 
 Win.apk runs an app's code on HotSpot after converting its DEX to JVM classes
