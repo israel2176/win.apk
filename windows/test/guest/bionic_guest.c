@@ -2526,6 +2526,8 @@ int wait4(int, int*, int, void*);
 int openpty(int*, int*, char*, const void*, const void*);
 int inotify_init1(int);
 void* iconv_open(const char*, const char*);
+size_t iconv(void*, char**, size_t*, char**, size_t*);
+int iconv_close(void*);
 int regcomp(void*, const char*, int);
 void* mremap(void*, size_t, size_t, int, ...);
 int mlock(const void*, size_t);
@@ -2791,8 +2793,18 @@ static void test_missing_forms(const char* dir) {
     int master = 0, slave = 0;
     check("openpty: ENOENT, there is no /dev/ptmx", openpty(&master, &slave, 0, 0, 0) == -1 && *__errno() == 2, 0);
     check("inotify_init1 fails with ENOSYS, not descriptor 0", inotify_init1(0) == -1 && *__errno() == 38, 0);
-    check("iconv_open fails with (iconv_t)-1 and EINVAL",
-          iconv_open("UTF-8", "UTF-16LE") == (void*)-1 && *__errno() == 22, 0);
+    // iconv as Bionic's: the Unicode encodings and ASCII; another encoding is EINVAL, not descriptor 0.
+    check("iconv_open of an encoding Bionic lacks: (iconv_t)-1 and EINVAL",
+          iconv_open("UTF-8", "EUC-JP") == (void*)-1 && *__errno() == 22, 0);
+    void* cd = iconv_open("UTF-8", "UTF-16LE");
+    char utf16[] = {'a', 0, (char)0xd0, 0x05, 0x3d, (char)0xd8, 0x00, (char)0xde};  // a, alef, U+1F600
+    char utf8[16] = {0};
+    char *from = utf16, *to = utf8;
+    size_t from_left = sizeof(utf16), to_left = sizeof(utf8);
+    check("iconv converts UTF-16LE to UTF-8",
+          cd != (void*)-1 && iconv(cd, &from, &from_left, &to, &to_left) == 0 && from_left == 0 && to_left == 9 &&
+              memcmp(utf8, "a\xd7\x90\xf0\x9f\x98\x80", 7) == 0, 0);
+    check("iconv_close", iconv_close(cd) == 0, 0);
     char re[64];
     check("regcomp does not claim to have compiled", regcomp(re, "a+", 1) != 0, 0);
     // mremap: a private anonymous mapping grows (in place or moved, with its bytes), shrinks in place, and

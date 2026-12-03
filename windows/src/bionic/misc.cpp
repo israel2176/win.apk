@@ -3141,22 +3141,6 @@ WINAPK_GUEST_ABI int g_sysinfo(GuestSysinfo* out) {
     return 0;
 }
 
-// iconv: iconv_open's failure is (iconv_t)-1 with EINVAL, "this conversion is not available". The
-// fallback's 0 was a valid descriptor, and iconv's 0 "everything converted" with the input untouched:
-// a caller that converts until its input is used up never finished.
-// TODO(iconv): UTF-8, UTF-16 and UTF-32 as Bionic has them (MultiByteToWideChar covers the rest).
-WINAPK_GUEST_ABI void* g_iconv_open(const char* to, const char* from) {
-    static std::atomic<int> reported{0};
-    if (reported.fetch_add(1) < 5) {  // a few pairs tell more than one; a caller that retries must not flood
-        std::fprintf(stderr, "[win.apk] iconv_open(\"%s\", \"%s\"): iconv is not implemented yet; the call fails "
-                             "with EINVAL\n", to ? to : "", from ? from : "");
-        std::fflush(stderr);
-    }
-    *guest_errno() = kEINVAL;
-    return reinterpret_cast<void*>(~uintptr_t{0});
-}
-WINAPK_GUEST_ABI int64_t g_iconv() { return *guest_errno() = kEBADF, -1; }  // iconv, iconv_close: no such descriptor
-
 // POSIX regular expressions: regcomp fails with REG_ESPACE (12). The fallback's 0 was "compiled", and
 // regexec's 0 "matches", for every pattern and every string.
 // TODO(regex): regcomp/regexec over Bionic's regex_t (re_nsub at offset 8) -- std::regex has the POSIX
@@ -3665,9 +3649,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("lremovexattr", g_no_xattr),
     WINAPK_SHIM("fremovexattr", g_no_xattr),
     WINAPK_SHIM("sysinfo", g_sysinfo),
-    WINAPK_SHIM("iconv_open", g_iconv_open),
-    WINAPK_SHIM("iconv", g_iconv),
-    WINAPK_SHIM("iconv_close", g_iconv),
     WINAPK_SHIM("regcomp", g_regcomp),
     WINAPK_SHIM("regexec", g_regexec),
     WINAPK_SHIM("regerror", g_regerror),

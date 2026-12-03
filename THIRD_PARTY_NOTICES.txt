@@ -220,13 +220,13 @@ classes (windows/java/aosp_app, AGPL-3.0 as the rest of Win.apk).
 Bionic (Android's C library), AOSP 14 -- parts of the libc the runtime gives
 an app's native code (windows/src/bionic/)
 SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause AND BSD-2-Clause AND ISC
-Android's services table (libc/dns/net/services.h), the names of its users
-and groups (from system/core's android_filesystem_config.h), and functions
-written after Bionic's own sources and the BSD ones it takes them from: users
-and groups (libc/bionic/grp_pwd.cpp), services (libc/dns/net/getservent.c),
-the mount table (libc/bionic/mntent.cpp), vswprintf and lsearch (OpenBSD's),
-fts (OpenBSD's), strptime (libc/tzcode, OpenBSD's), getsubopt (FreeBSD's)
-and cpow's formula (NetBSD's, after Cephes).
+Android's services table (libc/dns/net/services.h), the names of its users and
+groups (from system/core's android_filesystem_config.h), and functions written
+after Bionic's own sources and the BSD ones it takes them from: users and
+groups (libc/bionic/grp_pwd.cpp), services (libc/dns/net/getservent.c), the
+mount table (libc/bionic/mntent.cpp), iconv (libc/bionic/iconv.cpp), vswprintf
+and lsearch (OpenBSD's), fts (OpenBSD's), strptime (libc/tzcode, OpenBSD's),
+getsubopt (FreeBSD's) and cpow's formula (NetBSD's, after Cephes).
 Copyright (C) The Android Open Source Project; (c) The Regents of the
 University of California; (c) the OpenBSD and NetBSD authors named in each
 file. Source: https://android.googlesource.com/platform/bionic , tag

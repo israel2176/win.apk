@@ -455,13 +455,14 @@ here: the loader gives it a stub that returns 0, so the caller goes on with a
 wrong value. An app meets the same.
 
 273 functions were added, each as Bionic defines it and each checked by
-Bionic's test of it:
+Bionic's test of it, and `iconv`, which only refused, now converts:
 
 | Area | Added |
 |---|---|
 | `<math.h>` | the long double functions (binary128, as x86_64 Android's), the classification functions, Bessel, `lgamma_r`, `remquo`, `scalbln`, `significand`, `nexttoward` |
 | `<complex.h>` | all 57 |
 | `<string.h>`, `<stdlib.h>` | `strchrnul`, `memset_explicit`, `swab`, `getsubopt`, `insque`/`remque`, `imaxabs`/`imaxdiv`, the `_l` forms, `0b` numbers in the `strtol` family, `hsearch` with its `_r` forms |
+| `<iconv.h>` | `iconv_open`, `iconv`, `iconv_close` as Bionic's own: ASCII, UTF-8, UTF-16, UTF-32, `wchar_t`, `//IGNORE`, `//TRANSLIT` |
 | `<wchar.h>`, `<uchar.h>` | `wcpcpy`, `wcsncat`, `wcsspn`, `wcstok`, `wcsdup`, `wmempcpy`, `towctrans`, `wcstoimax`, `fputwc`/`fputws`, `mbrtoc16`/`c16rtomb`, `mbrtoc32`/`c32rtomb` |
 | `<threads.h>`, `<pthread.h>` | C11 threads (`thrd_*`, `mtx_*`, `cnd_*`, `tss_*`, `call_once`), barriers, the rwlock, barrier, mutex-protocol and inherit-sched attributes |
 | `<stdio.h>`, files | `fgetpos`/`fsetpos`, `creat64`, `freopen64`, `statvfs64`, `posix_fadvise64`, `futimes`, `lutimes`, `futimesat` |
@@ -472,13 +473,13 @@ not a multiple of the alignment, as Bionic does; `strsignal` names the
 real-time signals from `SIGRTMIN`; `wcstold` returns a binary128;
 `pthread_condattr_setclock` no longer clears the attribute's shared bit.
 
-After them, under Wine: **1,811 of 2,723 pass**, none lost. The numbers the
+After them, under Wine: **1,841 of 2,723 pass**, none lost. The numbers the
 project goes by are the Windows job's: Wine's C runtime rounds and computes
 some `<math.h>` results differently from Windows' UCRT.
 
 ### What is left
 
-912 tests do not pass (786 fail, 84 end the process, 12 do not end, 30 skip
+882 tests do not pass (about 756 fail, 84 end the process, 12 do not end, 30 skip
 themselves). By Bionic's suite, the largest:
 
 | Suite | Not passing | Mostly |
@@ -490,7 +491,6 @@ themselves). By Bionic's suite, the largest:
 | `time` | 35 | POSIX timers, `mktime` and `strftime` with `TZ`, `clock_getres`, CPU-time clocks |
 | `signal` | 34 | `sigqueue`, `sigaltstack`, `sigsuspend`, real-time signals (#391) |
 | `stdlib` | 33 | pseudo-terminals, `system`, `realpath`'s errors |
-| `iconv` | 30 | not there at all; Bionic's own is 400 lines over its Unicode functions |
 | `wchar`, `wctype`, `uchar` | 40 | wide streams, characters above U+FFFF where the host's `wchar_t` is 16-bit |
 | `sys_stat`, `dirent`, `fcntl`, `glob`, `ftw`, `sys_xattr` | 74 | `O_TMPFILE`, `scandirat`, `glob`, `nftw`, extended attributes |
 | The other suites, a few each | 188 | |
