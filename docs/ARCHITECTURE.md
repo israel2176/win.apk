@@ -529,7 +529,8 @@ function that takes one is never a no-op shared with other names:
 `register_shim_functions` refuses one that is, with a log line; a struct
 returned in memory, `mallinfo`'s, through AAPCS64's indirect result register
 x8, where System V takes a hidden first argument: a guest intrinsic writes it
-there); and turns a host call into guest code (a callback)
+there; `<fenv.h>` on the guest's own FPCR and FPSR, with arm64's 8-byte
+`fenv_t` and values, also intrinsics, and an arm64 `__fe_dfl_env`); and turns a host call into guest code (a callback)
 into interpretation through an execute-fault handler, since arm64 text is
 never mapped executable. A raw system call (`SVC #0`, or the `syscall()`
 import) carries arm64's numbers, which `arm64_abi.cpp` maps onto the shim:

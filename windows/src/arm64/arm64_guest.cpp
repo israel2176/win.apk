@@ -507,15 +507,83 @@ HostFunction host_function(uint64_t fn) {
 // The TLSDESC resolver is one too: AArch64's TLSDESC call may change only x0
 // (and lr, flags), where a host call also writes x1 and v0.
 
-enum Intrinsic { kSetjmp, kSigsetjmp, kLongjmp, kStrtold, kTlsDesc, kMallinfo, kIntrinsicCount };
+// And <fenv.h> (#334): the floating-point environment arm64 code computes under
+// is its own FPCR and FPSR, not the host's x87 and MXCSR the shim's functions
+// read, and bionic's arm64 fenv_t is 8 bytes, {FPCR, FPSR}, where the shim's
+// x86_64 one is 32: fegetenv wrote 24 bytes past the caller's. These do what
+// bionic's libm/arm64/fenv.c does, with arm64's values: FE_INVALID 0x01 ...
+// FE_INEXACT 0x10 are FPSR's cumulative bits, the rounding modes 0..3 are
+// FPCR.RMode (bits 22-23); no exception traps.
+
+enum Intrinsic {
+    kSetjmp, kSigsetjmp, kLongjmp, kStrtold, kTlsDesc, kMallinfo,
+    kFeClearExcept, kFeGetExceptFlag, kFeSetExceptFlag, kFeRaiseExcept, kFeTestExcept, kFeGetRound, kFeSetRound,
+    kFeGetEnv, kFeSetEnv, kFeHoldExcept, kFeUpdateEnv, kFeEnableExcept, kFeDisableExcept, kFeGetExcept,
+    kIntrinsicCount
+};
 const uint8_t g_intrinsics[kIntrinsicCount] = {};
 constexpr uint64_t kJmpBufMagic = 0x77696e61706b6a62ull;  // "winapkjb"
+
+constexpr uint32_t kFeAllExcept = 0x1f;
+constexpr int kRModeShift = 22;
+constexpr uint32_t kRModeMask = 3u << kRModeShift;
+struct A64Fenv {  // bionic's arm64 fenv_t
+    uint32_t control, status;
+};
+
+// One <fenv.h> function on the caller's FPCR and FPSR; its result in x0.
+int64_t run_fenv(Cpu& c, Intrinsic kind) {
+    const int excepts = static_cast<int>(c.x[0]) & static_cast<int>(kFeAllExcept);
+    auto* env = reinterpret_cast<A64Fenv*>(c.x[0]);
+    switch (kind) {
+        case kFeClearExcept: c.fpsr &= ~static_cast<uint32_t>(excepts); return 0;
+        case kFeRaiseExcept: c.fpsr |= static_cast<uint32_t>(excepts); return 0;
+        case kFeTestExcept: return static_cast<int64_t>(c.fpsr & static_cast<uint32_t>(excepts));
+        case kFeGetExceptFlag: {  // (fexcept_t* flagp, int excepts): fexcept_t is 32 bits
+            const uint32_t e = static_cast<uint32_t>(c.x[1]) & kFeAllExcept;
+            *reinterpret_cast<uint32_t*>(c.x[0]) = c.fpsr & e;
+            return 0;
+        }
+        case kFeSetExceptFlag: {  // (const fexcept_t* flagp, int excepts)
+            const uint32_t e = static_cast<uint32_t>(c.x[1]) & kFeAllExcept;
+            c.fpsr = (c.fpsr & ~e) | (*reinterpret_cast<const uint32_t*>(c.x[0]) & e);
+            return 0;
+        }
+        case kFeGetRound: return static_cast<int64_t>((c.fpcr & kRModeMask) >> kRModeShift);
+        case kFeSetRound: {
+            const uint32_t round = static_cast<uint32_t>(c.x[0]);
+            if (round > 3) return -1;
+            c.fpcr = (c.fpcr & ~kRModeMask) | (round << kRModeShift);
+            return 0;
+        }
+        case kFeGetEnv: *env = {c.fpcr, c.fpsr}; return 0;
+        case kFeSetEnv: c.fpcr = env->control; c.fpsr = env->status; return 0;
+        case kFeHoldExcept:
+            *env = {c.fpcr, c.fpsr};
+            c.fpsr &= ~kFeAllExcept;
+            return 0;
+        case kFeUpdateEnv: {
+            const uint32_t raised = c.fpsr & kFeAllExcept;
+            c.fpcr = env->control;
+            c.fpsr = env->status | raised;
+            return 0;
+        }
+        case kFeEnableExcept: return -1;  // arm64 Android has no trapping exceptions
+        case kFeDisableExcept: case kFeGetExcept: default: return 0;
+    }
+}
 
 bool run_intrinsic(Cpu& c, uint64_t target) {
     const uint64_t base = reinterpret_cast<uint64_t>(g_intrinsics);
     if (target < base || target >= base + kIntrinsicCount) return false;
+    const auto kind = static_cast<Intrinsic>(target - base);
+    if (kind >= kFeClearExcept) {
+        c.x[0] = static_cast<uint64_t>(run_fenv(c, kind));
+        c.pc = c.x[30];
+        return true;
+    }
     uint64_t* buf = reinterpret_cast<uint64_t*>(c.x[0]);
-    switch (static_cast<Intrinsic>(target - base)) {
+    switch (kind) {
         case kTlsDesc: {
             // x0 = the descriptor ElfImage filled: {this resolver, &(module,
             // offset)}. The answer is the variable's address minus TPIDR_EL0,
@@ -839,9 +907,10 @@ void register_shim_functions() {
 }
 
 // A host call that reads or writes more of the guest's registers than the
-// argument and result ones: setjmp and longjmp (and the null-pointer fault,
-// which reports them). The JIT stops for these and makes every other host
-// call from inside its generated code (Hooks::full_state_call).
+// argument and result ones: setjmp and longjmp, <fenv.h>'s on FPCR and FPSR
+// (and the null-pointer fault, which reports them). The JIT stops for these
+// and makes every other host call from inside its generated code
+// (Hooks::full_state_call).
 bool full_state_call(uint64_t target) {
     const uint64_t base = reinterpret_cast<uint64_t>(g_intrinsics);
     return target == 0 || (target >= base && target < base + kIntrinsicCount);
@@ -977,6 +1046,11 @@ void* guest_intrinsic(const char* name) {
         {"longjmp", kLongjmp}, {"_longjmp", kLongjmp}, {"siglongjmp", kLongjmp},
         {"strtold", kStrtold}, {"strtold_l", kStrtold},
         {"mallinfo", kMallinfo},
+        {"feclearexcept", kFeClearExcept}, {"fegetexceptflag", kFeGetExceptFlag},
+        {"fesetexceptflag", kFeSetExceptFlag}, {"feraiseexcept", kFeRaiseExcept}, {"fetestexcept", kFeTestExcept},
+        {"fegetround", kFeGetRound}, {"fesetround", kFeSetRound}, {"fegetenv", kFeGetEnv}, {"fesetenv", kFeSetEnv},
+        {"feholdexcept", kFeHoldExcept}, {"feupdateenv", kFeUpdateEnv}, {"feenableexcept", kFeEnableExcept},
+        {"fedisableexcept", kFeDisableExcept}, {"fegetexcept", kFeGetExcept},
         {"__winapk_tlsdesc", kTlsDesc},  // ElfImage's R_AARCH64_TLSDESC, never an import
     };
     for (const auto& n : kNames) {
