@@ -38,10 +38,12 @@ with open(sys.argv[2], "w") as f:
     f.write("};\n#define android_id_count (sizeof(android_ids) / sizeof(android_ids[0]))\n")
 PY
 
+# -fno-builtin as AOSP builds them: the compiler would otherwise answer a call itself (an allocation
+# compared with null is "not null" without the call).
 compile() {  # compile <source> [-std=...]
     local src="$1" name
     name="$(basename "$src" | sed 's/\.[a-z]*$//')"
-    "$CXX" --target=x86_64-linux-android34 "${2:--std=gnu++20}" -O1 -fPIE -D_GNU_SOURCE -D_FORTIFY_SOURCE=2 -w \
+    "$CXX" --target=x86_64-linux-android34 "${2:--std=gnu++20}" -O1 -fPIE -fno-builtin -D_GNU_SOURCE -D_FORTIFY_SOURCE=2 -w \
         -I"$GTEST/include" -I"$GTEST" -I"$WORK/bionic/tests" -I"$WORK/bionic/libc" -I"$WORK/bionic/libc/platform" \
         -I"$WORK/bionic/libc/kernel" -I"$WORK/libbase/include" -I"$WORK/extra" \
         -c "$src" -o "$WORK/obj/$name.o" > "$WORK/log/$name.log" 2>&1 || { rm -f "$WORK/obj/$name.o"; echo "$name"; }

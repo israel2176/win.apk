@@ -71,6 +71,9 @@ int* guest_errno();
 void set_errno_from_crt(int crt_errno);
 // strtold for guest code (string.cpp): the value as the binary128 Android's long double is.
 GuestQuad guest_strtold(const char* s, char** end);
+// strtoll and strtoull as the guest has them (C23's "0b", a lone "0x"), for the wide forms.
+long long guest_strtoll(const char* s, char** end, int base);
+unsigned long long guest_strtoull(const char* s, char** end, int base);
 // Sets the guest's errno from a Win32 error code.
 void set_errno_from_win32(unsigned long win32_error);
 // Linux's number for a UCRT errno value.

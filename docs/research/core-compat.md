@@ -444,7 +444,9 @@ that does not end as TIMEOUT, and runs the rest of its suite again. Death
 tests are left out: they need `fork`, which the shim does not have (#117).
 Two informational CI jobs on pull requests: the program built on Ubuntu, run
 on Windows; `pass.txt` beside the script is the list a change must not
-shorten.
+shorten. The tests are compiled with `-fno-builtin`, as AOSP compiles them:
+without it the compiler answers `creal`, `copysignl` or `aligned_alloc(...) ==
+nullptr` itself and the shim's function is never called.
 
 ### What it found
 
@@ -459,14 +461,14 @@ Bionic's test of it, and `iconv`, which only refused, now converts:
 
 | Area | Added |
 |---|---|
-| `<math.h>` | the long double functions (binary128, as x86_64 Android's), the classification functions, Bessel, `lgamma_r`, `remquo`, `scalbln`, `significand`, `nexttoward` |
-| `<complex.h>` | all 57 |
+| `<math.h>` | the long double functions (binary128, as x86_64 Android's), the classification functions, Bessel, `lgamma_r`, `remquo`, `scalbln`, `significand`, `nexttoward`, `copysignl`, `fmal`, `finitef` |
+| `<complex.h>` | all 66 |
 | `<string.h>`, `<stdlib.h>` | `strchrnul`, `memset_explicit`, `swab`, `getsubopt`, `insque`/`remque`, `imaxabs`/`imaxdiv`, the `_l` forms, `0b` numbers in the `strtol` family, `hsearch` with its `_r` forms |
 | `<iconv.h>` | `iconv_open`, `iconv`, `iconv_close` as Bionic's own: ASCII, UTF-8, UTF-16, UTF-32, `wchar_t`, `//IGNORE`, `//TRANSLIT` |
 | `<regex.h>` | `regcomp`, `regexec`, `regerror`, `regfree` over the C++ library's POSIX grammars (they only refused); `REG_NEWLINE` by searching each line. Bionic's own is Henry Spencer's, so an expression at the edge of the grammar may be read differently |
-| `<wchar.h>`, `<uchar.h>` | `wcpcpy`, `wcsncat`, `wcsspn`, `wcstok`, `wcsdup`, `wmempcpy`, `towctrans`, `wcstoimax`, `fputwc`/`fputws`, `mbrtoc16`/`c16rtomb`, `mbrtoc32`/`c32rtomb` |
+| `<wchar.h>`, `<uchar.h>` | `wcpcpy`, `wcsncat`, `wcsspn`, `wcstok`, `wcsdup`, `wmempcpy`, `towctrans`, `wcstoimax`, `wcsftime`, `fputwc`/`fputws`, `mbrtoc16`/`c16rtomb`, `mbrtoc32`/`c32rtomb` |
 | `<threads.h>`, `<pthread.h>` | C11 threads (`thrd_*`, `mtx_*`, `cnd_*`, `tss_*`, `call_once`), barriers, the rwlock, barrier, mutex-protocol and inherit-sched attributes |
-| `<stdio.h>`, files | `fgetpos`/`fsetpos`, `creat64`, `freopen64`, `statvfs64`, `posix_fadvise64`, `futimes`, `lutimes`, `futimesat` |
+| `<stdio.h>`, files | `statx`, `fgetpos`/`fsetpos`, `creat64`, `freopen64`, `statvfs64`, `posix_fadvise64`, `futimes`, `lutimes`, `futimesat` |
 | `<unistd.h>` and others | `sysconf` for every name Bionic answers, `get_nprocs`, `get_phys_pages`, `getloadavg`, `getlogin`, `setprogname`, `timespec_get`, `thrd_sleep`, termios' `cf*` functions, classful `inet_*`, `ether_aton`/`ether_ntoa`, utmp's no-ops |
 
 Wrong answers put right on the way:
@@ -493,13 +495,13 @@ Wrong answers put right on the way:
   done. `statx` answers from `fstatat` now; the others are `ENOSYS`, as on a
   phone or on a kernel older than the call.
 
-After them, under Wine: **1,907 of 2,723 pass**, none lost. The numbers the
+After them, under Wine: **1,938 of 2,723 pass**, none lost. The numbers the
 project goes by are the Windows job's: Wine's C runtime rounds and computes
 some `<math.h>` results differently from Windows' UCRT.
 
 ### What is left
 
-816 tests do not pass (about 690 fail, 84 end the process, 12 do not end, 30 skip
+785 tests do not pass (about 660 fail, 84 end the process, 12 do not end, 30 skip
 themselves). By Bionic's suite, the largest:
 
 | Suite | Not passing | Mostly |
@@ -514,6 +516,21 @@ themselves). By Bionic's suite, the largest:
 | `wchar`, `wctype`, `uchar` | 40 | wide streams, characters above U+FFFF where the host's `wchar_t` is 16-bit |
 | `sys_stat`, `dirent`, `fcntl`, `glob`, `ftw`, `sys_xattr` | 74 | `O_TMPFILE`, `scandirat`, `glob`, `nftw`, extended attributes |
 | The other suites, a few each | 188 | |
+
+Three findings the numbers do not show:
+
+- The wide-character classes (`iswalpha`, `towupper`) know ASCII and Latin-1
+  and `wcwidth` is missing: Bionic answers all of them from ICU's character
+  properties. The graphics DLL carries ICU 72 with its data; giving the shim
+  those properties is a change between two layers, so an issue.
+- `realpath` answers with the host's path (`C:\...`) where `getcwd` answers
+  with a rooted one (`/C:/...`) and an app's own files have Android names
+  (`/data/user/0/<pkg>`): three spellings of one place. Which one native
+  code should see belongs with the path mapping (`paths.cpp`), not here.
+- The tests read `/proc` for much of what they check (a thread's state, the
+  mappings, the open descriptors): about 60 of the failures are that and not
+  the function under test. An app on Android 10 and later cannot read most
+  of it either.
 
 Two of these are not point fixes: `stdio` and `math_h`. They are answered by
 the host's C runtime, whose formatting and last digits are Microsoft's, and

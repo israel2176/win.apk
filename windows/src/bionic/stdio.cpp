@@ -1320,6 +1320,8 @@ WINAPK_GUEST_ABI char* g_getcwd(char* buf, size_t n) {
     return buf;
 }
 WINAPK_GUEST_ABI char* g_realpath(const char* path, char* out) {
+    if (!path) return *guest_errno() = kEINVAL, nullptr;
+    if (!*path) return *guest_errno() = kENOENT, nullptr;  // GetFullPathNameW would answer the current directory
     wchar_t full[MAX_PATH * 4];
     if (!GetFullPathNameW(host_path(path).c_str(), MAX_PATH * 4, full, nullptr)) {
         set_errno_from_win32(GetLastError());

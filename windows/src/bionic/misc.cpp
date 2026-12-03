@@ -309,6 +309,40 @@ WINAPK_GUEST_ABI size_t g_strftime(char* s, size_t n, const char* fmt, const Gue
     const std::tm t = from_guest_tm(g);
     return std::strftime(s, n, fmt, &t);
 }
+// wcsftime: strftime with the format and the result carried through UTF-8 (a wchar_t is 32 bits).
+// 0 when the result with its terminator does not fit in `n` wide characters, as strftime's.
+WINAPK_GUEST_ABI size_t g_wcsftime(char32_t* out, size_t n, const char32_t* fmt, const GuestTm* g) {
+    std::string narrow_fmt;
+    for (; *fmt; ++fmt) {
+        const char32_t c = *fmt;
+        if (c < 0x80) {
+            narrow_fmt += static_cast<char>(c);
+        } else if (c < 0x800) {
+            narrow_fmt += {static_cast<char>(0xc0 | (c >> 6)), static_cast<char>(0x80 | (c & 0x3f))};
+        } else if (c < 0x10000) {
+            narrow_fmt += {static_cast<char>(0xe0 | (c >> 12)), static_cast<char>(0x80 | ((c >> 6) & 0x3f)),
+                           static_cast<char>(0x80 | (c & 0x3f))};
+        } else {
+            narrow_fmt += {static_cast<char>(0xf0 | (c >> 18)), static_cast<char>(0x80 | ((c >> 12) & 0x3f)),
+                           static_cast<char>(0x80 | ((c >> 6) & 0x3f)), static_cast<char>(0x80 | (c & 0x3f))};
+        }
+    }
+    std::vector<char> narrow(n * 4 + 1);
+    const size_t bytes = g_strftime(narrow.data(), narrow.size(), narrow_fmt.c_str(), g);
+    if (bytes == 0) return 0;
+    size_t count = 0;
+    for (size_t i = 0; i < bytes; ++count) {
+        const unsigned char lead = static_cast<unsigned char>(narrow[i]);
+        const size_t length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+        char32_t c = length == 1 ? lead : lead & (0xff >> (length + 1));
+        for (size_t k = 1; k < length && i + k < bytes; ++k) c = (c << 6) | (narrow[i + k] & 0x3f);
+        if (count + 1 >= n) return 0;
+        out[count] = c;
+        i += length;
+    }
+    out[count] = 0;
+    return count;
+}
 // tzset fills Bionic's timezone (seconds west of UTC, a 64-bit long), daylight
 // and tzname from the host's zone. Guest code may read them without calling
 // tzset, so they are filled once at startup too.
@@ -2473,6 +2507,15 @@ int quad_compare(GuestQuad x, GuestQuad y) {
     if (mx == my) return 0;
     return ((mx < my) != nx) ? -1 : 1;
 }
+WINAPK_GUEST_ABI GuestQuad m_copysignl(GuestQuad x, GuestQuad y) {
+    const uint64_t sign = 0x8000000000000000ull;
+    x[1] = static_cast<int64_t>((static_cast<uint64_t>(x[1]) & ~sign) | (static_cast<uint64_t>(y[1]) & sign));
+    return x;
+}
+WINAPK_GUEST_ABI GuestQuad m_fmal(GuestQuad x, GuestQuad y, GuestQuad z) {
+    return ld_to_quad(std::fma(quad_to_ld(x), quad_to_ld(y), quad_to_ld(z)));
+}
+WINAPK_GUEST_ABI int m_finitef(float x) { return std::isfinite(x); }
 WINAPK_GUEST_ABI GuestQuad m_fmaxl(GuestQuad x, GuestQuad y) {
     if (quad_class(x) == kFpNan) return y;
     if (quad_class(y) == kFpNan) return x;
@@ -2582,6 +2625,20 @@ WINAPK_GUEST_ABI Cl c_cpowl(Cl x, Cl y) { return guest_complex_l(cpow_of(host_co
 WINAPK_GUEST_ABI double c_cabs(Cd z) { return std::abs(host_complex(z)); }
 WINAPK_GUEST_ABI float c_cabsf(Cf z) { return std::abs(host_complex(z)); }
 WINAPK_GUEST_ABI GuestQuad c_cabsl(Cl z) { return ld_to_quad(std::abs(host_complex(z))); }
+// The parts and the conjugate. A compiler answers these itself; code built without its builtins
+// (-O0, -fno-builtin) calls them.
+WINAPK_GUEST_ABI double c_creal(Cd z) { return z.re; }
+WINAPK_GUEST_ABI float c_crealf(Cf z) { return z.re; }
+WINAPK_GUEST_ABI GuestQuad c_creall(Cl z) { return z.re; }
+WINAPK_GUEST_ABI double c_cimag(Cd z) { return z.im; }
+WINAPK_GUEST_ABI float c_cimagf(Cf z) { return z.im; }
+WINAPK_GUEST_ABI GuestQuad c_cimagl(Cl z) { return z.im; }
+WINAPK_GUEST_ABI Cd c_conj(Cd z) { return {z.re, -z.im}; }
+WINAPK_GUEST_ABI Cf c_conjf(Cf z) { return {z.re, -z.im}; }
+WINAPK_GUEST_ABI Cl c_conjl(Cl z) {
+    z.im[1] ^= static_cast<int64_t>(0x8000000000000000ull);  // the sign bit of a binary128
+    return z;
+}
 WINAPK_GUEST_ABI double c_carg(Cd z) { return std::arg(host_complex(z)); }
 WINAPK_GUEST_ABI float c_cargf(Cf z) { return std::arg(host_complex(z)); }
 WINAPK_GUEST_ABI GuestQuad c_cargl(Cl z) { return ld_to_quad(std::arg(host_complex(z))); }
@@ -3881,6 +3938,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("android_get_device_api_level", g_get_device_api_level),
     WINAPK_SHIM("syscall", g_syscall),
     WINAPK_SHIM("strftime_l", g_strftime),
+    WINAPK_SHIM("wcsftime", g_wcsftime),
+    WINAPK_SHIM("wcsftime_l", g_wcsftime),
     WINAPK_SHIM("strptime", g_strptime),
     WINAPK_SHIM("strptime_l", g_strptime),
     {"timezone", &g_timezone},
@@ -4159,6 +4218,18 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("remainderl", m_remainderl),
     WINAPK_SHIM("nanl", m_nanl),
     WINAPK_SHIM("fmaxl", m_fmaxl),
+    WINAPK_SHIM("copysignl", m_copysignl),
+    WINAPK_SHIM("fmal", m_fmal),
+    WINAPK_SHIM("finitef", m_finitef),
+    WINAPK_SHIM("creal", c_creal),
+    WINAPK_SHIM("crealf", c_crealf),
+    WINAPK_SHIM("creall", c_creall),
+    WINAPK_SHIM("cimag", c_cimag),
+    WINAPK_SHIM("cimagf", c_cimagf),
+    WINAPK_SHIM("cimagl", c_cimagl),
+    WINAPK_SHIM("conj", c_conj),
+    WINAPK_SHIM("conjf", c_conjf),
+    WINAPK_SHIM("conjl", c_conjl),
     WINAPK_SHIM("fminl", m_fminl),
     WINAPK_SHIM("nextafterl", m_nextafterl),
     WINAPK_SHIM("frexpl", m_frexpl),
