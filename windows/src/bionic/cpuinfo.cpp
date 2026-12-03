@@ -222,7 +222,27 @@ unsigned clock_mhz(uint32_t max_leaf, const std::string& brand) {
     return static_cast<unsigned>(std::strtod(brand.c_str() + at + 1, nullptr) * 1000 + 0.5);
 }
 
+// What an arm64 kernel shows (arch/arm64/kernel/cpuinfo.c), for an app that is shown an arm64
+// device (WINAPK_ARM64_DEVICE, set by the host for an app whose arm64 library folder ships an x86
+// translator's sidecar). The Features line is what AT_HWCAP tells arm64 code (arm64::kHwcap: fp,
+// asimd) and nothing more; the core is a Cortex-A55 (implementer 0x41, part 0xd05), the most common
+// little core. Virbox Protector reads this file and stops an app whose CPU is an Intel one.
+std::string arm64_cpuinfo_text() {
+    const int count = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    std::string text;
+    char block[256];
+    for (int i = 0; i < (count > 0 ? count : 1); ++i) {
+        std::snprintf(block, sizeof block,
+                      "processor\t: %d\nBogoMIPS\t: 52.00\nFeatures\t: fp asimd\nCPU implementer\t: 0x41\n"
+                      "CPU architecture: 8\nCPU variant\t: 0x2\nCPU part\t: 0xd05\nCPU revision\t: 0\n\n",
+                      i);
+        text += block;
+    }
+    return text;
+}
+
 std::string cpuinfo_text() {
+    if (arm64_device()) return arm64_cpuinfo_text();
     const Regs l0 = cpuid(0);
     const uint32_t max_leaf = l0.a;
     char vendor[13] = {};
@@ -345,6 +365,11 @@ void write_if_changed(const std::wstring& file, const std::string& text) {
 }
 
 }  // namespace
+
+bool arm64_device() {
+    static const bool on = GetEnvironmentVariableA("WINAPK_ARM64_DEVICE", nullptr, 0) > 0;
+    return on;
+}
 
 void refresh_cpu_file(const char* guest_path, const std::wstring& host) {
     if (!guest_path || host.empty()) return;

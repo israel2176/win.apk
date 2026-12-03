@@ -1219,6 +1219,14 @@ std::map<std::string, std::string>& props() {
         {"ro.debuggable", "0"},
         {"ro.secure", "1"},
     };
+    // An app shown an arm64 device (arm64_device) is shown one with a radio, as phones are: Virbox
+    // Protector stops an app whose baseband is empty, which only an emulator's is. "unknown" is what
+    // Build.RADIO says, and is enough.
+    static const bool radio = [] {
+        if (arm64_device()) m.emplace("gsm.version.baseband", "unknown");
+        return true;
+    }();
+    (void)radio;
     return m;
 }
 

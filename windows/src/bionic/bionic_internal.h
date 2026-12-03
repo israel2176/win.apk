@@ -207,6 +207,10 @@ std::string proc_maps_file_text();
 // present,online}, writes this machine's text to `host`, the file host_path() mapped it to,
 // once per process (the kernel's files, which Windows has not got).
 void refresh_cpu_file(const char* guest_path, const std::wstring& host);
+// cpuinfo.cpp: whether this app is shown an arm64 device (WINAPK_ARM64_DEVICE, set by the host for an
+// app whose arm64 library folder ships an x86 translator's sidecar): /proc/cpuinfo is an arm64
+// kernel's, and gsm.version.baseband is set.
+bool arm64_device();
 
 // cacerts.cpp: the host directory that answers Android's system CA store
 // (/system/etc/security/cacerts), built from the roots Windows trusts on the
