@@ -225,7 +225,8 @@ and groups (from system/core's android_filesystem_config.h), and functions
 written after Bionic's own sources and the BSD ones it takes them from: users
 and groups (libc/bionic/grp_pwd.cpp), services (libc/dns/net/getservent.c),
 the mount table (libc/bionic/mntent.cpp), vswprintf and lsearch (OpenBSD's),
-fts (OpenBSD's) and strptime (libc/tzcode, OpenBSD's).
+fts (OpenBSD's), strptime (libc/tzcode, OpenBSD's), getsubopt (FreeBSD's)
+and cpow's formula (NetBSD's, after Cephes).
 Copyright (C) The Android Open Source Project; (c) The Regents of the
 University of California; (c) the OpenBSD and NetBSD authors named in each
 file. Source: https://android.googlesource.com/platform/bionic , tag

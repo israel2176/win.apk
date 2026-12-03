@@ -424,3 +424,82 @@ core library's known limits; neither is a small fix.
 
 The 592 tests left out need ART's test library (`libarttest`), smali
 or a build script; `139-register-natives`-style JNI tests belong with #389.
+
+## 8. Bionic's own tests through the shim
+
+An app's native code calls Android's C library, which here is Win.apk's shim
+(`windows/src/bionic/`, `windows/src/mini_bionic.cpp`) over the UCRT and
+Win32. `platform/bionic`'s `tests/` folder (`android-14.0.0_r1`, BSD) is how
+Google checks that library on a device, about 4,000 GoogleTest cases.
+
+`windows/test/bionictests/build.sh` builds them with the NDK (r26d, API 34,
+x86_64) into one Android program, `bionic-tests`, a PIE as an app's own
+executable is: 139 of the 156 test files. Ten do not compile outside the
+platform's build (they read Bionic's private headers) and seven need the
+platform's helper libraries or the dynamic linker's own test libraries; the
+script writes both lists. `run.py` runs the program as the shim's
+`posix_spawn` runs an app's child program (`--exec`, `host/exec_main.cpp`),
+one process per suite, marks a test that ends the process as CRASH and one
+that does not end as TIMEOUT, and runs the rest of its suite again. Death
+tests are left out: they need `fork`, which the shim does not have (#117).
+Two informational CI jobs on pull requests: the program built on Ubuntu, run
+on Windows; `pass.txt` beside the script is the list a change must not
+shorten.
+
+### What it found
+
+The first run, on the shim as it was: **1,426 of 2,723 pass**. The largest
+cause was not a wrong answer but a missing function. The tests import 403
+functions the shim did not have, and a missing import is not a link error
+here: the loader gives it a stub that returns 0, so the caller goes on with a
+wrong value. An app meets the same.
+
+273 functions were added, each as Bionic defines it and each checked by
+Bionic's test of it:
+
+| Area | Added |
+|---|---|
+| `<math.h>` | the long double functions (binary128, as x86_64 Android's), the classification functions, Bessel, `lgamma_r`, `remquo`, `scalbln`, `significand`, `nexttoward` |
+| `<complex.h>` | all 57 |
+| `<string.h>`, `<stdlib.h>` | `strchrnul`, `memset_explicit`, `swab`, `getsubopt`, `insque`/`remque`, `imaxabs`/`imaxdiv`, the `_l` forms, `0b` numbers in the `strtol` family, `hsearch` with its `_r` forms |
+| `<wchar.h>`, `<uchar.h>` | `wcpcpy`, `wcsncat`, `wcsspn`, `wcstok`, `wcsdup`, `wmempcpy`, `towctrans`, `wcstoimax`, `fputwc`/`fputws`, `mbrtoc16`/`c16rtomb`, `mbrtoc32`/`c32rtomb` |
+| `<threads.h>`, `<pthread.h>` | C11 threads (`thrd_*`, `mtx_*`, `cnd_*`, `tss_*`, `call_once`), barriers, the rwlock, barrier, mutex-protocol and inherit-sched attributes |
+| `<stdio.h>`, files | `fgetpos`/`fsetpos`, `creat64`, `freopen64`, `statvfs64`, `posix_fadvise64`, `futimes`, `lutimes`, `futimesat` |
+| `<unistd.h>` and others | `sysconf` for every name Bionic answers, `get_nprocs`, `get_phys_pages`, `getloadavg`, `getlogin`, `setprogname`, `timespec_get`, `thrd_sleep`, termios' `cf*` functions, classful `inet_*`, `ether_aton`/`ether_ntoa`, utmp's no-ops |
+
+Wrong answers put right on the way: `aligned_alloc` refuses a size that is
+not a multiple of the alignment, as Bionic does; `strsignal` names the
+real-time signals from `SIGRTMIN`; `wcstold` returns a binary128;
+`pthread_condattr_setclock` no longer clears the attribute's shared bit.
+
+After them, under Wine: **1,811 of 2,723 pass**, none lost. The numbers the
+project goes by are the Windows job's: Wine's C runtime rounds and computes
+some `<math.h>` results differently from Windows' UCRT.
+
+### What is left
+
+912 tests do not pass (786 fail, 84 end the process, 12 do not end, 30 skip
+themselves). By Bionic's suite, the largest:
+
+| Suite | Not passing | Mostly |
+|---|---|---|
+| `stdio`, `stdio_ext` (each test twice, with and without FORTIFY) | 248 | `fmemopen`, `open_memstream`, `funopen`, the wide `scanf` family, `%a` and `%La` digits, `%C`/`%S`, `%m`, the stream's buffer and its close-on-exec flag |
+| `unistd` (twice likewise), `spawn` | 123 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `pathconf`, `brk`, `getpgrp`/`getsid`, `sysconf(_SC_ARG_MAX)` |
+| `pthread` | 67 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, cancellation |
+| `math_h` (twice, the second with long double) | 40 | results one unit in the last place off, rounding modes; Wine's, to be judged on Windows |
+| `time` | 35 | POSIX timers, `mktime` and `strftime` with `TZ`, `clock_getres`, CPU-time clocks |
+| `signal` | 34 | `sigqueue`, `sigaltstack`, `sigsuspend`, real-time signals (#391) |
+| `stdlib` | 33 | pseudo-terminals, `system`, `realpath`'s errors |
+| `iconv` | 30 | not there at all; Bionic's own is 400 lines over its Unicode functions |
+| `wchar`, `wctype`, `uchar` | 40 | wide streams, characters above U+FFFF where the host's `wchar_t` is 16-bit |
+| `sys_stat`, `dirent`, `fcntl`, `glob`, `ftw`, `sys_xattr` | 74 | `O_TMPFILE`, `scandirat`, `glob`, `nftw`, extended attributes |
+| The other suites, a few each | 188 | |
+
+Two of these are not point fixes: `stdio` and `math_h`. They are answered by
+the host's C runtime, whose formatting and last digits are Microsoft's, and
+each difference is patched in the shim after the fact. Bionic's own `stdio`
+(OpenBSD's, over `read`/`write`) and its `libm` (FreeBSD's msun) are plain C
+with the licences the shim already carries; built into the shim over its
+`read`, `write` and `lseek`, they would give Android's answers by
+construction and close those two rows at once. That replaces a layer, so it
+is an issue (#388), not a change made here.
