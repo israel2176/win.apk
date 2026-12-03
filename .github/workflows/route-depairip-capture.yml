@@ -10,6 +10,8 @@ name: route-depairip-capture
 # su binary and resetprop the read-only build/boot props. frida-server keeps its
 # privilege (already running); the app no longer sees root.
 on:
+  push:
+    branches: [ claude/route-depairip-capture ]
   workflow_dispatch: {}
 permissions:
   contents: write
@@ -60,6 +62,12 @@ jobs:
           adb connect 127.0.0.1:5555
           for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
             [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+          # Warm-up: let the system settle after boot. The first capture run launched the app
+          # ~20s after boot while the bluetooth HAL was still crash-looping and binder was
+          # unstable, and pairip's VM took a transient SIGSEGV. The isolation run (more setup
+          # delay) reached LicenseActivity in every config. Give it time before launching.
+          sleep 30
+          $A shell 'input keyevent KEYCODE_WAKEUP' 2>/dev/null; $A shell 'wm dismiss-keyguard' 2>/dev/null
 
           { echo "=== DEVICE ==="; echo "fp=$($A shell getprop ro.build.fingerprint|tr -d '\r')"; \
             echo "abi=$($A shell getprop ro.product.cpu.abi|tr -d '\r') sdk=$($A shell getprop ro.build.version.sdk|tr -d '\r')"; } > /tmp/out.log
@@ -86,29 +94,39 @@ jobs:
           # --- launch the stock app; pairip's startup VM fills the junk-class fields ---
           LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
           echo "launcher component: $LC" >> /tmp/out.log
-          $A logcat -c
-          $A shell am start -W "$LC" 2>&1 | tr -d '\r' | tail -4 >> /tmp/out.log
-
-          # give the VM time to populate, watch that the app stays alive (root hidden => no self-kill)
-          for i in $(seq 1 8); do
-            PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
-            echo "t+$((i*5))s pid=$PID" >> /tmp/out.log
-            $A logcat -d 2>/dev/null | grep -iE "pairip|VMRunner|Root|frida|integrity|licens|SIGSEGV|FATAL|Displayed $PKG" | tail -12 >> /tmp/out.log
-            emit "pre-capture wait ($((i*5))s) pid=$PID"
-            sleep 5
-          done
-
-          # --- capture pairip.json via frida (attach to the running, populated process) ---
           cp "$GITHUB_WORKSPACE/probe/capture_pairip.py" /tmp/capture_pairip.py
           cp "$GITHUB_WORKSPACE/probe/junk_classes.txt" /tmp/junk_classes.txt
-          python3 /tmp/capture_pairip.py -p "$PKG" -c /tmp/junk_classes.txt -o /tmp/pairip.json --wait 3 > /tmp/cap.out 2>&1
-          echo "=== CAPTURE OUTPUT ===" >> /tmp/out.log; cat /tmp/cap.out >> /tmp/out.log
-          if [ -s /tmp/pairip.json ]; then
-            echo "pairip.json bytes: $(wc -c < /tmp/pairip.json)" >> /tmp/out.log
-            cp /tmp/pairip.json "$LIVE/pairip.json"
-          else
-            echo "NO pairip.json produced" >> /tmp/out.log
-          fi
+
+          # Up to 4 launch attempts. A launch is "ready" once the app process is alive AND pairip
+          # has handed off to an activity (Displayed ...LicenseActivity / MainActivity) -> the junk
+          # fields are populated. If the app dies early (transient early-boot fault) we relaunch.
+          CAP_OK=
+          for att in 1 2 3 4; do
+            $A shell am force-stop $PKG 2>/dev/null; sleep 2
+            $A logcat -c 2>/dev/null
+            $A shell am start -W "$LC" >/dev/null 2>&1
+            READY=
+            for s in $(seq 1 12); do
+              PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
+              DISP=$($A logcat -d 2>/dev/null | grep -iE "Displayed $PKG/.*(LicenseActivity|MainActivity)" | tail -1)
+              echo "att$att t+$((s*2))s pid=$PID ${DISP:+[activity shown]}" >> /tmp/out.log
+              emit "attempt $att (${s}x2s) pid=$PID"
+              if [ -n "$PID" ] && [ -n "$DISP" ]; then READY=1; break; fi
+              if [ -z "$PID" ] && [ "$s" -ge 3 ]; then echo "att$att: app died early" >> /tmp/out.log; break; fi
+              sleep 2
+            done
+            [ -z "$READY" ] && { echo "att$att not ready, relaunching" >> /tmp/out.log; continue; }
+
+            # capture pairip.json via frida (attach to the running, populated process)
+            python3 /tmp/capture_pairip.py -p "$PKG" -c /tmp/junk_classes.txt -o /tmp/pairip.json --wait 2 > /tmp/cap.out 2>&1
+            echo "=== CAPTURE OUTPUT att$att ===" >> /tmp/out.log; cat /tmp/cap.out >> /tmp/out.log
+            if [ -s /tmp/pairip.json ]; then
+              echo "pairip.json bytes: $(wc -c < /tmp/pairip.json)" >> /tmp/out.log
+              cp /tmp/pairip.json "$LIVE/pairip.json"; CAP_OK=1; break
+            fi
+            echo "att$att: capture empty, retrying" >> /tmp/out.log
+          done
+          [ -z "$CAP_OK" ] && echo "NO pairip.json produced after retries" >> /tmp/out.log
 
           echo "=== LOGCAT (root/frida/pairip/activity) ===" >> /tmp/out.log
           $A logcat -d 2>/dev/null | grep -iE "pairip|VMRunner|Root|frida|integrity|licens|SIGSEGV|FATAL|AndroidRuntime|Displayed $PKG" | tail -40 >> /tmp/out.log
