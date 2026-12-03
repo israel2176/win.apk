@@ -524,6 +524,52 @@ public final class Manifest {
     }
     public final java.util.List<PermissionGroupEntry> permissionGroups;
 
+    /** AOSP's parse of the file (AospManifest), null when there is none. */
+    private AospManifest aosp;
+
+    /** PackageInfo.permissions for these flags: every `<permission>` and `<permission-tree>` in
+     *  order, each the record the system server's PackageInfoUtils makes of AOSP's parse (label,
+     *  description, icon, background permission and known certificates with the rest). Where AOSP
+     *  did not parse the file, the `<permission>`s by name, group, protection level and flags. */
+    public java.util.List<android.content.pm.PermissionInfo> permissionInfos(long flags) {
+        return permissionInfos(flags, true);
+    }
+
+    /** The permissions the package defines (no trees), as above. */
+    public java.util.List<android.content.pm.PermissionInfo> definedPermissionInfos(long flags) {
+        return permissionInfos(flags, false);
+    }
+
+    private java.util.List<android.content.pm.PermissionInfo> permissionInfos(long flags, boolean trees) {
+        if (aosp != null) return aosp.permissions(flags, trees);
+        java.util.List<android.content.pm.PermissionInfo> out = new java.util.ArrayList<>(permissions.size());
+        for (PermissionEntry e : permissions) {
+            android.content.pm.PermissionInfo pi = new android.content.pm.PermissionInfo();
+            pi.name            = e.name;
+            pi.packageName     = packageName;
+            pi.group           = e.group;
+            pi.protectionLevel = e.protectionLevel;
+            pi.flags           = e.flags;
+            out.add(pi);
+        }
+        return out;
+    }
+
+    /** The `<permission-group>`s the package declares, each as getPermissionGroupInfo answers. */
+    public java.util.List<android.content.pm.PermissionGroupInfo> permissionGroupInfos(long flags) {
+        if (aosp != null) return aosp.permissionGroups(flags);
+        java.util.List<android.content.pm.PermissionGroupInfo> out = new java.util.ArrayList<>(permissionGroups.size());
+        for (PermissionGroupEntry e : permissionGroups) {
+            android.content.pm.PermissionGroupInfo gi = new android.content.pm.PermissionGroupInfo();
+            gi.name        = e.name;
+            gi.packageName = packageName;
+            gi.priority    = e.priority;
+            gi.flags       = e.flags;
+            out.add(gi);
+        }
+        return out;
+    }
+
     /** One `<uses-feature>` declaration, shaped like AOSP's FeatureInfo
      *  (ParsingPackageUtils.parseFeatureInfo). A NULL `name` encodes the
      *  `android:glEsVersion`-only form, exactly as AOSP does -- that
@@ -2224,6 +2270,7 @@ public final class Manifest {
                             resizeableActivity, maxAspectRatio,
                             applicationEnabled,
                             componentProcesses, queriesPackages);
+        built.aosp = AOSP.get();
         built.queriesIntents = queriesIntents;
         built.usesLibraries = usesLibraries;
         built.permissionTrees = permissionTrees;

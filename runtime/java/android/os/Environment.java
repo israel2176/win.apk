@@ -157,6 +157,10 @@ public class Environment {
         f.mkdirs();
         return f;
     }
+    /** AOSP's hidden getDataDirectoryPath: the same place by name (PackageInfoUtils reads it). */
+    public static String getDataDirectoryPath() {
+        return getDataDirectory().getAbsolutePath();
+    }
     public static File getRootDirectory() {
         File f = new File(resolveAndroidRoot(), "system");
         f.mkdirs();

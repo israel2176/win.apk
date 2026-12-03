@@ -3,11 +3,12 @@
 // the two compared field by field: the package, each component's exported, enabled, permission,
 // process and intent filters, an activity's launch mode, orientation, configChanges, soft input
 // mode, task affinity, parent and alias target, a provider's authority and permissions, the
-// permissions used. docs/research/core-compat.md, section 6; run.sh beside this file runs it.
+// permissions used, the permissions and permission groups declared. docs/research/core-compat.md, section 6; run.sh beside this file runs it.
 //
 //   ManifestCompare <app.apk>...        -Dwinapk.test.host=<libplainjvm_host.so>
 //
-// Prints a DIFF line per field that differs, an APP line per app and a SUMMARY at the end, where
+// Prints a DIFF line per field that differs, an APP line per app, a REGISTRY line per answer of the
+// permission registry (registry() below) and a SUMMARY at the end, where
 // representation is set aside: AOSP gives every package android.app.AppDetailsActivity, resolves
 // an absent task affinity to the package name, Win.apk's
 // reader says "" for no application class and keeps a <data> value given as a resource as the
@@ -36,6 +37,8 @@ public class ManifestCompare {
                 a.put("package",p.getPackageName()); a.put("versionCode",""+p.getLongVersionCode()); a.put("minSdk",""+p.getMinSdkVersion()); a.put("targetSdk",""+p.getTargetSdkVersion());
                 a.put("applicationClass",""+p.getApplicationClassName()); a.put("appComponentFactory",""+p.getAppComponentFactory()); a.put("sharedUserId",""+p.getSharedUserId());
                 a.put("usesPermissions",new TreeSet<>(p.getRequestedPermissions()).toString());
+                for(ParsedPermission x: p.getPermissions()){ String k="declares "+x.getName()+" "; a.put(k+"permission","group="+x.getGroup()+" level="+x.getProtectionLevel()+" flags="+x.getFlags()+" label="+x.getLabelRes()+" description="+x.getDescriptionRes()+" background="+x.getBackgroundPermission()+" tree="+x.isTree()); }
+                for(ParsedPermissionGroup x: p.getPermissionGroups()){ a.put("declares "+x.getName()+" permissionGroup","priority="+x.getPriority()+" flags="+x.getFlags()+" label="+x.getLabelRes()+" description="+x.getDescriptionRes()); }
                 for(ParsedActivity x: p.getActivities()) act("activity",x);
                 for(ParsedActivity x: p.getReceivers()) act("receiver",x);
                 for(ParsedService x: p.getServices()){ String k="service "+x.getName()+" "; a.put(k+"exported",""+x.isExported()); a.put(k+"enabled",""+x.isEnabled()); a.put(k+"permission",""+x.getPermission()); a.put(k+"isolated",""+((x.getFlags()&android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS)!=0)); a.put(k+"filters",filt(x.getIntents())); a.put(k+"process",""+x.getProcessName()); }
@@ -46,6 +49,9 @@ public class ManifestCompare {
                 o.put("package",m.packageName); o.put("versionCode",""+m.versionCode); o.put("minSdk",""+m.minSdk); o.put("targetSdk",""+m.targetSdk);
                 o.put("applicationClass",""+m.applicationClass); o.put("appComponentFactory",""+m.appComponentFactory); o.put("sharedUserId",""+m.sharedUserId);
                 TreeSet<String> up=new TreeSet<>(); for(var u:m.usesPermissions) up.add(u.name); o.put("usesPermissions",up.toString());
+                Set<String> defined=new HashSet<>(); for(var x: m.definedPermissionInfos(0)) defined.add(x.name);
+                for(var x: m.permissionInfos(0)){ String k="declares "+x.name+" "; o.put(k+"permission","group="+x.group+" level="+x.protectionLevel+" flags="+x.flags+" label="+x.labelRes+" description="+x.descriptionRes+" background="+x.backgroundPermission+" tree="+!defined.contains(x.name)); }
+                for(var x: m.permissionGroupInfos(0)){ o.put("declares "+x.name+" permissionGroup","priority="+x.priority+" flags="+x.flags+" label="+x.labelRes+" description="+x.descriptionRes); }
                 for(var x: m.activities.values()) actO("activity",x,m);
                 for(var x: m.receivers.values()) actO("receiver",x,m);
                 for(var x: m.services.values()){ String k="service "+x.name+" "; o.put(k+"exported",""+x.exported); o.put(k+"enabled",""+x.enabled); o.put(k+"permission",""+x.permission); o.put(k+"isolated",""+x.isolatedProcess); o.put(k+"filters",filtO(x.filters)); o.put(k+"process",""+m.processNameOf(x.name)); }
@@ -60,10 +66,45 @@ public class ManifestCompare {
             System.out.println("APP\t"+app+"\tfields="+keys.size()+"\tsame="+sameHere);
             apps++; fields+=keys.size(); same+=sameHere;
         }
+        registry(args.length>0? args[0] : null);
         System.out.println("SUMMARY\tapps="+apps+"\tnot read="+failed+"\tfields="+fields+"\tsame="+same+"\tdiffer beyond representation="+real);
         for(var e: byField.entrySet()) System.out.println("SUMMARY-FIELD\t"+e.getKey()+"\t"+e.getValue());
         if(apps==0) System.exit(1);
     }
+    /** The permission registry's answers of a package manager, for the platform's permissions (the
+     *  platform's manifest is framework-res-34.apk's) and for the first app's own: a REGISTRY line
+     *  each, ok or what was expected. */
+    static void registry(String apk) {
+        try {
+            Manifest m = Manifest.parseApk(apk);
+            var pm = new com.macapk.loader.MacApkPackageManager(m.packageName, apk, null, null, m.applicationMetaData, m.services, new LinkedHashMap<>());
+            var camera = pm.getPermissionInfo("android.permission.CAMERA", 0);
+            check("platform permission", camera.packageName+" "+camera.getProtection()+" "+camera.group+" installed="+((camera.flags&android.content.pm.PermissionInfo.FLAG_INSTALLED)!=0),
+                    "android 1 android.permission-group.UNDEFINED installed=true");
+            var net = pm.getPermissionInfo("android.permission.INTERNET", 0);
+            check("normal permission", net.packageName+" "+net.getProtection()+" instant="+((net.getProtectionFlags()&android.content.pm.PermissionInfo.PROTECTION_FLAG_INSTANT)!=0), "android 0 instant=true");
+            var group = pm.getPermissionGroupInfo("android.permission-group.CAMERA", 0);
+            check("platform group", group.packageName, "android");
+            check("all groups", ""+(pm.getAllPermissionGroups(0).size()>=15), "true");
+            // Informational: AOSP's parser refuses the platform's own file while the API level presented
+            // is below its minSdkVersion, and the records then carry no label.
+            System.out.println("REGISTRY\tinfo\tplatform labels\tpermission="+(camera.labelRes!=0)+" group="+(group.labelRes!=0));
+            String unknown; try { pm.getPermissionInfo("no.such.PERMISSION", 0); unknown="found"; } catch (android.content.pm.PackageManager.NameNotFoundException e) { unknown="not found"; }
+            check("unknown permission", unknown, "not found");
+            try { pm.queryPermissionsByGroup("no.such.GROUP", 0); unknown="found"; } catch (android.content.pm.PackageManager.NameNotFoundException e) { unknown="not found"; }
+            check("unknown group", unknown, "not found");
+            check("undefined group's permissions", ""+(pm.queryPermissionsByGroup("android.permission-group.UNDEFINED", 0).size()>=30), "true");
+            for (var own : m.definedPermissionInfos(0)) {
+                if (pm.getPermissionInfo("android.permission.CAMERA", 0).name.equals(own.name)) continue;
+                var got = pm.getPermissionInfo(own.name, 0);
+                boolean platform = "android".equals(got.packageName);
+                check("own permission "+own.name, got.packageName+" "+got.protectionLevel, platform ? "android "+got.protectionLevel : m.packageName+" "+own.protectionLevel);
+                break;
+            }
+        } catch (Throwable t) { System.out.println("REGISTRY\tTHROW\t"+t); t.printStackTrace(System.out); }
+    }
+    static void check(String what, String got, String want) { System.out.println("REGISTRY\t"+(got.equals(want)? "ok" : "DIFFERS")+"\t"+what+"\t"+got+(got.equals(want)? "" : "\twanted "+want)); }
+
     /** A difference that is how the two say the same thing (the header has the list). */
     static boolean representation(String k, String x, String y, String pkg){
         if(k.startsWith("activity android.app.AppDetailsActivity ")) return true;

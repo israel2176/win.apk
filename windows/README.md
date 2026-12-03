@@ -1890,6 +1890,16 @@ every such change is listed here:
   (`ParsingPackageUtils`), which `Manifest.java` now takes `android:enabled`
   from instead of reading the attribute's text; `res/ResBackend.java` gains
   `ensureSystemAssets` for it (docs/research/core-compat.md, section 6).
+- `android/content/pm/PermissionGroupInfo.java`, deleted (AOSP's, `PARSED_TAKE`);
+  `Manifest.java` gains `permissionInfos`, `definedPermissionInfos` and
+  `permissionGroupInfos`, the records AOSP's `PackageInfoUtils` makes of the
+  parse, which `MacApkPackageManager.java`, `PackageManager.java` and
+  `BrokerPermissions.java` (with `platform()`, the platform's manifest read
+  once) ask for instead of building a `PermissionInfo`; `MacApkPackageManager`
+  answers `getPermissionInfo`, `getPermissionGroupInfo`,
+  `getAllPermissionGroups` and `queryPermissionsByGroup` from them;
+  `Environment.getDataDirectoryPath`, hidden, which `PackageInfoUtils` reads
+  (docs/research/core-compat.md, section 6, step 4).
 - Hidden members AOSP's manifest parser calls, added as AOSP declares them
   (docs/research/core-compat.md, section 6): `Build.VERSION.RESOURCES_SDK_INT`,
   `StorageManager.convert(String)`, `Log.wtf`'s six-argument entry,

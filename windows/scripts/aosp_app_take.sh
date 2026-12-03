@@ -26,8 +26,9 @@
 # And AOSP's manifest parser itself (PARSER_TAKE below): ParsingPackageUtils, what it parses into
 # (the parsed components, PackageImpl) and the few classes of the package manager those name. They
 # are the system server's on a device; here they run in the app's process, as the package service
-# does (docs/research/core-compat.md, section 6). PackageInfoUtils, which builds a PackageInfo from a
-# parse and the system's state of the package, is not taken yet.
+# does (docs/research/core-compat.md, section 6). With them PackageInfoUtils, which makes the
+# records PackageManager hands out from a parse: a permission's and a permission group's so far
+# (they need no state of the package; the others do).
 #
 #   aosp_app_take <android-all's entry list>    prints the class files to take, one per line
 
@@ -44,10 +45,10 @@ PLATFORM_TAKE+='|android/media/(MediaRoute2ProviderService|MediaRoute2ProviderIn
 PLATFORM_TAKE+='|IMediaRoute2ProviderServiceCallback)([$].*)?'
 
 PARSED_TAKE='android/os/PatternMatcher|android/content/(IntentFilter|ComponentName)'
-PARSED_TAKE+='|android/content/pm/(PermissionInfo|Signature|ActivityInfo|ServiceInfo|ProviderInfo)'
+PARSED_TAKE+='|android/content/pm/(PermissionInfo|PermissionGroupInfo|Signature|ActivityInfo|ServiceInfo|ProviderInfo)'
 
 PARSER_TAKE='com/android/server/pm/(pkg/component|pkg/parsing|parsing/pkg|split)/[^/]*'
-PARSER_TAKE+='|com/android/server/pm/(SharedUidMigration|permission/CompatibilityPermissionInfo)([$].*)?'
+PARSER_TAKE+='|com/android/server/pm/(SharedUidMigration|permission/CompatibilityPermissionInfo|parsing/PackageInfoUtils)([$].*)?'
 PARSER_TAKE+='|com/android/server/pm/pkg/(AndroidPackage|AndroidPackageSplit|AndroidPackageSplitImpl)([$].*)?'
 PARSER_TAKE+='|android/app/AppDetailsActivity|android/content/pm/PackageParser[$](Callback|PackageParserException)'
 PARSER_TAKE+='|com/android/internal/util/SizedInputStream|android/permission/PermissionManager[$]SplitPermissionInfo'

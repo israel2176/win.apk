@@ -442,14 +442,9 @@ public abstract class PackageManager {
     public String[] canonicalToCurrentPackageNames(String[] names) { return names; }
     public String[] currentToCanonicalPackageNames(String[] names) { return names; }
 
-    /** AOSP PackageManager.getPermissionInfo / getPermissionGroupInfo: look up a
-     *  permission (group)'s metadata. Mac.apk has no platform permission database,
-     *  so we throw NameNotFoundException -- the AOSP-correct "unknown permission"
-     *  signal. F-Droid's AppSecurityPermissions.extractPerms wraps these calls in
-     *  a NameNotFoundException catch and simply skips the unknown entry, so the
-     *  AppDetails permissions section is empty rather than aborting the whole
-     *  detail RecyclerView layout (which the prior NoSuchMethodError did). A real
-     *  permission-metadata DB is a separate, larger piece of work. */
+    /** AOSP PackageManager.getPermissionInfo / getPermissionGroupInfo: a permission's or a
+     *  permission group's record. This class knows no package; com.macapk.loader's
+     *  MacApkPackageManager answers from the platform's and the installed packages' manifests. */
     public PermissionInfo getPermissionInfo(String permName, int flags)
             throws NameNotFoundException {
         throw new NameNotFoundException(permName);
@@ -749,20 +744,8 @@ public abstract class PackageManager {
         // window at parse time and deduplicated, matching what a real API-29
         // parse of the same archive reports.
         if ((flags & GET_PERMISSIONS) != 0) {
-            if (!m.permissions.isEmpty()) {
-                PermissionInfo[] defined = new PermissionInfo[m.permissions.size()];
-                for (int i = 0; i < defined.length; i++) {
-                    com.macapk.loader.Manifest.PermissionEntry e = m.permissions.get(i);
-                    PermissionInfo pi = new PermissionInfo();
-                    pi.name            = e.name;
-                    pi.packageName     = m.packageName;
-                    pi.group           = e.group;
-                    pi.protectionLevel = e.protectionLevel;
-                    pi.flags           = e.flags;
-                    defined[i] = pi;
-                }
-                info.permissions = defined;
-            }
+            java.util.List<PermissionInfo> defined = m.permissionInfos(flags);
+            if (!defined.isEmpty()) info.permissions = defined.toArray(new PermissionInfo[0]);
             if (!m.usesPermissions.isEmpty()) {
                 java.util.List<String> req =
                     new java.util.ArrayList<>(m.usesPermissions.size());
@@ -1701,70 +1684,19 @@ public abstract class PackageManager {
 
     // ---- permission metadata ------------------------------------------------
 
-    /** AOSP PackageManager.getAllPermissionGroups(int): every
-     *  &lt;permission-group&gt; declared by any installed package.
-     *
-     *  Mac.apk's manifest parser DOES read &lt;permission-group&gt;
-     *  (com.macapk.loader.Manifest.PermissionGroupEntry), but PackageInfo has no
-     *  field carrying them, so there is no route from here to the parsed list --
-     *  the concrete PackageManager would have to expose one. Until it does this
-     *  reports the empty list, which is the answer AOSP gives on a device where
-     *  no installed package declares a group. @NonNull upstream, so empty and
-     *  not null.
-     *
-     *  REMOVAL CONDITION: when the concrete PackageManager exposes the parsed
-     *  &lt;permission-group&gt; set, fill this from it and drop this note. */
+    /** AOSP PackageManager.getAllPermissionGroups(int): every permission group a package
+     *  declares. None here; MacApkPackageManager's answer is the platform's and the packages'. */
     public List<PermissionGroupInfo> getAllPermissionGroups(int flags) {
         return java.util.Collections.emptyList();
     }
 
-    /** AOSP PackageManager.queryPermissionsByGroup(String group, int flags):
-     *  "Query for all of the permissions associated with a particular group.
-     *  @throws NameNotFoundException if a group with the given name cannot be
-     *  found on the system."
-     *
-     *  Answered from the RUNNING APP'S OWN declared &lt;permission&gt; set,
-     *  which getPackageInfo(GET_PERMISSIONS) really does fill from the parsed
-     *  manifest -- so an app that declares permissions and then asks about its
-     *  own group gets its own permissions back, exactly as on a device. A null
-     *  group means "permissions not in any group", which is AOSP's documented
-     *  meaning for null and is answered the same way.
-     *
-     *  A named group that matches nothing we know about is the
-     *  NameNotFoundException AOSP throws -- consistent with getPermissionInfo /
-     *  getPermissionGroupInfo, which report the same "unknown" for a platform
-     *  permission, because Mac.apk carries no platform permission database. */
+    /** AOSP PackageManager.queryPermissionsByGroup(String group, int flags): the permissions of
+     *  a group. No group is known here (MacApkPackageManager answers), so a null group has no
+     *  permissions and a named one is not found. */
     public List<PermissionInfo> queryPermissionsByGroup(String group, int flags)
             throws NameNotFoundException {
-        PermissionInfo[] declared = selfDeclaredPermissions();
-        java.util.ArrayList<PermissionInfo> out = new java.util.ArrayList<>();
-        boolean groupSeen = (group == null);
-        if (declared != null) {
-            for (PermissionInfo pi : declared) {
-                if (pi == null) continue;
-                if (group == null) {
-                    if (pi.group == null) out.add(pi);
-                } else if (group.equals(pi.group)) {
-                    groupSeen = true;
-                    out.add(pi);
-                }
-            }
-        }
-        if (!groupSeen) throw new NameNotFoundException(group);
-        return out;
-    }
-
-    /** The &lt;permission&gt; entries the running app declares, or null when
-     *  they cannot be read. */
-    private PermissionInfo[] selfDeclaredPermissions() {
-        try {
-            android.app.Application app = com.macapk.loader.app.Apps.current();
-            if (app == null) return null;
-            PackageInfo info = getPackageInfo(app.getPackageName(), GET_PERMISSIONS);
-            return (info != null) ? info.permissions : null;
-        } catch (Throwable t) {
-            return null;
-        }
+        if (group != null) throw new NameNotFoundException(group);
+        return new java.util.ArrayList<>();
     }
 
     /** AOSP PackageManager.isPermissionRevokedByPolicy(String, String): whether
@@ -1796,18 +1728,11 @@ public abstract class PackageManager {
      *  PLATFORM permission belongs to, or null when the permission is not a
      *  platform one.
      *
-     *  Mac.apk has no platform permission database -- getPermissionInfo and
-     *  getPermissionGroupInfo already say so by throwing NameNotFoundException
-     *  -- so no name is a platform permission here and null is the consistent
-     *  answer. Fabricating AOSP's permission-to-group table would make THIS
-     *  method claim knowledge the rest of the class does not have, and the app
-     *  would then ask getPermissionInfo about it and be told the permission does
-     *  not exist. The callback is invoked on the caller's Executor, which is the
-     *  part of the contract its threading depends on.
-     *
-     *  REMOVAL CONDITION: land a real platform permission database and answer
-     *  all five of getPermissionInfo / getPermissionGroupInfo /
-     *  getAllPermissionGroups / this / getPlatformPermissionsForGroup from it. */
+     *  On a device the answer is PermissionController's table (PermissionMapping), not the
+     *  platform's manifest, which since Android 11 names one group, UNDEFINED, for every
+     *  dangerous permission. Win.apk has no copy of that table, so it answers null, as for a
+     *  name that is not a platform permission. The callback is invoked on the caller's
+     *  Executor, which is the part of the contract its threading depends on. */
     public void getGroupOfPlatformPermission(String permissionName,
             java.util.concurrent.Executor executor, java.util.function.Consumer<String> callback) {
         if (permissionName == null || executor == null || callback == null) {
