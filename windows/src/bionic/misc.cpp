@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <complex>
 #include <limits>
 #include <cmath>
 #include <atomic>
@@ -2497,6 +2498,55 @@ WINAPK_GUEST_ABI GuestQuad m_lgammal_r(GuestQuad x, int* sign) {
     return ld_to_quad(std::lgamma(v));
 }
 
+// ---- <complex.h> -----------------------------------------------------------------------------
+// A C complex number is passed and returned as its two parts (two doubles in xmm0 and xmm1, two
+// floats in one register), which a struct of the two is as well; a long double one, two
+// binary128s, goes through memory, as that struct does. The functions are the host's C++ ones.
+template <typename T>
+struct GuestComplex {
+    T re, im;
+};
+using Cd = GuestComplex<double>;
+using Cf = GuestComplex<float>;
+using Cl = GuestComplex<GuestQuad>;
+template <typename T> std::complex<T> host_complex(GuestComplex<T> z) { return {z.re, z.im}; }
+std::complex<long double> host_complex(const Cl& z) { return {quad_to_ld(z.re), quad_to_ld(z.im)}; }
+template <typename T> GuestComplex<T> guest_complex(std::complex<T> z) { return {z.real(), z.imag()}; }
+Cl guest_complex_l(std::complex<long double> z) { return {ld_to_quad(z.real()), ld_to_quad(z.imag())}; }
+#define WINAPK_C1(name, expr)                                                                      \
+    WINAPK_GUEST_ABI Cd c_##name(Cd gz) { const auto z = host_complex(gz); return guest_complex(expr); }       \
+    WINAPK_GUEST_ABI Cf c_##name##f(Cf gz) { const auto z = host_complex(gz); return guest_complex(expr); }    \
+    WINAPK_GUEST_ABI Cl c_##name##l(Cl gz) { const auto z = host_complex(gz); return guest_complex_l(expr); }
+WINAPK_C1(cacos, std::acos(z)) WINAPK_C1(casin, std::asin(z)) WINAPK_C1(catan, std::atan(z))
+WINAPK_C1(cacosh, std::acosh(z)) WINAPK_C1(casinh, std::asinh(z)) WINAPK_C1(catanh, std::atanh(z))
+WINAPK_C1(ccos, std::cos(z)) WINAPK_C1(csin, std::sin(z)) WINAPK_C1(ctan, std::tan(z))
+WINAPK_C1(ccosh, std::cosh(z)) WINAPK_C1(csinh, std::sinh(z)) WINAPK_C1(ctanh, std::tanh(z))
+WINAPK_C1(cexp, std::exp(z)) WINAPK_C1(clog, std::log(z)) WINAPK_C1(csqrt, std::sqrt(z))
+WINAPK_C1(cproj, std::proj(z))
+#undef WINAPK_C1
+// cpow as Bionic's (NetBSD's, from Cephes): by modulus and argument, so a real power of a real is exact.
+template <typename T>
+std::complex<T> cpow_of(std::complex<T> a, std::complex<T> z) {
+    const T x = z.real(), y = z.imag(), absa = std::abs(a);
+    if (absa == 0) return {0, 0};
+    const T arga = std::arg(a);
+    T r = std::pow(absa, x), theta = x * arga;
+    if (y != 0) {
+        r *= std::exp(-y * arga);
+        theta += y * std::log(absa);
+    }
+    return {r * std::cos(theta), r * std::sin(theta)};
+}
+WINAPK_GUEST_ABI Cd c_cpow(Cd x, Cd y) { return guest_complex(cpow_of(host_complex(x), host_complex(y))); }
+WINAPK_GUEST_ABI Cf c_cpowf(Cf x, Cf y) { return guest_complex(cpow_of(host_complex(x), host_complex(y))); }
+WINAPK_GUEST_ABI Cl c_cpowl(Cl x, Cl y) { return guest_complex_l(cpow_of(host_complex(x), host_complex(y))); }
+WINAPK_GUEST_ABI double c_cabs(Cd z) { return std::abs(host_complex(z)); }
+WINAPK_GUEST_ABI float c_cabsf(Cf z) { return std::abs(host_complex(z)); }
+WINAPK_GUEST_ABI GuestQuad c_cabsl(Cl z) { return ld_to_quad(std::abs(host_complex(z))); }
+WINAPK_GUEST_ABI double c_carg(Cd z) { return std::arg(host_complex(z)); }
+WINAPK_GUEST_ABI float c_cargf(Cf z) { return std::arg(host_complex(z)); }
+WINAPK_GUEST_ABI GuestQuad c_cargl(Cl z) { return ld_to_quad(std::arg(host_complex(z))); }
+
 #define M(name) WINAPK_SHIM(#name, m_##name), WINAPK_SHIM(#name "f", m_##name##f)
 
 // ---- scheduling policy and the passwd database ---------------------------------
@@ -3399,6 +3449,46 @@ WINAPK_GUEST_ABI int g_mincore(void* addr, size_t len, unsigned char* vec) {
 }
 
 
+// ---- <utmp.h>: Android keeps no utmp file; Bionic's functions do nothing, and so do these ------
+WINAPK_GUEST_ABI void* g_getutent() { return nullptr; }
+WINAPK_GUEST_ABI void* g_pututline(const void*) { return nullptr; }
+WINAPK_GUEST_ABI int g_utmpname(const char*) { return -1; }
+// getlogin: the name of the user the process runs as, as Bionic takes it from getpwuid.
+WINAPK_GUEST_ABI char* g_getlogin() {
+    GuestPasswd* pw = g_getpwuid(g_getuid());
+    return pw ? pw->pw_name : nullptr;
+}
+WINAPK_GUEST_ABI int g_getlogin_r(char* buf, size_t size) {
+    const char* name = g_getlogin();
+    if (!name) return 6;  // ENXIO
+    if (std::strlen(name) + 1 > size) return kERANGE;
+    std::strcpy(buf, name);
+    return 0;
+}
+// ---- <termios.h>'s speed and raw-mode functions, which only edit the struct ---------------------
+// Linux's termios: four 32-bit flag words, the line discipline byte, then c_cc.
+struct GuestTermios {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    unsigned char c_line;
+    unsigned char c_cc[19];
+};
+constexpr uint32_t kCbaud = 0x100f;
+WINAPK_GUEST_ABI uint32_t g_cfgetspeed(const GuestTermios* t) { return t->c_cflag & kCbaud; }
+WINAPK_GUEST_ABI int g_cfsetspeed(GuestTermios* t, uint32_t speed) {
+    if (speed & ~kCbaud) return *guest_errno() = kEINVAL, -1;
+    t->c_cflag = (t->c_cflag & ~kCbaud) | speed;
+    return 0;
+}
+WINAPK_GUEST_ABI void g_cfmakeraw(GuestTermios* t) {
+    t->c_iflag &= ~(0x1u | 0x2u | 0x8u | 0x20u | 0x40u | 0x80u | 0x100u | 0x400u);  // IGNBRK ... IXON
+    t->c_oflag &= ~0x1u;                                                            // OPOST
+    t->c_lflag &= ~(0x8u | 0x40u | 0x2u | 0x1u | 0x8000u);                          // ECHO ECHONL ICANON ISIG IEXTEN
+    t->c_cflag &= ~(0x30u | 0x100u);                                                // CSIZE PARENB
+    t->c_cflag |= 0x30u;                                                            // CS8
+    t->c_cc[6] = 1;                                                                 // VMIN
+    t->c_cc[5] = 0;                                                                 // VTIME
+}
+
 const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("div", g_div),
     WINAPK_SHIM("ldiv", g_ldiv),
@@ -3467,6 +3557,19 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("getgrgid", g_getgrgid),
     WINAPK_SHIM("getgrouplist", g_getgrouplist),
     WINAPK_SHIM("getpwuid", g_getpwuid),
+    WINAPK_SHIM("getlogin", g_getlogin),
+    WINAPK_SHIM("getlogin_r", g_getlogin_r),
+    WINAPK_SHIM("getutent", g_getutent),
+    WINAPK_SHIM("pututline", g_pututline),
+    WINAPK_SHIM("utmpname", g_utmpname),
+    WINAPK_SHIM("setutent", g_void0),
+    WINAPK_SHIM("endutent", g_void0),
+    WINAPK_SHIM("cfgetispeed", g_cfgetspeed),
+    WINAPK_SHIM("cfgetospeed", g_cfgetspeed),
+    WINAPK_SHIM("cfsetispeed", g_cfsetspeed),
+    WINAPK_SHIM("cfsetospeed", g_cfsetspeed),
+    WINAPK_SHIM("cfsetspeed", g_cfsetspeed),
+    WINAPK_SHIM("cfmakeraw", g_cfmakeraw),
     WINAPK_SHIM("clock_gettime", g_clock_gettime),
     WINAPK_SHIM("timespec_get", g_timespec_get),
     WINAPK_SHIM("clock_getres", g_clock_getres),
@@ -3673,6 +3776,63 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("lrintl", m_lrintl),
     WINAPK_SHIM("llrintl", m_llrintl),
     WINAPK_SHIM("ilogb", m_ilogb),
+    WINAPK_SHIM("cacos", c_cacos),
+    WINAPK_SHIM("cacosf", c_cacosf),
+    WINAPK_SHIM("cacosl", c_cacosl),
+    WINAPK_SHIM("casin", c_casin),
+    WINAPK_SHIM("casinf", c_casinf),
+    WINAPK_SHIM("casinl", c_casinl),
+    WINAPK_SHIM("catan", c_catan),
+    WINAPK_SHIM("catanf", c_catanf),
+    WINAPK_SHIM("catanl", c_catanl),
+    WINAPK_SHIM("cacosh", c_cacosh),
+    WINAPK_SHIM("cacoshf", c_cacoshf),
+    WINAPK_SHIM("cacoshl", c_cacoshl),
+    WINAPK_SHIM("casinh", c_casinh),
+    WINAPK_SHIM("casinhf", c_casinhf),
+    WINAPK_SHIM("casinhl", c_casinhl),
+    WINAPK_SHIM("catanh", c_catanh),
+    WINAPK_SHIM("catanhf", c_catanhf),
+    WINAPK_SHIM("catanhl", c_catanhl),
+    WINAPK_SHIM("ccos", c_ccos),
+    WINAPK_SHIM("ccosf", c_ccosf),
+    WINAPK_SHIM("ccosl", c_ccosl),
+    WINAPK_SHIM("csin", c_csin),
+    WINAPK_SHIM("csinf", c_csinf),
+    WINAPK_SHIM("csinl", c_csinl),
+    WINAPK_SHIM("ctan", c_ctan),
+    WINAPK_SHIM("ctanf", c_ctanf),
+    WINAPK_SHIM("ctanl", c_ctanl),
+    WINAPK_SHIM("ccosh", c_ccosh),
+    WINAPK_SHIM("ccoshf", c_ccoshf),
+    WINAPK_SHIM("ccoshl", c_ccoshl),
+    WINAPK_SHIM("csinh", c_csinh),
+    WINAPK_SHIM("csinhf", c_csinhf),
+    WINAPK_SHIM("csinhl", c_csinhl),
+    WINAPK_SHIM("ctanh", c_ctanh),
+    WINAPK_SHIM("ctanhf", c_ctanhf),
+    WINAPK_SHIM("ctanhl", c_ctanhl),
+    WINAPK_SHIM("cexp", c_cexp),
+    WINAPK_SHIM("cexpf", c_cexpf),
+    WINAPK_SHIM("cexpl", c_cexpl),
+    WINAPK_SHIM("clog", c_clog),
+    WINAPK_SHIM("clogf", c_clogf),
+    WINAPK_SHIM("clogl", c_clogl),
+    WINAPK_SHIM("csqrt", c_csqrt),
+    WINAPK_SHIM("csqrtf", c_csqrtf),
+    WINAPK_SHIM("csqrtl", c_csqrtl),
+    WINAPK_SHIM("cproj", c_cproj),
+    WINAPK_SHIM("cprojf", c_cprojf),
+    WINAPK_SHIM("cprojl", c_cprojl),
+    WINAPK_SHIM("cpow", c_cpow),
+    WINAPK_SHIM("cpowf", c_cpowf),
+    WINAPK_SHIM("cpowl", c_cpowl),
+    WINAPK_SHIM("cabs", c_cabs),
+    WINAPK_SHIM("cabsf", c_cabsf),
+    WINAPK_SHIM("cabsl", c_cabsl),
+    WINAPK_SHIM("carg", c_carg),
+    WINAPK_SHIM("cargf", c_cargf),
+    WINAPK_SHIM("cargl", c_cargl),
     WINAPK_SHIM("fpclassifyl", m_fpclassifyl),
     WINAPK_SHIM("isfinitef", m_isfinitef),
     WINAPK_SHIM("isfinitel", m_isfinitel),

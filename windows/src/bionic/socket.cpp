@@ -2244,6 +2244,59 @@ WINAPK_GUEST_ABI int g_gethostbyaddr_r(const void*, uint32_t, int, void*, char*,
     return no_hostent(result, h_errnop);
 }
 
+// ---- the classful address functions and <netinet/ether.h> ------------------------------------
+// An in_addr is in network order; nets and hosts are numbers in host order.
+WINAPK_GUEST_ABI uint32_t g_inet_lnaof(uint32_t in) {
+    const uint32_t a = ntohl(in);
+    if ((a & 0x80000000u) == 0) return a & 0x00ffffffu;
+    if ((a & 0xc0000000u) == 0x80000000u) return a & 0x0000ffffu;
+    return a & 0x000000ffu;
+}
+WINAPK_GUEST_ABI uint32_t g_inet_netof(uint32_t in) {
+    const uint32_t a = ntohl(in);
+    if ((a & 0x80000000u) == 0) return a >> 24;
+    if ((a & 0xc0000000u) == 0x80000000u) return a >> 16;
+    return a >> 8;
+}
+WINAPK_GUEST_ABI uint32_t g_inet_makeaddr(uint32_t net, uint32_t host) {
+    uint32_t a;
+    if (net < 128) {
+        a = (net << 24) | (host & 0x00ffffffu);
+    } else if (net < 65536) {
+        a = (net << 16) | (host & 0x0000ffffu);
+    } else if (net < 16777216) {
+        a = (net << 8) | (host & 0x000000ffu);
+    } else {
+        a = net | host;
+    }
+    return htonl(a);
+}
+// "xx:xx:xx:xx:xx:xx" and six bytes, as Bionic's ether_aton.cpp and ether_ntoa.cpp.
+WINAPK_GUEST_ABI unsigned char* g_ether_aton_r(const char* text, unsigned char* out) {
+    unsigned char bytes[6];
+    for (int i = 0; i < 6; ++i) {
+        char* end = nullptr;
+        const unsigned long v = std::strtoul(text, &end, 16);
+        if (end == text || v > 0xff || *end != (i == 5 ? '\0' : ':')) return nullptr;
+        bytes[i] = static_cast<unsigned char>(v);
+        text = end + 1;
+    }
+    std::memcpy(out, bytes, 6);
+    return out;
+}
+WINAPK_GUEST_ABI unsigned char* g_ether_aton(const char* text) {
+    static thread_local unsigned char address[6];
+    return g_ether_aton_r(text, address);
+}
+WINAPK_GUEST_ABI char* g_ether_ntoa_r(const unsigned char* a, char* buf) {
+    std::snprintf(buf, 18, "%02x:%02x:%02x:%02x:%02x:%02x", a[0], a[1], a[2], a[3], a[4], a[5]);
+    return buf;
+}
+WINAPK_GUEST_ABI char* g_ether_ntoa(const unsigned char* a) {
+    static thread_local char text[18];
+    return g_ether_ntoa_r(a, text);
+}
+
 const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("sendmmsg", g_sendmmsg),
     WINAPK_SHIM("recvmmsg", g_recvmmsg),
@@ -2301,6 +2354,13 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("inet_ntop", g_inet_ntop),
     WINAPK_SHIM("inet_addr", g_inet_addr),
     WINAPK_SHIM("inet_aton", g_inet_aton),
+    WINAPK_SHIM("inet_lnaof", g_inet_lnaof),
+    WINAPK_SHIM("inet_netof", g_inet_netof),
+    WINAPK_SHIM("inet_makeaddr", g_inet_makeaddr),
+    WINAPK_SHIM("ether_aton_r", g_ether_aton_r),
+    WINAPK_SHIM("ether_aton", g_ether_aton),
+    WINAPK_SHIM("ether_ntoa_r", g_ether_ntoa_r),
+    WINAPK_SHIM("ether_ntoa", g_ether_ntoa),
     WINAPK_SHIM("inet_ntoa", g_inet_ntoa),
     WINAPK_SHIM("htonl", g_htonl),
     WINAPK_SHIM("ntohl", g_htonl),

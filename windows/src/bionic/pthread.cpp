@@ -123,6 +123,17 @@ WINAPK_GUEST_ABI int g_mutexattr_settype(int32_t* a, int type) {
 }
 WINAPK_GUEST_ABI int g_mutexattr_gettype(const int32_t* a, int* type) { *type = *a & 3; return 0; }
 WINAPK_GUEST_ABI int g_mutexattr_setpshared(int32_t*, int) { return 0; }
+// The protocol (PTHREAD_PRIO_NONE 0, PTHREAD_PRIO_INHERIT 1) is kept in Bionic's bit and answered.
+// Windows has no priority inheritance for a lock of this kind: the mutex is the plain one.
+WINAPK_GUEST_ABI int g_mutexattr_setprotocol(int32_t* a, int protocol) {
+    if (protocol != 0 && protocol != 1) return kEINVAL;
+    *a = (*a & ~0x20) | (protocol ? 0x20 : 0);
+    return 0;
+}
+WINAPK_GUEST_ABI int g_mutexattr_getprotocol(const int32_t* a, int* protocol) {
+    *protocol = (*a & 0x20) ? 1 : 0;
+    return 0;
+}
 
 WINAPK_GUEST_ABI int g_mutex_init(void* m, const int32_t* attr) {
     std::memset(m, 0, 40);
@@ -212,11 +223,17 @@ WINAPK_GUEST_ABI int g_mutex_lock_timeout_np(void* m, unsigned ms) {
 WINAPK_GUEST_ABI int g_condattr_init(int64_t* a) { *a = 0; return 0; }
 WINAPK_GUEST_ABI int g_condattr_destroy(int64_t*) { return 0; }
 WINAPK_GUEST_ABI int g_condattr_setclock(int64_t* a, int clock) {
-    *a = clock == 1 ? 1 : 0;  // CLOCK_MONOTONIC is 1
+    *a = (*a & ~int64_t{1}) | (clock == 1 ? 1 : 0);  // CLOCK_MONOTONIC is 1
     return 0;
 }
 WINAPK_GUEST_ABI int g_condattr_getclock(const int64_t* a, int* clock) { *clock = (*a & 1) ? 1 : 0; return 0; }
-WINAPK_GUEST_ABI int g_condattr_setpshared(int64_t*, int) { return 0; }
+// Whether the condition is shared between processes is kept (bit 1) and answered; every condition
+// here works on its own memory, which is what sharing needs.
+WINAPK_GUEST_ABI int g_condattr_setpshared(int64_t* a, int shared) {
+    *a = (*a & ~int64_t{2}) | (shared ? 2 : 0);
+    return 0;
+}
+WINAPK_GUEST_ABI int g_condattr_getpshared(const int64_t* a, int* shared) { *shared = (*a & 2) ? 1 : 0; return 0; }
 
 WINAPK_GUEST_ABI int g_cond_init(void* c, const int64_t* attr) {
     std::memset(c, 0, 48);
@@ -256,6 +273,23 @@ WINAPK_GUEST_ABI int g_cond_broadcast(void* c) {
 
 // ---- read-write lock --------------------------------------------------------------
 // word 0: -1 while a writer holds it, else the number of readers.
+// pthread_rwlockattr_t, as Bionic's: bit 0 shared between processes, bit 1 the kind
+// (PTHREAD_RWLOCK_PREFER_READER_NP 0, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP 1). Kept and
+// answered; the lock itself has one policy.
+WINAPK_GUEST_ABI int g_rwlockattr_init(int64_t* a) { *a = 0; return 0; }
+WINAPK_GUEST_ABI int g_rwlockattr_destroy(int64_t*) { return 0; }
+WINAPK_GUEST_ABI int g_rwlockattr_setpshared(int64_t* a, int shared) {
+    if (shared != 0 && shared != 1) return kEINVAL;
+    *a = (*a & ~int64_t{1}) | shared;
+    return 0;
+}
+WINAPK_GUEST_ABI int g_rwlockattr_getpshared(const int64_t* a, int* shared) { *shared = *a & 1; return 0; }
+WINAPK_GUEST_ABI int g_rwlockattr_setkind_np(int64_t* a, int kind) {
+    if (kind != 0 && kind != 1) return kEINVAL;
+    *a = (*a & ~int64_t{2}) | (kind << 1);
+    return 0;
+}
+WINAPK_GUEST_ABI int g_rwlockattr_getkind_np(const int64_t* a, int* kind) { *kind = (*a >> 1) & 1; return 0; }
 WINAPK_GUEST_ABI int g_rwlock_init(void* l, const void*) { std::memset(l, 0, 56); return 0; }
 WINAPK_GUEST_ABI int g_rwlock_destroy(void*) { return 0; }
 WINAPK_GUEST_ABI int g_rwlock_tryrdlock(void* l) {
@@ -581,7 +615,18 @@ WINAPK_GUEST_ABI int g_attr_getschedpolicy(const GuestAttr* a, int* p) { *p = a-
 WINAPK_GUEST_ABI int g_attr_setschedparam(GuestAttr* a, const int32_t* prio) { a->sched_priority = *prio; return 0; }
 WINAPK_GUEST_ABI int g_attr_getschedparam(const GuestAttr* a, int32_t* prio) { *prio = a->sched_priority; return 0; }
 WINAPK_GUEST_ABI int g_attr_setscope(GuestAttr*, int scope) { return scope == 0 ? 0 : kENOTSUP; }
-WINAPK_GUEST_ABI int g_attr_setinheritsched(GuestAttr*, int) { return 0; }
+// PTHREAD_INHERIT_SCHED 0, PTHREAD_EXPLICIT_SCHED 1 (a new attribute's); kept in Bionic's flag bit.
+constexpr uint32_t kAttrInheritSched = 0x4;
+WINAPK_GUEST_ABI int g_attr_setinheritsched(GuestAttr* a, int inherit) {
+    if (inherit != 0 && inherit != 1) return kEINVAL;
+    a->flags = (a->flags & ~kAttrInheritSched) | (inherit == 0 ? kAttrInheritSched : 0);
+    return 0;
+}
+WINAPK_GUEST_ABI int g_attr_getinheritsched(const GuestAttr* a, int* inherit) {
+    *inherit = (a->flags & kAttrInheritSched) ? 0 : 1;
+    return 0;
+}
+WINAPK_GUEST_ABI int g_attr_getscope(const GuestAttr*, int* scope) { *scope = 0; return 0; }  // PTHREAD_SCOPE_SYSTEM
 
 WINAPK_GUEST_ABI int g_create(Thread** out, const GuestAttr* attr, GuestStart start, void* arg) {
     auto* t = new Thread();
@@ -764,6 +809,43 @@ WINAPK_GUEST_ABI int g_sem_getvalue(void* s, int* v) {
     return 0;
 }
 
+// ---- barriers ---------------------------------------------------------------------------------
+// pthread_barrier_t (four 64-bit words): the threads it waits for, those waiting, and a round
+// number the waiters sleep on. PTHREAD_BARRIER_SERIAL_THREAD (-1) goes to the thread that fills it.
+std::mutex g_barrier_lock;
+WINAPK_GUEST_ABI int g_barrier_init(void* b, const void*, unsigned count) {
+    if (count == 0) return kEINVAL;
+    std::memset(b, 0, 32);
+    word(b, 0)->store(static_cast<int32_t>(count), std::memory_order_relaxed);
+    return 0;
+}
+WINAPK_GUEST_ABI int g_barrier_destroy(void* b) {
+    std::lock_guard<std::mutex> hold(g_barrier_lock);
+    if (word(b, 1)->load(std::memory_order_relaxed) != 0) return kEBUSY;
+    word(b, 0)->store(0, std::memory_order_relaxed);
+    return 0;
+}
+WINAPK_GUEST_ABI int g_barrier_wait(void* b) {
+    std::atomic<int32_t>* round = word(b, 2);
+    int32_t seen;
+    {
+        std::lock_guard<std::mutex> hold(g_barrier_lock);
+        if (word(b, 1)->fetch_add(1, std::memory_order_relaxed) + 1 == word(b, 0)->load(std::memory_order_relaxed)) {
+            word(b, 1)->store(0, std::memory_order_relaxed);
+            round->fetch_add(1, std::memory_order_release);
+            futex_wake_all(round);
+            return -1;
+        }
+        seen = round->load(std::memory_order_relaxed);
+    }
+    while (round->load(std::memory_order_acquire) == seen) futex_wait(round, seen, INFINITE);
+    return 0;
+}
+WINAPK_GUEST_ABI int g_barrierattr_init(int32_t* a) { *a = 0; return 0; }
+WINAPK_GUEST_ABI int g_barrierattr_destroy(int32_t*) { return 0; }
+WINAPK_GUEST_ABI int g_barrierattr_setpshared(int32_t* a, int shared) { *a = shared ? 1 : 0; return 0; }
+WINAPK_GUEST_ABI int g_barrierattr_getpshared(const int32_t* a, int* shared) { *shared = *a & 1; return 0; }
+
 // ---- C11 <threads.h>, as Bionic's threads.inl puts it over pthreads --------------------------
 // thrd_success 0, thrd_busy 1, thrd_error 2, thrd_nomem 3, thrd_timedout 4.
 int thrd_error_of(int pthread_error) {
@@ -904,6 +986,24 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("pthread_self", g_self),
     WINAPK_SHIM("pthread_equal", g_equal),
     WINAPK_SHIM("pthread_exit", g_exit),
+    WINAPK_SHIM("pthread_condattr_getpshared", g_condattr_getpshared),
+    WINAPK_SHIM("pthread_mutexattr_setprotocol", g_mutexattr_setprotocol),
+    WINAPK_SHIM("pthread_mutexattr_getprotocol", g_mutexattr_getprotocol),
+    WINAPK_SHIM("pthread_rwlockattr_init", g_rwlockattr_init),
+    WINAPK_SHIM("pthread_rwlockattr_destroy", g_rwlockattr_destroy),
+    WINAPK_SHIM("pthread_rwlockattr_setpshared", g_rwlockattr_setpshared),
+    WINAPK_SHIM("pthread_rwlockattr_getpshared", g_rwlockattr_getpshared),
+    WINAPK_SHIM("pthread_rwlockattr_setkind_np", g_rwlockattr_setkind_np),
+    WINAPK_SHIM("pthread_rwlockattr_getkind_np", g_rwlockattr_getkind_np),
+    WINAPK_SHIM("pthread_attr_getinheritsched", g_attr_getinheritsched),
+    WINAPK_SHIM("pthread_attr_getscope", g_attr_getscope),
+    WINAPK_SHIM("pthread_barrier_init", g_barrier_init),
+    WINAPK_SHIM("pthread_barrier_destroy", g_barrier_destroy),
+    WINAPK_SHIM("pthread_barrier_wait", g_barrier_wait),
+    WINAPK_SHIM("pthread_barrierattr_init", g_barrierattr_init),
+    WINAPK_SHIM("pthread_barrierattr_destroy", g_barrierattr_destroy),
+    WINAPK_SHIM("pthread_barrierattr_setpshared", g_barrierattr_setpshared),
+    WINAPK_SHIM("pthread_barrierattr_getpshared", g_barrierattr_getpshared),
     WINAPK_SHIM("thrd_create", g_thrd_create),
     WINAPK_SHIM("thrd_detach", g_thrd_detach),
     WINAPK_SHIM("thrd_exit", g_thrd_exit),

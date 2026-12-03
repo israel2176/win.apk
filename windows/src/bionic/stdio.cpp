@@ -1393,6 +1393,18 @@ WINAPK_GUEST_ABI int g_utimes(const char* path, const int64_t* tv) {
     const GuestTimespecFt ts[2] = {{tv[0], tv[1] * 1000}, {tv[2], tv[3] * 1000}};
     return set_path_times(path, ts);
 }
+// futimes and futimesat, the timeval forms of futimens and utimensat; lutimes is utimes here, where
+// no path is a symbolic link.
+WINAPK_GUEST_ABI int g_futimes(int fd, const int64_t* tv) {
+    if (!tv) return g_futimens(fd, nullptr);
+    const GuestTimespecFt ts[2] = {{tv[0], tv[1] * 1000}, {tv[2], tv[3] * 1000}};
+    return g_futimens(fd, ts);
+}
+WINAPK_GUEST_ABI int g_futimesat(int dirfd, const char* path, const int64_t* tv) {
+    if (!tv) return g_utimensat(dirfd, path, nullptr, 0);
+    const GuestTimespecFt ts[2] = {{tv[0], tv[1] * 1000}, {tv[2], tv[3] * 1000}};
+    return g_utimensat(dirfd, path, ts, 0);
+}
 WINAPK_GUEST_ABI int g_utime(const char* path, const int64_t* t) {
     if (!t) return set_path_times(path, nullptr);
     const GuestTimespecFt ts[2] = {{t[0], 0}, {t[1], 0}};
@@ -2884,6 +2896,9 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("utimensat", g_utimensat),
     WINAPK_SHIM("futimens", g_futimens),
     WINAPK_SHIM("utimes", g_utimes),
+    WINAPK_SHIM("lutimes", g_utimes),
+    WINAPK_SHIM("futimes", g_futimes),
+    WINAPK_SHIM("futimesat", g_futimesat),
     WINAPK_SHIM("utime", g_utime),
     WINAPK_SHIM("mkdtemp", g_mkdtemp),
     WINAPK_SHIM("fchmodat", g_fchmodat),
