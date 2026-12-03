@@ -1195,8 +1195,10 @@ jobs:
           # the real signer (Play services' c2dm SEND held by Google's apps only), normal ones by
           # request, the platform's from the staged framework-res-34.apk, a provider's read and
           # write permissions and path-permissions, URI grants.
+          # aosp-resources.jar: AOSP's PermissionInfo, which the declarations are records of, names a
+          # class of it (Parcelling).
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
-          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w stage/lib/aosp-resources.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/brokerperm-test windows/test/java/com/macapk/loader/BrokerPermissionsTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/brokerperm-test)" \
             com.macapk.loader.BrokerPermissionsTest "$(cygpath -w stage/bin/aosp/framework-res-34.apk)" \
