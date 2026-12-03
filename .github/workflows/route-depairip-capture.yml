@@ -76,48 +76,44 @@ jobs:
           $A install-multiple -r -i com.android.vending /tmp/apks/*.apk 2>&1 | tr -d '\r' | tail -2 | tee -a /tmp/out.log
           emit "installed"
 
-          # --- root + frida-server as root, BEFORE hiding root ---
-          $A root 2>&1 | tr -d '\r'; sleep 2; adb connect 127.0.0.1:5555 >/dev/null 2>&1
-          $A push /tmp/magisk/lib/arm64-v8a/libmagisk64.so /data/local/tmp/magisk 2>&1 | tail -1
+          # --- root + frida-server. route_optimiser runs fine ROOTED: isolation trial A (su
+          #     present, dbg=1) reached LicenseActivity and survived. bugsnag-root-detection
+          #     only reports telemetry, it does not kill. Hiding root BEFORE the very first
+          #     launch is what crashed the earlier capture (all 4 attempts SEGV'd at ~5s), so
+          #     we do NOT hide root here -- we launch clean, like the surviving isolation trial. ---
+          $A root 2>&1 | tr -d '\r' | tail -1; sleep 3; adb connect 127.0.0.1:5555 >/dev/null 2>&1
           $A push /tmp/fs /data/local/tmp/fs 2>&1 | tail -1
-          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/magisk /data/local/tmp/fs; nohup /data/local/tmp/fs >/dev/null 2>&1 &'"
+          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/fs; nohup /data/local/tmp/fs >/dev/null 2>&1 &'"
           sleep 4
-          echo "frida-server procs:" >> /tmp/out.log; $A shell "su 0 sh -c 'ps -A | grep -i fs'" 2>&1 | tr -d '\r' | head >> /tmp/out.log
+          echo "frida-server: $($A shell 'ps -A 2>/dev/null | grep -w fs' | tr -d '\r' | head -1)" >> /tmp/out.log
+          echo "root(visible): dbg=$($A shell getprop ro.debuggable|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]" >> /tmp/out.log
 
-          { echo "=== ROOT BEFORE HIDE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') type=$($A shell getprop ro.build.type|tr -d '\r') selinux=$($A shell getenforce|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } >> /tmp/out.log
-          # Hide root from the app: remove every su binary, resetprop the read-only build/boot props.
-          # frida-server is already running as root, so it keeps its privilege.
-          $A shell "su 0 sh -c 'mount -o remount,rw /system 2>/dev/null; for p in /system/bin/su /system/xbin/su /sbin/su /su/bin/su /system/sbin/su /vendor/bin/su /debug_ramdisk/su; do rm -f \$p; done; M=/data/local/tmp/magisk; \$M resetprop -n ro.debuggable 0; \$M resetprop -n ro.secure 1; \$M resetprop -n ro.build.tags release-keys; \$M resetprop -n ro.build.type user; \$M resetprop -n ro.boot.verifiedbootstate green; \$M resetprop -n ro.boot.flash.locked 1; \$M resetprop -n ro.boot.vbmeta.device_state locked; rm -f /data/local/tmp/magisk; echo hidden'" 2>&1 | tr -d '\r' | tail -2 >> /tmp/out.log
-          { echo "=== ROOT AFTER HIDE ==="; echo "dbg=$($A shell getprop ro.debuggable|tr -d '\r') tags=$($A shell getprop ro.build.tags|tr -d '\r') type=$($A shell getprop ro.build.type|tr -d '\r') su=[$($A shell 'which su'|tr -d '\r')]"; } >> /tmp/out.log
-          emit "root hidden; launching app"
-
-          # --- launch the stock app; pairip's startup VM fills the junk-class fields ---
           LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
           echo "launcher component: $LC" >> /tmp/out.log
           cp "$GITHUB_WORKSPACE/probe/capture_pairip.py" /tmp/capture_pairip.py
           cp "$GITHUB_WORKSPACE/probe/junk_classes.txt" /tmp/junk_classes.txt
 
-          # Up to 4 launch attempts. A launch is "ready" once the app process is alive AND pairip
-          # has handed off to an activity (Displayed ...LicenseActivity / MainActivity) -> the junk
-          # fields are populated. If the app dies early (transient early-boot fault) we relaunch.
+          # Launch rooted, wait until the app is alive AND pairip handed off to an activity
+          # (fields populated), then attach-capture against the LIVE process (no relaunch).
+          # The cold-VM SEGV is intermittent, so retry the whole launch up to 5x.
           CAP_OK=
-          for att in 1 2 3 4; do
-            $A shell am force-stop $PKG 2>/dev/null; sleep 2
+          for att in 1 2 3 4 5; do
+            $A shell am force-stop $PKG 2>/dev/null; sleep 3
             $A logcat -c 2>/dev/null
             $A shell am start -W "$LC" >/dev/null 2>&1
             READY=
-            for s in $(seq 1 12); do
+            for s in $(seq 1 15); do
               PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
               DISP=$($A logcat -d 2>/dev/null | grep -iE "Displayed $PKG/.*(LicenseActivity|MainActivity)" | tail -1)
               echo "att$att t+$((s*2))s pid=$PID ${DISP:+[activity shown]}" >> /tmp/out.log
               emit "attempt $att (${s}x2s) pid=$PID"
               if [ -n "$PID" ] && [ -n "$DISP" ]; then READY=1; break; fi
-              if [ -z "$PID" ] && [ "$s" -ge 3 ]; then echo "att$att: app died early" >> /tmp/out.log; break; fi
+              if [ -z "$PID" ] && [ "$s" -ge 3 ]; then echo "att$att: app died early (cold-VM SEGV)" >> /tmp/out.log; break; fi
               sleep 2
             done
-            [ -z "$READY" ] && { echo "att$att not ready, relaunching" >> /tmp/out.log; continue; }
+            [ -z "$READY" ] && { echo "att$att not ready, relaunching" >> /tmp/out.log; sleep 3; continue; }
 
-            # capture pairip.json via frida (attach to the running, populated process)
+            # capture pairip.json via frida against the LIVE, populated process (no relaunch)
             python3 /tmp/capture_pairip.py -p "$PKG" -c /tmp/junk_classes.txt -o /tmp/pairip.json --wait 2 > /tmp/cap.out 2>&1
             echo "=== CAPTURE OUTPUT att$att ===" >> /tmp/out.log; cat /tmp/cap.out >> /tmp/out.log
             if [ -s /tmp/pairip.json ]; then
