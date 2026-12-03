@@ -12,6 +12,7 @@
 
 #include "bionic_internal.h"
 
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
@@ -25,14 +26,17 @@ namespace {
 using wchar32 = char32_t;
 
 // ---- <locale.h> ---------------------------------------------------------------
-// A locale_t is an opaque pointer; any non-null value names our one locale.
-// LC_GLOBAL_LOCALE is (locale_t)-1.
+// Bionic's two locales: "C" (or "POSIX") and "C.UTF-8" (or "en_US.UTF-8", or ""). They differ in
+// MB_CUR_MAX alone, 1 and 4: the multibyte functions read UTF-8 in both. A locale_t is one of the
+// two; LC_GLOBAL_LOCALE, (locale_t)-1, is the one setlocale chose.
 struct GuestLocale {
-    int utf8;
+    size_t mb_cur_max;
 };
-GuestLocale g_locale{1};
+GuestLocale g_c_locale{1}, g_utf8_locale{4};
+std::atomic<bool> g_global_utf8{true};
 void* const kGlobalLocale = reinterpret_cast<void*>(-1);
 thread_local void* t_locale = kGlobalLocale;
+bool utf8_locale(const char* name) { return !*name || std::strstr(name, "UTF-8") || std::strstr(name, "utf8"); }
 
 bool known_locale(const char* name) {
     return !name || !*name || !std::strcmp(name, "C") || !std::strcmp(name, "POSIX") ||
@@ -40,7 +44,7 @@ bool known_locale(const char* name) {
 }
 
 WINAPK_GUEST_ABI char* g_setlocale(int category, const char* name) {
-    static char current[] = "C.UTF-8";
+    static char utf8[] = "C.UTF-8", c[] = "C";
     if (category < 0 || category > 12) {
         *guest_errno() = kEINVAL;
         return nullptr;
@@ -49,16 +53,24 @@ WINAPK_GUEST_ABI char* g_setlocale(int category, const char* name) {
         *guest_errno() = kENOENT;
         return nullptr;
     }
-    return current;
+    if (name) g_global_utf8 = utf8_locale(name);
+    return g_global_utf8 ? utf8 : c;
 }
-WINAPK_GUEST_ABI void* g_newlocale(int, const char* name, void*) {
+WINAPK_GUEST_ABI void* g_newlocale(int mask, const char* name, void*) {
+    if ((mask & ~0x1fff) != 0 || !name) {  // LC_ALL_MASK: the thirteen categories
+        *guest_errno() = kEINVAL;
+        return nullptr;
+    }
     if (!known_locale(name)) {
         *guest_errno() = kENOENT;
         return nullptr;
     }
-    return &g_locale;
+    return utf8_locale(name) ? &g_utf8_locale : &g_c_locale;
 }
-WINAPK_GUEST_ABI void* g_duplocale(void*) { return &g_locale; }
+WINAPK_GUEST_ABI void* g_duplocale(void* loc) {
+    if (loc == kGlobalLocale) return g_global_utf8 ? &g_utf8_locale : &g_c_locale;
+    return loc;
+}
 WINAPK_GUEST_ABI void g_freelocale(void*) {}
 WINAPK_GUEST_ABI void* g_uselocale(void* loc) {
     void* old = t_locale;
@@ -90,7 +102,10 @@ WINAPK_GUEST_ABI GuestLconv* g_localeconv() {
                          CHAR_MAX, CHAR_MAX, CHAR_MAX, CHAR_MAX, CHAR_MAX, CHAR_MAX, CHAR_MAX};
     return &lc;
 }
-WINAPK_GUEST_ABI size_t g_ctype_get_mb_cur_max() { return 4; }
+WINAPK_GUEST_ABI size_t g_ctype_get_mb_cur_max() {
+    if (t_locale == kGlobalLocale) return g_global_utf8 ? 4 : 1;
+    return static_cast<GuestLocale*>(t_locale)->mb_cur_max;
+}
 
 // ---- UTF-8 <-> UTF-32 ----------------------------------------------------------
 // Bionic's mbstate_t is 4 bytes; a pending partial sequence is kept in it as

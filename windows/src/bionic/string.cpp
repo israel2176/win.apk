@@ -462,7 +462,28 @@ WINAPK_GUEST_ABI const char* g_gnu_basename(const char* path) {
 }
 
 // ---- fnmatch: shell wildcards (*, ?, [...] with ! or ^ and ranges, \ escapes) ----
-constexpr int kFnmNoescape = 0x01, kFnmPathname = 0x02, kFnmPeriod = 0x04, kFnmCasefold = 0x10;
+constexpr int kFnmNoescape = 0x01, kFnmPathname = 0x02, kFnmPeriod = 0x04, kFnmLeadingDir = 0x08, kFnmCasefold = 0x10;
+
+// A bracket's "[:class:]" at `q`: whether `c` is of the class, and *end its last character (']').
+// False with *end null when it is no class.
+bool fn_class(const char* q, unsigned char c, const char** end) {
+    static const struct { const char* name; int (*is)(int); } kClasses[] = {
+        {"alnum", std::isalnum}, {"alpha", std::isalpha}, {"blank", std::isblank}, {"cntrl", std::iscntrl},
+        {"digit", std::isdigit}, {"graph", std::isgraph}, {"lower", std::islower}, {"print", std::isprint},
+        {"punct", std::ispunct}, {"space", std::isspace}, {"upper", std::isupper}, {"xdigit", std::isxdigit},
+    };
+    *end = nullptr;
+    if (q[0] != '[' || q[1] != ':') return false;
+    const char* close = std::strstr(q + 2, ":]");
+    if (!close) return false;
+    for (const auto& k : kClasses) {
+        if (std::strlen(k.name) == static_cast<size_t>(close - q - 2) && !std::strncmp(k.name, q + 2, close - q - 2)) {
+            *end = close + 1;
+            return c < 0x80 && k.is(c);
+        }
+    }
+    return false;
+}
 
 bool fn_match(const char* p, const char* s, const char* start, int flags) {
     auto fold = [&](unsigned char c) { return (flags & kFnmCasefold) ? std::tolower(c) : c; };
@@ -491,6 +512,13 @@ bool fn_match(const char* p, const char* s, const char* start, int flags) {
                 bool hit = false;
                 const char* first = q;
                 for (; *q && (*q != ']' || q == first); ++q) {
+                    const char* class_end;
+                    const bool in_class = fn_class(q, static_cast<unsigned char>(*s), &class_end);
+                    if (class_end) {
+                        hit = hit || in_class;
+                        q = class_end;
+                        continue;
+                    }
                     unsigned char lo = static_cast<unsigned char>(*q), hi = lo;
                     if (q[1] == '-' && q[2] && q[2] != ']') {
                         hi = static_cast<unsigned char>(q[2]);
@@ -514,7 +542,7 @@ bool fn_match(const char* p, const char* s, const char* start, int flags) {
                 if (fold(static_cast<unsigned char>(*p)) != fold(static_cast<unsigned char>(*s))) return false;
         }
     }
-    return *s == '\0';
+    return *s == '\0' || ((flags & kFnmLeadingDir) && *s == '/');  // GNU's: the pattern may match a leading directory
 }
 WINAPK_GUEST_ABI int g_fnmatch(const char* pattern, const char* string, int flags) {
     return fn_match(pattern, string, string, flags) ? 0 : 1;  // FNM_NOMATCH
