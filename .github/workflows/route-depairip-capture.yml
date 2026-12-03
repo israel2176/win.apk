@@ -10,8 +10,6 @@ name: route-depairip-capture
 # su binary and resetprop the read-only build/boot props. frida-server keeps its
 # privilege (already running); the app no longer sees root.
 on:
-  push:
-    branches: [ claude/route-depairip-capture ]
   workflow_dispatch: {}
 permissions:
   contents: write

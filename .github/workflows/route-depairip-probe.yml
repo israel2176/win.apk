@@ -1,0 +1,84 @@
+name: route-depairip-probe
+# Decide HOW Circuit (com.underwood.route_optimiser) virtualizes its methods, to
+# know whether the Weather-XL/#229 approach (capture the in-memory DEX and inject)
+# transfers here, or whether the bodies are pairip native-VM bytecode (much harder).
+# Boots redroid arm64, PRIMEs the app frida-free, attaches frida, dumps every
+# in-memory DEX, pulls them, and classifies them against the stock apk's dexes.
+on:
+  push:
+    branches: [ claude/route-depairip-capture ]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+env:
+  PKG: com.underwood.route_optimiser
+  FRIDA_VER: "16.7.19"
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot redroid arm64, prime, attach frida, dump in-memory DEX, classify
+        run: |
+          set -x; set +e
+          A="adb -s 127.0.0.1:5555"
+          sudo apt-get update -qq && sudo apt-get install -y -qq adb unzip xz-utils python3-pip >/dev/null 2>&1
+          python3 -m pip install -q --break-system-packages "frida==${FRIDA_VER}" 2>&1 | tail -2
+          curl -sL --max-time 180 -o /tmp/fs.xz "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-server-${FRIDA_VER}-android-arm64.xz" && unxz -f /tmp/fs.xz && ls -l /tmp/fs
+          mkdir -p /tmp/apks && unzip -o -q "$GITHUB_WORKSPACE/probe/route_optimiser.apks" -d /tmp/apks && ls -l /tmp/apks/*.apk
+
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || sudo modprobe binder_linux 2>/dev/null
+          docker run -d --rm --privileged --name redroid -p 5555:5555 \
+            redroid/redroid:13.0.0_64only-latest androidboot.redroid_gpu_mode=guest >/dev/null 2>&1
+          adb connect 127.0.0.1:5555
+          for i in $(seq 1 60); do adb connect 127.0.0.1:5555 >/dev/null 2>&1; \
+            [ "$($A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break; sleep 5; done
+          sleep 30
+          $A shell 'input keyevent KEYCODE_WAKEUP' 2>/dev/null; $A shell 'wm dismiss-keyguard' 2>/dev/null
+
+          $A install-multiple -r -i com.android.vending /tmp/apks/*.apk 2>&1 | tr -d '\r' | tail -2
+          $A root 2>&1 | tr -d '\r' | tail -1; sleep 3; adb connect 127.0.0.1:5555 >/dev/null 2>&1
+          LC=$($A shell cmd package resolve-activity --brief $PKG 2>/dev/null | tr -d '\r' | tail -1)
+          echo "launcher: $LC"
+
+          # Phase 1: PRIME frida-free (pairip's cold VM crashes if frida listens at first launch)
+          READY=
+          for att in 1 2 3 4 5 6; do
+            $A shell am force-stop $PKG 2>/dev/null; sleep 3; $A logcat -c 2>/dev/null
+            $A shell am start -W "$LC" >/dev/null 2>&1
+            for s in $(seq 1 15); do
+              PID=$($A shell pidof $PKG 2>/dev/null | tr -d '\r')
+              DISP=$($A logcat -d 2>/dev/null | grep -iE "Displayed $PKG/.*(LicenseActivity|MainActivity)" | tail -1)
+              [ -n "$PID" ] && [ -n "$DISP" ] && { READY=1; break; }
+              [ -z "$PID" ] && [ "$s" -ge 3 ] && break
+              sleep 2
+            done
+            [ -n "$READY" ] && { echo "PRIMED on att$att pid=$PID"; break; }
+          done
+          [ -z "$READY" ] && { echo "FAILED to prime"; exit 1; }
+
+          # Phase 2: start frida-server and let the VM finish initializing
+          $A push /tmp/fs /data/local/tmp/fs 2>&1 | tail -1
+          $A shell "su 0 sh -c 'chmod 755 /data/local/tmp/fs; nohup /data/local/tmp/fs >/dev/null 2>&1 &'"
+          sleep 5
+          $A shell "su 0 sh -c 'rm -rf /data/local/tmp/dexdump; mkdir -p /data/local/tmp/dexdump; chmod 777 /data/local/tmp/dexdump'"
+          echo "frida: $($A shell 'ps -A 2>/dev/null | grep -w fs' | tr -d '\r' | head -1)"
+          echo "pid: $($A shell pidof $PKG 2>/dev/null | tr -d '\r')"
+
+          # Phase 3: dump every in-memory DEX
+          cd "$GITHUB_WORKSPACE/probe"
+          python3 probe_mechanism.py -p "$PKG" -s dump_dex.js --wait 4 2>&1 | tee /tmp/probe.out
+          $A shell "su 0 sh -c 'ls -l /data/local/tmp/dexdump'" 2>&1 | tr -d '\r'
+          mkdir -p /tmp/dexdump
+          $A shell "su 0 sh -c 'cat /data/local/tmp/dexdump/*.dex' " >/dev/null 2>&1
+          $A pull /data/local/tmp/dexdump /tmp/ 2>&1 | tail -2
+          ls -l /tmp/dexdump 2>&1 | tail -20
+
+          # Phase 4: classify
+          echo "===== ANALYSIS ====="
+          python3 -I analyze_dex.py /tmp/dexdump /tmp/apks/base.apk 2>&1 | tee /tmp/analysis.txt
+
+          echo "PROBE_ANALYSIS_B64_BEGIN"; base64 -w0 /tmp/analysis.txt; echo; echo "PROBE_ANALYSIS_B64_END"
+          echo "===== logcat (pairip/segv) ====="
+          $A logcat -d 2>/dev/null | grep -iE "pairip|VMRunner|SIGSEGV|FATAL|Displayed $PKG" | grep -ivE "bluetooth" | tail -20
