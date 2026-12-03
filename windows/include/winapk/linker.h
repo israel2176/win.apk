@@ -176,7 +176,8 @@ public:
     GuestLibrary* open_platform(const std::string& android_path, const std::filesystem::path& host_file,
                                 std::string* error);
 
-    // Whether an app library with this file name ("libx.so") is loaded, built for `machine` (e_machine).
+    // Whether an app library with this file name or soname ("libx.so") is loaded, built for `machine`
+    // (e_machine).
     bool has_library(const char* file_name, uint16_t machine) const;
 
     // What dladdr reports. Returns false for an address outside guest images.

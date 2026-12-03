@@ -407,6 +407,9 @@ std::wstring host_path(const char* p) {
     } else if (is_process_image_path(p) && !host.empty() && host[0] != L'/') {
         ensure_process_image(p, host);
     }
+    // An app shown an arm64 device reads an arm64 kernel's text from a file of its own: the file is
+    // shared by every app, and another one running now must keep reading this machine's.
+    if (p && std::strcmp(p, "/proc/cpuinfo") == 0 && !host.empty() && arm64_device()) host += L".arm64";
     if (p && (std::strncmp(p, "/proc/", 6) == 0 || std::strncmp(p, "/sys/", 5) == 0)) refresh_cpu_file(p, host);
     return host;
 }

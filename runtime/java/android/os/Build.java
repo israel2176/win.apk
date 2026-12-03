@@ -25,6 +25,11 @@ public class Build {
     }
 
     private static String[] macapkSupportedAbis() {
+        // An app whose arm64 library folder also ships an x86_64 library (an app protector's sidecar
+        // for an x86 device with an ARM translator) is shown an arm64 device: listing x86_64 makes its
+        // stub load that sidecar, which expects the translator's hooks (the host sets this; see
+        // arm64_libs_carry_x86_64 in runtime_main.cpp). Measured: Govee Home's Virbox Protector.
+        if (System.getenv("WINAPK_ARM64_DEVICE") != null) return new String[] { "arm64-v8a" };
         String host = macapkHostAbi();
         return "x86_64".equals(host) ? new String[] { "x86_64", "arm64-v8a" } : new String[] { host };
     }
