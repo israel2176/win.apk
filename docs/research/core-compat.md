@@ -468,18 +468,37 @@ Bionic's test of it, and `iconv`, which only refused, now converts:
 | `<stdio.h>`, files | `fgetpos`/`fsetpos`, `creat64`, `freopen64`, `statvfs64`, `posix_fadvise64`, `futimes`, `lutimes`, `futimesat` |
 | `<unistd.h>` and others | `sysconf` for every name Bionic answers, `get_nprocs`, `get_phys_pages`, `getloadavg`, `getlogin`, `setprogname`, `timespec_get`, `thrd_sleep`, termios' `cf*` functions, classful `inet_*`, `ether_aton`/`ether_ntoa`, utmp's no-ops |
 
-Wrong answers put right on the way: `aligned_alloc` refuses a size that is
-not a multiple of the alignment, as Bionic does; `strsignal` names the
-real-time signals from `SIGRTMIN`; `wcstold` returns a binary128;
-`pthread_condattr_setclock` no longer clears the attribute's shared bit.
+Wrong answers put right on the way:
 
-After them, under Wine: **1,841 of 2,723 pass**, none lost. The numbers the
+- `aligned_alloc` refuses a size that is not a multiple of the alignment;
+  `strsignal` names the real-time signals from `SIGRTMIN`; `wcstold` returns
+  a binary128.
+- A `pthread_key_t` is its slot with the top bit set, as Bionic's, so a key
+  never created (0) or already deleted is `EINVAL`, not somebody else's slot.
+- A timed wait (mutex, condition, rwlock) checks its timeout as Bionic does:
+  nanoseconds out of range are `EINVAL`, a clock that is neither
+  `CLOCK_REALTIME` nor `CLOCK_MONOTONIC` likewise;
+  `pthread_condattr_setclock` refuses such a clock and no longer clears the
+  attribute's shared bit.
+- A thread has a name: `pthread_setname_np` keeps 15 characters (`ERANGE`
+  past them), `pthread_getname_np` and `prctl(PR_GET_NAME)` read it back, a
+  new thread starts with its creator's. `pthread_detach` of a thread being
+  joined and a second `pthread_join` are `EINVAL`.
+- `clock_getres` is a nanosecond and `EINVAL` for a clock there is none of;
+  `nanosleep` refuses negative seconds; `faccessat` and `fchmodat` refuse the
+  flags Bionic refuses.
+- `statx`, System V semaphores and message queues, `pidfd_open` and
+  `close_range` had no function at all, so each "succeeded" with nothing
+  done. `statx` answers from `fstatat` now; the others are `ENOSYS`, as on a
+  phone or on a kernel older than the call.
+
+After them, under Wine: **1,893 of 2,723 pass**, none lost. The numbers the
 project goes by are the Windows job's: Wine's C runtime rounds and computes
 some `<math.h>` results differently from Windows' UCRT.
 
 ### What is left
 
-882 tests do not pass (about 756 fail, 84 end the process, 12 do not end, 30 skip
+830 tests do not pass (about 700 fail, 84 end the process, 12 do not end, 30 skip
 themselves). By Bionic's suite, the largest:
 
 | Suite | Not passing | Mostly |
