@@ -2545,10 +2545,8 @@ WINAPK_GUEST_ABI uint32_t g_fgetwc(void* f) {
     }
     return wc;
 }
-// The character's bytes go back last first, so that they are read again in order.
-WINAPK_GUEST_ABI uint32_t g_ungetwc(uint32_t wc, void* f) {
-    if (wc == kWEOF) return kWEOF;
-    char b[4];
+// A character's UTF-8 bytes into b (four at most): how many, 0 for a value that is no character.
+int utf8_bytes(uint32_t wc, char* b) {
     int len = 0;
     if (wc < 0x80) {
         b[len++] = static_cast<char>(wc);
@@ -2564,14 +2562,33 @@ WINAPK_GUEST_ABI uint32_t g_ungetwc(uint32_t wc, void* f) {
         b[len++] = static_cast<char>(0x80 | ((wc >> 12) & 0x3f));
         b[len++] = static_cast<char>(0x80 | ((wc >> 6) & 0x3f));
         b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
-    } else {
-        return *guest_errno() = kEILSEQ, kWEOF;
     }
+    return len;
+}
+// The character's bytes go back last first, so that they are read again in order.
+WINAPK_GUEST_ABI uint32_t g_ungetwc(uint32_t wc, void* f) {
+    if (wc == kWEOF) return kWEOF;
+    char b[4];
+    const int len = utf8_bytes(wc, b);
+    if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
     FILE* file = host_file(f);
     for (int k = len - 1; k >= 0; --k) {
         if (std::ungetc(static_cast<unsigned char>(b[k]), file) == EOF) return kWEOF;
     }
     return wc;
+}
+// fputwc and fputws write the characters as UTF-8, Bionic's only multibyte encoding.
+WINAPK_GUEST_ABI uint32_t g_fputwc(uint32_t wc, void* f) {
+    char b[4];
+    const int len = utf8_bytes(wc, b);
+    if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
+    return std::fwrite(b, 1, static_cast<size_t>(len), host_file(f)) == static_cast<size_t>(len) ? wc : kWEOF;
+}
+WINAPK_GUEST_ABI int g_fputws(const uint32_t* s, void* f) {
+    for (; *s; ++s) {
+        if (g_fputwc(*s, f) == kWEOF) return -1;
+    }
+    return 0;
 }
 
 // flockfile and funlockfile: the stream's own lock, which the C runtime's calls on it take too
@@ -2583,6 +2600,16 @@ WINAPK_GUEST_ABI int g_fflush(void* f) { return std::fflush(f ? host_file(f) : n
 WINAPK_GUEST_ABI int g_fseek(void* f, glong off, int whence) { return _fseeki64(host_file(f), off, whence) ? fail_crt() : 0; }
 WINAPK_GUEST_ABI glong g_ftell(void* f) { return _ftelli64(host_file(f)); }
 WINAPK_GUEST_ABI void g_rewind(void* f) { std::rewind(host_file(f)); }
+// Bionic's fpos_t is the stream's offset (an off64_t on LP64).
+WINAPK_GUEST_ABI int g_fgetpos(void* f, int64_t* pos) {
+    const int64_t at = _ftelli64(host_file(f));
+    if (at < 0) return fail_crt();
+    *pos = at;
+    return 0;
+}
+WINAPK_GUEST_ABI int g_fsetpos(void* f, const int64_t* pos) {
+    return _fseeki64(host_file(f), *pos, SEEK_SET) ? fail_crt() : 0;
+}
 WINAPK_GUEST_ABI int g_feof(void* f) { return std::feof(host_file(f)); }
 WINAPK_GUEST_ABI int g_ferror(void* f) { return std::ferror(host_file(f)); }
 WINAPK_GUEST_ABI void g_clearerr(void* f) { std::clearerr(host_file(f)); }
@@ -3055,6 +3082,17 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("fgetwc", g_fgetwc),
     WINAPK_SHIM("getwc", g_fgetwc),
     WINAPK_SHIM("ungetwc", g_ungetwc),
+    WINAPK_SHIM("fputwc", g_fputwc),
+    WINAPK_SHIM("putwc", g_fputwc),
+    WINAPK_SHIM("fputws", g_fputws),
+    WINAPK_SHIM("fgetpos", g_fgetpos),
+    WINAPK_SHIM("fgetpos64", g_fgetpos),
+    WINAPK_SHIM("fsetpos", g_fsetpos),
+    WINAPK_SHIM("fsetpos64", g_fsetpos),
+    WINAPK_SHIM("creat64", g_creat),
+    WINAPK_SHIM("freopen64", g_freopen),
+    WINAPK_SHIM("statvfs64", g_statvfs),
+    WINAPK_SHIM("fstatvfs64", g_fstatvfs),
     WINAPK_SHIM("flockfile", g_flockfile),
     WINAPK_SHIM("funlockfile", g_funlockfile),
     WINAPK_SHIM("fflush", g_fflush),

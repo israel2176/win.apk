@@ -27,6 +27,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <io.h>
@@ -91,6 +92,10 @@ WINAPK_GUEST_ABI int g_clock_gettime(int clock, GuestTimespec* ts) {
     ts->tv_sec = ns / 1000000000LL;
     ts->tv_nsec = ns % 1000000000LL;
     return 0;
+}
+// C11's timespec_get: TIME_UTC (1) is the only base, and the answer.
+WINAPK_GUEST_ABI int g_timespec_get(GuestTimespec* ts, int base) {
+    return (base == 1 && g_clock_gettime(0, ts) == 0) ? base : 0;
 }
 WINAPK_GUEST_ABI int g_clock_getres(int, GuestTimespec* ts) {
     if (ts) {
@@ -166,6 +171,11 @@ WINAPK_GUEST_ABI int g_nanosleep(const GuestTimespec* req, GuestTimespec* rem) {
         return -1;
     }
     return 0;
+}
+// C11's thrd_sleep, as Bionic's: 0, -1 when a signal interrupted it, -2 for any other failure.
+WINAPK_GUEST_ABI int g_thrd_sleep(const GuestTimespec* duration, GuestTimespec* remaining) {
+    if (g_nanosleep(duration, remaining) == 0) return 0;
+    return *guest_errno() == kEINTR ? -1 : -2;
 }
 WINAPK_GUEST_ABI int g_clock_nanosleep(int clock, int flags, const GuestTimespec* req, GuestTimespec* rem) {
     if (flags & 1) {  // TIMER_ABSTIME
@@ -1515,24 +1525,57 @@ WINAPK_GUEST_ABI int g_prlimit(int, int resource, const GuestRlimit*, GuestRlimi
     return 0;
 }
 
-// sysconf: the values Bionic answers on an x86_64 device.
-WINAPK_GUEST_ABI glong g_sysconf(int name) {
+// sysconf: the values Bionic answers on an x86_64 device (libc/bionic/sysconf.cpp). The constant
+// ones are sysconf_values.inc's; an unknown name is EINVAL.
+struct SysconfValue {
+    int name;
+    int64_t value;
+};
+constexpr SysconfValue kSysconfValues[] = {
+#include "sysconf_values.inc"
+};
+int64_t physical_pages(bool available) {
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    GlobalMemoryStatusEx(&ms);
+    return static_cast<int64_t>((available ? ms.ullAvailPhys : ms.ullTotalPhys) / 4096);
+}
+int processor_count() {
     SYSTEM_INFO si;
     GetSystemInfo(&si);
-    switch (name) {
-        case 0x27: return 4096;                                // _SC_PAGESIZE
-        case 0x60: case 0x61: return si.dwNumberOfProcessors;  // _SC_NPROCESSORS_CONF/ONLN
-        case 0x6: return 100;                                  // _SC_CLK_TCK
-        case 0x5: return 8192;                                 // _SC_OPEN_MAX
-        case 0x62: case 0x63: {                                // _SC_PHYS_PAGES, _SC_AVPHYS_PAGES
-            MEMORYSTATUSEX ms{};
-            ms.dwLength = sizeof(ms);
-            GlobalMemoryStatusEx(&ms);
-            return static_cast<glong>((name == 0x62 ? ms.ullTotalPhys : ms.ullAvailPhys) / 4096);
-        }
-        default: *guest_errno() = kEINVAL; return -1;
-    }
+    return static_cast<int>(si.dwNumberOfProcessors);
 }
+// A resource limit as sysconf reports it: "no limit" is LONG_MAX.
+int64_t sysconf_rlimit(int resource) {
+    GuestRlimit r{};
+    g_getrlimit(resource, &r);
+    return r.cur > static_cast<uint64_t>(INT64_MAX) ? INT64_MAX : static_cast<int64_t>(r.cur);
+}
+WINAPK_GUEST_ABI glong g_sysconf(int name) {
+    switch (name) {
+        case 0: {  // _SC_ARG_MAX: a quarter of the stack limit, at most three quarters of 8 MB, at least ARG_MAX
+            const int64_t quarter = sysconf_rlimit(3) / 4, cap = 3 * (8 * 1024 * 1024) / 4;
+            const int64_t v = quarter < cap ? quarter : cap;
+            return v > 131072 ? v : 131072;
+        }
+        case 5: return sysconf_rlimit(6);          // _SC_CHILD_MAX: RLIMIT_NPROC
+        case 6: return 100;                        // _SC_CLK_TCK
+        case 11: return sysconf_rlimit(7);         // _SC_OPEN_MAX: RLIMIT_NOFILE
+        case 39: case 40: return 4096;             // _SC_PAGESIZE, _SC_PAGE_SIZE
+        case 96: case 97: return processor_count();  // _SC_NPROCESSORS_CONF, _SC_NPROCESSORS_ONLN
+        case 98: return physical_pages(false);     // _SC_PHYS_PAGES
+        case 99: return physical_pages(true);      // _SC_AVPHYS_PAGES
+        default: break;
+    }
+    for (const SysconfValue& v : kSysconfValues) {
+        if (v.name == name) return v.value;
+    }
+    *guest_errno() = kEINVAL;
+    return -1;
+}
+WINAPK_GUEST_ABI int g_get_nprocs() { return processor_count(); }
+WINAPK_GUEST_ABI glong g_get_phys_pages() { return physical_pages(false); }
+WINAPK_GUEST_ABI glong g_get_avphys_pages() { return physical_pages(true); }
 WINAPK_GUEST_ABI int g_getpagesize() { return 4096; }
 
 // uname: what an x86_64 Android device reports (upstream reports the same
@@ -2230,7 +2273,14 @@ WINAPK_GUEST_ABI glong m_lroundl(GuestQuad x) { return quad_to_int(x, QuadRound:
 WINAPK_GUEST_ABI long long m_llroundl(GuestQuad x) { return quad_to_int(x, QuadRound::kAway); }
 WINAPK_GUEST_ABI glong m_lrintl(GuestQuad x) { return quad_to_int(x, QuadRound::kCurrent); }
 WINAPK_GUEST_ABI long long m_llrintl(GuestQuad x) { return quad_to_int(x, QuadRound::kCurrent); }
-WINAPK_GUEST_ABI int m_ilogb(double x) { return std::ilogb(x); }
+// ilogb's special values are Bionic's: FP_ILOGB0 is -INT_MAX; a NaN's and an infinity's INT_MAX.
+template <typename T>
+int ilogb_of(T x) {
+    if (x == 0) return -INT_MAX;
+    if (std::isnan(x) || std::isinf(x)) return INT_MAX;
+    return std::ilogb(x);
+}
+WINAPK_GUEST_ABI int m_ilogb(double x) { return ilogb_of(x); }
 WINAPK_GUEST_ABI void m_sincos(double x, double* s, double* c) {
     *s = std::sin(x);
     *c = std::cos(x);
@@ -2247,6 +2297,205 @@ WINAPK_GUEST_ABI int m_isnan(double x) { return std::isnan(x); }
 WINAPK_GUEST_ABI int m_finite(double x) { return std::isfinite(x); }
 WINAPK_GUEST_ABI int m_isinff(float x) { return std::isinf(x); }
 WINAPK_GUEST_ABI int m_isnanf(float x) { return std::isnan(x); }
+
+// ---- the rest of libm, which Bionic's own tests (windows/test/bionictests) found missing -------
+// <math.h>'s classification macros as the functions Bionic also exports, with its FP_ values.
+constexpr int kFpInfinite = 0x01, kFpNan = 0x02, kFpNormal = 0x04, kFpSubnormal = 0x08, kFpZero = 0x10;
+template <typename T>
+int fp_class(T x) {
+    switch (std::fpclassify(x)) {
+        case FP_INFINITE: return kFpInfinite;
+        case FP_NAN: return kFpNan;
+        case FP_SUBNORMAL: return kFpSubnormal;
+        case FP_ZERO: return kFpZero;
+        default: return kFpNormal;
+    }
+}
+// A binary128's class from its bits: its subnormals are below what the host's long double holds.
+int quad_class(GuestQuad q) {
+    const uint64_t lo = static_cast<uint64_t>(q[0]), hi = static_cast<uint64_t>(q[1]);
+    const int bexp = static_cast<int>((hi >> 48) & 0x7fff);
+    const bool fraction = ((hi & 0xffffffffffffull) | lo) != 0;
+    if (bexp == 0x7fff) return fraction ? kFpNan : kFpInfinite;
+    if (bexp == 0) return fraction ? kFpSubnormal : kFpZero;
+    return kFpNormal;
+}
+bool quad_negative(GuestQuad q) { return static_cast<uint64_t>(q[1]) >> 63; }
+WINAPK_GUEST_ABI int m_fpclassify(double x) { return fp_class(x); }
+WINAPK_GUEST_ABI int m_fpclassifyf(float x) { return fp_class(x); }
+WINAPK_GUEST_ABI int m_fpclassifyl(GuestQuad x) { return quad_class(x); }
+WINAPK_GUEST_ABI int m_isfinitef(float x) { return std::isfinite(x); }
+WINAPK_GUEST_ABI int m_isfinitel(GuestQuad x) { return (quad_class(x) & (kFpNan | kFpInfinite)) == 0; }
+WINAPK_GUEST_ABI int m_isinfl(GuestQuad x) { return quad_class(x) == kFpInfinite; }
+WINAPK_GUEST_ABI int m_isnanl(GuestQuad x) { return quad_class(x) == kFpNan; }
+WINAPK_GUEST_ABI int m_isnormal(double x) { return std::isnormal(x); }
+WINAPK_GUEST_ABI int m_isnormalf(float x) { return std::isnormal(x); }
+WINAPK_GUEST_ABI int m_isnormall(GuestQuad x) { return quad_class(x) == kFpNormal; }
+WINAPK_GUEST_ABI int m_signbit(double x) { return std::signbit(x); }
+WINAPK_GUEST_ABI int m_signbitf(float x) { return std::signbit(x); }
+WINAPK_GUEST_ABI int m_signbitl(GuestQuad x) { return quad_negative(x); }
+
+// BSD's and System V's older names, as Bionic keeps them.
+WINAPK_GUEST_ABI double m_lgamma_r(double x, int* sign) {
+    const double r = std::lgamma(x);
+    // Γ is negative between a negative odd integer and the even one below it.
+    *sign = (x < 0 && std::floor(x) != x && std::fmod(std::floor(x), 2.0) != 0) ? -1 : 1;
+    if (x == 0 && std::signbit(x)) *sign = -1;
+    return r;
+}
+WINAPK_GUEST_ABI float m_lgammaf_r(float x, int* sign) { return static_cast<float>(m_lgamma_r(x, sign)); }
+WINAPK_GUEST_ABI double m_gamma(double x) { return std::lgamma(x); }
+WINAPK_GUEST_ABI float m_gammaf(float x) { return std::lgamma(x); }
+WINAPK_GUEST_ABI double m_j0(double x) { return _j0(x); }
+WINAPK_GUEST_ABI double m_j1(double x) { return _j1(x); }
+WINAPK_GUEST_ABI double m_jn(int n, double x) { return _jn(n, x); }
+WINAPK_GUEST_ABI double m_y0(double x) { return _y0(x); }
+WINAPK_GUEST_ABI double m_y1(double x) { return _y1(x); }
+WINAPK_GUEST_ABI double m_yn(int n, double x) { return _yn(n, x); }
+WINAPK_GUEST_ABI float m_j0f(float x) { return static_cast<float>(_j0(x)); }
+WINAPK_GUEST_ABI float m_j1f(float x) { return static_cast<float>(_j1(x)); }
+WINAPK_GUEST_ABI float m_jnf(int n, float x) { return static_cast<float>(_jn(n, x)); }
+WINAPK_GUEST_ABI float m_y0f(float x) { return static_cast<float>(_y0(x)); }
+WINAPK_GUEST_ABI float m_y1f(float x) { return static_cast<float>(_y1(x)); }
+WINAPK_GUEST_ABI float m_ynf(int n, float x) { return static_cast<float>(_yn(n, x)); }
+WINAPK_GUEST_ABI double m_remquo(double x, double y, int* q) { return std::remquo(x, y, q); }
+WINAPK_GUEST_ABI float m_remquof(float x, float y, int* q) { return std::remquo(x, y, q); }
+// A guest long is 64 bits; an exponent beyond an int's range already saturates.
+int exponent_of(int64_t n) { return n > 100000 ? 100000 : n < -100000 ? -100000 : static_cast<int>(n); }
+WINAPK_GUEST_ABI double m_scalbln(double x, int64_t n) { return std::scalbn(x, exponent_of(n)); }
+WINAPK_GUEST_ABI float m_scalblnf(float x, int64_t n) { return std::scalbn(x, exponent_of(n)); }
+// scalb as FreeBSD's e_scalb.c, which Bionic builds: the exponent is a floating-point number.
+template <typename T>
+T scalb_of(T x, T fn) {
+    if (std::isnan(x) || std::isnan(fn)) return x * fn;
+    if (!std::isfinite(fn)) return fn > 0 ? x * fn : x / (-fn);
+    if (std::rint(fn) != fn) return (fn - fn) / (fn - fn);
+    if (fn > 65000) return std::scalbn(x, 65000);
+    if (-fn > 65000) return std::scalbn(x, -65000);
+    return std::scalbn(x, static_cast<int>(fn));
+}
+WINAPK_GUEST_ABI double m_scalb(double x, double fn) { return scalb_of(x, fn); }
+WINAPK_GUEST_ABI float m_scalbf(float x, float fn) { return scalb_of(x, fn); }
+WINAPK_GUEST_ABI double m_significand(double x) { return scalb_of(x, static_cast<double>(-std::ilogb(x))); }
+WINAPK_GUEST_ABI float m_significandf(float x) { return scalb_of(x, static_cast<float>(-std::ilogb(x))); }
+WINAPK_GUEST_ABI double m_nexttoward(double x, GuestQuad y) { return std::nexttoward(x, quad_to_ld(y)); }
+WINAPK_GUEST_ABI float m_nexttowardf(float x, GuestQuad y) { return std::nexttoward(x, quad_to_ld(y)); }
+
+// More long double functions, through the host's long double like the ones above; the ones that
+// only choose or step a value work on the binary128 itself and lose nothing.
+#define WINAPK_QUAD1(name, expr) \
+    WINAPK_GUEST_ABI GuestQuad m_##name(GuestQuad qx) { const long double x = quad_to_ld(qx); return ld_to_quad(expr); }
+#define WINAPK_QUAD2(name, expr)                                    \
+    WINAPK_GUEST_ABI GuestQuad m_##name(GuestQuad qx, GuestQuad qy) { \
+        const long double x = quad_to_ld(qx), y = quad_to_ld(qy);   \
+        return ld_to_quad(expr);                                    \
+    }
+WINAPK_QUAD1(acosl, std::acos(x))
+WINAPK_QUAD1(asinl, std::asin(x))
+WINAPK_QUAD1(acoshl, std::acosh(x))
+WINAPK_QUAD1(asinhl, std::asinh(x))
+WINAPK_QUAD1(atanhl, std::atanh(x))
+WINAPK_QUAD1(sinhl, std::sinh(x))
+WINAPK_QUAD1(coshl, std::cosh(x))
+WINAPK_QUAD1(tanhl, std::tanh(x))
+WINAPK_QUAD1(cbrtl, std::cbrt(x))
+WINAPK_QUAD1(erfl, std::erf(x))
+WINAPK_QUAD1(erfcl, std::erfc(x))
+WINAPK_QUAD1(expm1l, std::expm1(x))
+WINAPK_QUAD1(log1pl, std::log1p(x))
+WINAPK_QUAD1(logbl, std::logb(x))
+WINAPK_QUAD1(nearbyintl, std::nearbyint(x))
+WINAPK_QUAD1(rintl, std::rint(x))
+WINAPK_QUAD1(lgammal, std::lgamma(x))
+WINAPK_QUAD2(fdiml, std::fdim(x, y))
+WINAPK_QUAD2(hypotl, std::hypot(x, y))
+WINAPK_QUAD2(remainderl, std::remainder(x, y))
+#undef WINAPK_QUAD1
+#undef WINAPK_QUAD2
+// tgammal is the double's tgamma on a device too (FreeBSD's imprecise.c): it overflows where tgamma does.
+WINAPK_GUEST_ABI GuestQuad m_tgammal(GuestQuad x) {
+    return ld_to_quad(std::tgamma(static_cast<double>(quad_to_ld(x))));
+}
+WINAPK_GUEST_ABI GuestQuad m_nanl(const char*) {
+    GuestQuad q = {0, static_cast<long long>(0x7fff800000000000ull)};
+    return q;
+}
+// -1, 0 or 1 as x is below, equal to or above y; neither is a NaN.
+int quad_compare(GuestQuad x, GuestQuad y) {
+    const auto magnitude = [](GuestQuad q) {
+        return (static_cast<unsigned __int128>(static_cast<uint64_t>(q[1]) & 0x7fffffffffffffffull) << 64) |
+               static_cast<uint64_t>(q[0]);
+    };
+    const unsigned __int128 mx = magnitude(x), my = magnitude(y);
+    if (mx == 0 && my == 0) return 0;
+    const bool nx = quad_negative(x), ny = quad_negative(y);
+    if (nx != ny) return nx ? -1 : 1;
+    if (mx == my) return 0;
+    return ((mx < my) != nx) ? -1 : 1;
+}
+WINAPK_GUEST_ABI GuestQuad m_fmaxl(GuestQuad x, GuestQuad y) {
+    if (quad_class(x) == kFpNan) return y;
+    if (quad_class(y) == kFpNan) return x;
+    const int c = quad_compare(x, y);
+    if (c == 0) return quad_negative(x) ? y : x;  // +0 over -0
+    return c > 0 ? x : y;
+}
+WINAPK_GUEST_ABI GuestQuad m_fminl(GuestQuad x, GuestQuad y) {
+    if (quad_class(x) == kFpNan) return y;
+    if (quad_class(y) == kFpNan) return x;
+    const int c = quad_compare(x, y);
+    if (c == 0) return quad_negative(x) ? x : y;  // -0 under +0
+    return c < 0 ? x : y;
+}
+WINAPK_GUEST_ABI GuestQuad m_nextafterl(GuestQuad x, GuestQuad y) {
+    if (quad_class(x) == kFpNan) return x;
+    if (quad_class(y) == kFpNan) return y;
+    const int c = quad_compare(x, y);
+    if (c == 0) return y;
+    unsigned __int128 bits = (static_cast<unsigned __int128>(static_cast<uint64_t>(x[1])) << 64) |
+                             static_cast<uint64_t>(x[0]);
+    const unsigned __int128 sign = static_cast<unsigned __int128>(1) << 127;
+    if ((bits & ~sign) == 0) {
+        bits = (c < 0 ? 0 : sign) | 1;  // the smallest subnormal, toward y
+    } else if ((c < 0) != quad_negative(x)) {
+        ++bits;  // away from zero
+    } else {
+        --bits;
+    }
+    GuestQuad q = {static_cast<long long>(static_cast<uint64_t>(bits)),
+                   static_cast<long long>(static_cast<uint64_t>(bits >> 64))};
+    return q;
+}
+WINAPK_GUEST_ABI GuestQuad m_frexpl(GuestQuad x, int* e) { return ld_to_quad(std::frexp(quad_to_ld(x), e)); }
+WINAPK_GUEST_ABI GuestQuad m_modfl(GuestQuad x, GuestQuad* whole) {
+    long double w = 0;
+    const long double r = std::modf(quad_to_ld(x), &w);
+    *whole = ld_to_quad(w);
+    return ld_to_quad(r);
+}
+WINAPK_GUEST_ABI GuestQuad m_scalbnl(GuestQuad x, int n) { return ld_to_quad(std::scalbn(quad_to_ld(x), n)); }
+WINAPK_GUEST_ABI GuestQuad m_scalblnl(GuestQuad x, int64_t n) {
+    return ld_to_quad(std::scalbn(quad_to_ld(x), exponent_of(n)));
+}
+WINAPK_GUEST_ABI int m_ilogbl(GuestQuad x) { return ilogb_of(quad_to_ld(x)); }
+WINAPK_GUEST_ABI GuestQuad m_significandl(GuestQuad x) {
+    const long double v = quad_to_ld(x);
+    return ld_to_quad(scalb_of(v, static_cast<long double>(-std::ilogb(v))));
+}
+WINAPK_GUEST_ABI GuestQuad m_remquol(GuestQuad x, GuestQuad y, int* q) {
+    return ld_to_quad(std::remquo(quad_to_ld(x), quad_to_ld(y), q));
+}
+WINAPK_GUEST_ABI void m_sincosl(GuestQuad x, GuestQuad* s, GuestQuad* c) {
+    const long double v = quad_to_ld(x);
+    *s = ld_to_quad(std::sin(v));
+    *c = ld_to_quad(std::cos(v));
+}
+WINAPK_GUEST_ABI GuestQuad m_lgammal_r(GuestQuad x, int* sign) {
+    const long double v = quad_to_ld(x);
+    *sign = (v < 0 && std::floor(v) != v && std::fmod(std::floor(v), 2.0L) != 0) ? -1 : 1;
+    if (v == 0 && std::signbit(v)) *sign = -1;
+    return ld_to_quad(std::lgamma(v));
+}
 
 #define M(name) WINAPK_SHIM(#name, m_##name), WINAPK_SHIM(#name "f", m_##name##f)
 
@@ -2539,6 +2788,46 @@ WINAPK_GUEST_ABI int g_getgrouplist(const char*, uint32_t group, uint32_t* group
     return *ngroups = 1;
 }
 
+// <search.h>'s hash table (hcreate, hsearch and the _r forms), as Bionic has FreeBSD's: keys are
+// compared as strings and kept by pointer, an entry's address stays the same while the table
+// lives, and the table grows as it fills. hsearch_data holds one pointer, the table.
+struct GuestHashEntry {
+    char* key;
+    void* data;
+};
+using GuestHashTable = std::unordered_map<std::string, GuestHashEntry>;
+struct GuestHsearchData {
+    GuestHashTable* table;
+};
+GuestHsearchData g_hsearch_global;
+WINAPK_GUEST_ABI int g_hcreate_r(size_t, GuestHsearchData* htab) {
+    htab->table = new (std::nothrow) GuestHashTable();
+    return htab->table ? 1 : 0;
+}
+WINAPK_GUEST_ABI void g_hdestroy_r(GuestHsearchData* htab) {
+    delete htab->table;
+    htab->table = nullptr;
+}
+WINAPK_GUEST_ABI int g_hsearch_r(GuestHashEntry item, int action, GuestHashEntry** result, GuestHsearchData* htab) {
+    GuestHashTable& table = *htab->table;
+    auto found = table.find(item.key);
+    if (found == table.end()) {
+        if (action == 0) {  // FIND
+            *result = nullptr;
+            *guest_errno() = 3;  // ESRCH
+            return 0;
+        }
+        found = table.emplace(item.key, item).first;
+    }
+    *result = &found->second;
+    return 1;
+}
+WINAPK_GUEST_ABI int g_hcreate(size_t n) { return g_hcreate_r(n, &g_hsearch_global); }
+WINAPK_GUEST_ABI void g_hdestroy() { g_hdestroy_r(&g_hsearch_global); }
+WINAPK_GUEST_ABI GuestHashEntry* g_hsearch(GuestHashEntry item, int action) {
+    GuestHashEntry* result = nullptr;
+    return g_hsearch_r(item, action, &result, &g_hsearch_global) ? result : nullptr;
+}
 // ---- <search.h>: tsearch and friends ----------------------------------------
 //
 // A plain binary search tree, as bionic's: the node's first member is the
@@ -2849,7 +3138,7 @@ struct GuestDiv { int quot, rem; };
 struct GuestLDiv { int64_t quot, rem; };
 WINAPK_GUEST_ABI GuestDiv g_div(int a, int b) { return {a / b, a % b}; }
 WINAPK_GUEST_ABI GuestLDiv g_ldiv(int64_t a, int64_t b) { return {a / b, a % b}; }
-WINAPK_GUEST_ABI int m_ilogbf(float x) { return std::ilogb(x); }
+WINAPK_GUEST_ABI int m_ilogbf(float x) { return ilogb_of(x); }
 
 // asctime's fixed form, "Thu Jan  1 00:00:00 1970\n" (26 bytes with the NUL).
 WINAPK_GUEST_ABI char* g_asctime_r(const GuestTm* g, char* buf) {
@@ -2954,7 +3243,19 @@ WINAPK_GUEST_ABI int g_sched_getparam(int, int* param) {
 // The process's name, as an app process has it.
 const char kProgname[] = "app_process64";
 const char* g_progname_var = kProgname;  // __progname
-WINAPK_GUEST_ABI const char* g_getprogname() { return kProgname; }
+WINAPK_GUEST_ABI const char* g_getprogname() { return g_progname_var; }
+// setprogname as Bionic's: the name's last path component, kept by reference.
+WINAPK_GUEST_ABI void g_setprogname(const char* name) {
+    const char* slash = std::strrchr(name, '/');
+    g_progname_var = slash ? slash + 1 : name;
+}
+// getloadavg: Bionic scales sysinfo's loads; Windows keeps no load average, so sysinfo's are 0.
+WINAPK_GUEST_ABI int g_getloadavg(double* averages, int n) {
+    if (n < 0) return -1;
+    if (n > 3) n = 3;
+    for (int i = 0; i < n; ++i) averages[i] = 0.0;
+    return n;
+}
 
 // Signal names: sys_signame[SIGSEGV] is "segv", sys_siglist and strsignal give the description.
 const char* kSigNames[65] = {
@@ -2968,11 +3269,15 @@ const char* kSigList[65] = {
     "Stopped (tty input)", "Stopped (tty output)", "Urgent I/O condition", "CPU time limit exceeded",
     "File size limit exceeded", "Virtual timer expired", "Profiling timer expired", "Window size changed",
     "I/O possible", "Power failure", "Bad system call"};
+WINAPK_GUEST_ABI int g_sigrtmin();
+// Bionic's strsignal: a real-time signal is numbered from __libc_current_sigrtmin(), and one below
+// it (Bionic's own reserved ones) is unknown like any other.
 WINAPK_GUEST_ABI char* g_strsignal(int sig) {
     static thread_local char buf[40];
     if (sig >= 1 && sig < 32) return const_cast<char*>(kSigList[sig]);
-    std::snprintf(buf, sizeof buf, sig >= 32 && sig <= 64 ? "Real-time signal %d" : "Unknown signal %d",
-                  sig >= 32 && sig <= 64 ? sig - 32 : sig);
+    const bool real_time = sig >= g_sigrtmin() && sig <= 64;
+    std::snprintf(buf, sizeof buf, real_time ? "Real-time signal %d" : "Unknown signal %d",
+                  real_time ? sig - g_sigrtmin() : sig);
     return buf;
 }
 
@@ -3112,6 +3417,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("sched_getparam", g_sched_getparam),
     WINAPK_SHIM("__progname", g_progname_var),
     WINAPK_SHIM("getprogname", g_getprogname),
+    WINAPK_SHIM("setprogname", g_setprogname),
+    WINAPK_SHIM("getloadavg", g_getloadavg),
     WINAPK_SHIM("sys_signame", kSigNames),
     WINAPK_SHIM("sys_siglist", kSigList),
     WINAPK_SHIM("strsignal", g_strsignal),
@@ -3125,6 +3432,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("setuid", g_ok0),
     WINAPK_SHIM("setgid", g_ok0),
     WINAPK_SHIM("posix_fadvise", g_ok0),
+    WINAPK_SHIM("posix_fadvise64", g_ok0),
     WINAPK_SHIM("posix_madvise", g_ok0),
     WINAPK_SHIM("__register_atfork", g_ok0),  // no fork here (fork fails), so no handler ever runs
     WINAPK_SHIM("mincore", g_mincore),
@@ -3137,6 +3445,12 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("setlogmask", g_setlogmask),
     WINAPK_SHIM("android_set_abort_message", g_android_set_abort_message),
     WINAPK_SHIM("tsearch", g_tsearch),
+    WINAPK_SHIM("hcreate", g_hcreate),
+    WINAPK_SHIM("hdestroy", g_hdestroy),
+    WINAPK_SHIM("hsearch", g_hsearch),
+    WINAPK_SHIM("hcreate_r", g_hcreate_r),
+    WINAPK_SHIM("hdestroy_r", g_hdestroy_r),
+    WINAPK_SHIM("hsearch_r", g_hsearch_r),
     WINAPK_SHIM("tfind", g_tfind),
     WINAPK_SHIM("tdelete", g_tdelete),
     WINAPK_SHIM("twalk", g_twalk),
@@ -3154,12 +3468,14 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("getgrouplist", g_getgrouplist),
     WINAPK_SHIM("getpwuid", g_getpwuid),
     WINAPK_SHIM("clock_gettime", g_clock_gettime),
+    WINAPK_SHIM("timespec_get", g_timespec_get),
     WINAPK_SHIM("clock_getres", g_clock_getres),
     WINAPK_SHIM("gettimeofday", g_gettimeofday),
     WINAPK_SHIM("time", g_time),
     WINAPK_SHIM("difftime", g_difftime),
     WINAPK_SHIM("clock", g_clock),
     WINAPK_SHIM("nanosleep", g_nanosleep),
+    WINAPK_SHIM("thrd_sleep", g_thrd_sleep),
     WINAPK_SHIM("clock_nanosleep", g_clock_nanosleep),
     WINAPK_SHIM("usleep", g_usleep),
     WINAPK_SHIM("sleep", g_sleep),
@@ -3268,6 +3584,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("prlimit64", g_prlimit),
     WINAPK_SHIM("sysconf", g_sysconf),
     WINAPK_SHIM("getpagesize", g_getpagesize),
+    WINAPK_SHIM("get_nprocs", g_get_nprocs),
+    WINAPK_SHIM("get_nprocs_conf", g_get_nprocs),
+    WINAPK_SHIM("get_phys_pages", g_get_phys_pages),
+    WINAPK_SHIM("get_avphys_pages", g_get_avphys_pages),
     WINAPK_SHIM("uname", g_uname),
     WINAPK_SHIM("getauxval", g_getauxval),
     {"__stack_chk_guard", &g_stack_chk_guard},
@@ -3353,6 +3673,94 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("lrintl", m_lrintl),
     WINAPK_SHIM("llrintl", m_llrintl),
     WINAPK_SHIM("ilogb", m_ilogb),
+    WINAPK_SHIM("fpclassifyl", m_fpclassifyl),
+    WINAPK_SHIM("isfinitef", m_isfinitef),
+    WINAPK_SHIM("isfinitel", m_isfinitel),
+    WINAPK_SHIM("isinfl", m_isinfl),
+    WINAPK_SHIM("isnanl", m_isnanl),
+    WINAPK_SHIM("isnormalf", m_isnormalf),
+    WINAPK_SHIM("isnormall", m_isnormall),
+    WINAPK_SHIM("lgamma_r", m_lgamma_r),
+    WINAPK_SHIM("lgammaf_r", m_lgammaf_r),
+    WINAPK_SHIM("gamma", m_gamma),
+    WINAPK_SHIM("gammaf", m_gammaf),
+    WINAPK_SHIM("j0", m_j0),
+    WINAPK_SHIM("j1", m_j1),
+    WINAPK_SHIM("jn", m_jn),
+    WINAPK_SHIM("y0", m_y0),
+    WINAPK_SHIM("y1", m_y1),
+    WINAPK_SHIM("yn", m_yn),
+    WINAPK_SHIM("j0f", m_j0f),
+    WINAPK_SHIM("j1f", m_j1f),
+    WINAPK_SHIM("jnf", m_jnf),
+    WINAPK_SHIM("y0f", m_y0f),
+    WINAPK_SHIM("y1f", m_y1f),
+    WINAPK_SHIM("ynf", m_ynf),
+    WINAPK_SHIM("remquo", m_remquo),
+    WINAPK_SHIM("remquof", m_remquof),
+    WINAPK_SHIM("scalbln", m_scalbln),
+    WINAPK_SHIM("scalblnf", m_scalblnf),
+    WINAPK_SHIM("scalb", m_scalb),
+    WINAPK_SHIM("scalbf", m_scalbf),
+    WINAPK_SHIM("significand", m_significand),
+    WINAPK_SHIM("significandf", m_significandf),
+    WINAPK_SHIM("nexttoward", m_nexttoward),
+    WINAPK_SHIM("nexttowardf", m_nexttowardf),
+    WINAPK_SHIM("acosl", m_acosl),
+    WINAPK_SHIM("asinl", m_asinl),
+    WINAPK_SHIM("acoshl", m_acoshl),
+    WINAPK_SHIM("asinhl", m_asinhl),
+    WINAPK_SHIM("atanhl", m_atanhl),
+    WINAPK_SHIM("sinhl", m_sinhl),
+    WINAPK_SHIM("coshl", m_coshl),
+    WINAPK_SHIM("tanhl", m_tanhl),
+    WINAPK_SHIM("cbrtl", m_cbrtl),
+    WINAPK_SHIM("erfl", m_erfl),
+    WINAPK_SHIM("erfcl", m_erfcl),
+    WINAPK_SHIM("expm1l", m_expm1l),
+    WINAPK_SHIM("log1pl", m_log1pl),
+    WINAPK_SHIM("logbl", m_logbl),
+    WINAPK_SHIM("nearbyintl", m_nearbyintl),
+    WINAPK_SHIM("rintl", m_rintl),
+    WINAPK_SHIM("tgammal", m_tgammal),
+    WINAPK_SHIM("lgammal", m_lgammal),
+    WINAPK_SHIM("fdiml", m_fdiml),
+    WINAPK_SHIM("hypotl", m_hypotl),
+    WINAPK_SHIM("remainderl", m_remainderl),
+    WINAPK_SHIM("nanl", m_nanl),
+    WINAPK_SHIM("fmaxl", m_fmaxl),
+    WINAPK_SHIM("fminl", m_fminl),
+    WINAPK_SHIM("nextafterl", m_nextafterl),
+    WINAPK_SHIM("frexpl", m_frexpl),
+    WINAPK_SHIM("modfl", m_modfl),
+    WINAPK_SHIM("scalbnl", m_scalbnl),
+    WINAPK_SHIM("scalblnl", m_scalblnl),
+    WINAPK_SHIM("ilogbl", m_ilogbl),
+    WINAPK_SHIM("significandl", m_significandl),
+    WINAPK_SHIM("remquol", m_remquol),
+    WINAPK_SHIM("sincosl", m_sincosl),
+    WINAPK_SHIM("lgammal_r", m_lgammal_r),
+    WINAPK_SHIM("__fpclassify", m_fpclassify),
+    WINAPK_SHIM("__fpclassifyd", m_fpclassify),
+    WINAPK_SHIM("__fpclassifyf", m_fpclassifyf),
+    WINAPK_SHIM("__fpclassifyl", m_fpclassifyl),
+    WINAPK_SHIM("__isfinitef", m_isfinitef),
+    WINAPK_SHIM("__isfinitel", m_isfinitel),
+    WINAPK_SHIM("__isinff", m_isinff),
+    WINAPK_SHIM("__isinfl", m_isinfl),
+    WINAPK_SHIM("__isnanf", m_isnanf),
+    WINAPK_SHIM("__isnanl", m_isnanl),
+    WINAPK_SHIM("__isnormal", m_isnormal),
+    WINAPK_SHIM("__isnormalf", m_isnormalf),
+    WINAPK_SHIM("__isnormall", m_isnormall),
+    WINAPK_SHIM("__signbit", m_signbit),
+    WINAPK_SHIM("__signbitf", m_signbitf),
+    WINAPK_SHIM("__signbitl", m_signbitl),
+    WINAPK_SHIM("drem", m_remainder),
+    WINAPK_SHIM("dremf", m_remainderf),
+    WINAPK_SHIM("gamma_r", m_lgamma_r),
+    WINAPK_SHIM("gammaf_r", m_lgammaf_r),
+    WINAPK_SHIM("nexttowardl", m_nextafterl),
     WINAPK_SHIM("finite", m_finite),
     WINAPK_SHIM("__isinf", m_isinf),
     WINAPK_SHIM("__isnan", m_isnan),

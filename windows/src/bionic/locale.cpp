@@ -475,8 +475,8 @@ WINAPK_GUEST_ABI double g_wcstod(const wchar32* s, wchar32** e) {
 WINAPK_GUEST_ABI float g_wcstof(const wchar32* s, wchar32** e) {
     return wide_number<float>(s, e, [](const char* n, char** x) { return std::strtof(n, x); });
 }
-WINAPK_GUEST_ABI long double g_wcstold(const wchar32* s, wchar32** e) {
-    return wide_number<long double>(s, e, [](const char* n, char** x) { return std::strtold(n, x); });
+WINAPK_GUEST_ABI GuestQuad g_wcstold(const wchar32* s, wchar32** e) {
+    return wide_number<GuestQuad>(s, e, [](const char* n, char** x) { return guest_strtold(n, x); });
 }
 
 // Bionic's _ctype_ (OpenBSD gen/ctype_.c): a pointer to a 1 + 256 entry class
@@ -523,6 +523,92 @@ WINAPK_GUEST_ABI const char* g_nl_langinfo(int item) {
     };
     const size_t count = sizeof(kItems) / sizeof(kItems[0]);
     return item > 0 && static_cast<size_t>(item) < count ? kItems[item] : "";
+}
+
+// ---- more of <wchar.h>, as OpenBSD's functions Bionic builds ---------------------------------
+WINAPK_GUEST_ABI wchar32* g_wcpcpy(wchar32* d, const wchar32* s) {
+    for (; (*d = *s) != 0; ++d, ++s) {
+    }
+    return d;
+}
+WINAPK_GUEST_ABI wchar32* g_wcpncpy(wchar32* d, const wchar32* s, size_t n) {
+    for (; n > 0; --n, ++d, ++s) {
+        if ((*d = *s) == 0) {
+            wchar32* const end = d;
+            while (--n > 0) *++d = 0;  // pads with zeros, and returns the first of them
+            return end;
+        }
+    }
+    return d;
+}
+WINAPK_GUEST_ABI wchar32* g_wcsncat(wchar32* d, const wchar32* s, size_t n) {
+    wchar32* p = d;
+    while (*p) ++p;
+    for (; n > 0 && *s; --n) *p++ = *s++;
+    *p = 0;
+    return d;
+}
+WINAPK_GUEST_ABI size_t g_wcsspn(const wchar32* s, const wchar32* accept) {
+    const wchar32* p = s;
+    for (; *p; ++p) {
+        const wchar32* a = accept;
+        while (*a && *a != *p) ++a;
+        if (!*a) break;
+    }
+    return static_cast<size_t>(p - s);
+}
+WINAPK_GUEST_ABI size_t g_wcscspn(const wchar32* s, const wchar32* reject) {
+    const wchar32* p = s;
+    for (; *p; ++p) {
+        for (const wchar32* r = reject; *r; ++r) {
+            if (*r == *p) return static_cast<size_t>(p - s);
+        }
+    }
+    return static_cast<size_t>(p - s);
+}
+WINAPK_GUEST_ABI wchar32* g_wcspbrk(const wchar32* s, const wchar32* accept) {
+    s += g_wcscspn(s, accept);
+    return *s ? const_cast<wchar32*>(s) : nullptr;
+}
+WINAPK_GUEST_ABI wchar32* g_wcstok(wchar32* s, const wchar32* delim, wchar32** last) {
+    if (!s && !(s = *last)) return nullptr;
+    s += g_wcsspn(s, delim);
+    if (!*s) {
+        *last = nullptr;
+        return nullptr;
+    }
+    wchar32* const token = s;
+    s += g_wcscspn(s, delim);
+    if (*s) {
+        *s = 0;
+        *last = s + 1;
+    } else {
+        *last = nullptr;
+    }
+    return token;
+}
+WINAPK_GUEST_ABI wchar32* g_wcsdup(const wchar32* s) {
+    const size_t bytes = (g_wcsnlen(s, SIZE_MAX) + 1) * sizeof(wchar32);
+    auto* copy = static_cast<wchar32*>(std::malloc(bytes));
+    if (copy) std::memcpy(copy, s, bytes);
+    return copy;
+}
+WINAPK_GUEST_ABI wchar32* g_wmempcpy(wchar32* d, const wchar32* s, size_t n) {
+    std::memcpy(d, s, n * sizeof(wchar32));
+    return d + n;
+}
+// <wctype.h>'s case mappings by name: Bionic's wctrans_t is 1 for "tolower" and 2 for "toupper".
+WINAPK_GUEST_ABI uintptr_t g_wctrans(const char* name) {
+    if (std::strcmp(name, "tolower") == 0) return 1;
+    if (std::strcmp(name, "toupper") == 0) return 2;
+    *guest_errno() = kEINVAL;
+    return 0;
+}
+WINAPK_GUEST_ABI wchar32 g_towctrans(wchar32 c, uintptr_t mapping) {
+    if (mapping == 1) return g_towlower(c);
+    if (mapping == 2) return g_towupper(c);
+    *guest_errno() = kEINVAL;
+    return c;
 }
 
 const ShimSymbol kSymbols[] = {
@@ -608,6 +694,28 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("wcstod", g_wcstod),
     WINAPK_SHIM("wcstof", g_wcstof),
     WINAPK_SHIM("wcstold", g_wcstold),
+    WINAPK_SHIM("wcpcpy", g_wcpcpy),
+    WINAPK_SHIM("wcpncpy", g_wcpncpy),
+    WINAPK_SHIM("wcsncat", g_wcsncat),
+    WINAPK_SHIM("wcsspn", g_wcsspn),
+    WINAPK_SHIM("wcscspn", g_wcscspn),
+    WINAPK_SHIM("wcspbrk", g_wcspbrk),
+    WINAPK_SHIM("wcstok", g_wcstok),
+    WINAPK_SHIM("wcsdup", g_wcsdup),
+    WINAPK_SHIM("wmempcpy", g_wmempcpy),
+    WINAPK_SHIM("wctrans", g_wctrans),
+    WINAPK_SHIM("towctrans", g_towctrans),
+    WINAPK_SHIM("wctrans_l", g_wctrans),
+    WINAPK_SHIM("towctrans_l", g_towctrans),
+    WINAPK_SHIM("wcstoimax", g_wcstoll),
+    WINAPK_SHIM("wcstoumax", g_wcstoull),
+    WINAPK_SHIM("wcstol_l", g_wcstol),
+    WINAPK_SHIM("wcstoll_l", g_wcstoll),
+    WINAPK_SHIM("wcstoul_l", g_wcstoul),
+    WINAPK_SHIM("wcstoull_l", g_wcstoull),
+    WINAPK_SHIM("wcstod_l", g_wcstod),
+    WINAPK_SHIM("wcstof_l", g_wcstof),
+    WINAPK_SHIM("wcstold_l", g_wcstold),
 };
 
 }  // namespace

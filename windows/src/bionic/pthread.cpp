@@ -764,6 +764,72 @@ WINAPK_GUEST_ABI int g_sem_getvalue(void* s, int* v) {
     return 0;
 }
 
+// ---- C11 <threads.h>, as Bionic's threads.inl puts it over pthreads --------------------------
+// thrd_success 0, thrd_busy 1, thrd_error 2, thrd_nomem 3, thrd_timedout 4.
+int thrd_error_of(int pthread_error) {
+    switch (pthread_error) {
+        case 0: return 0;
+        case kENOMEM: return 3;
+        case kETIMEDOUT: return 4;
+        case kEBUSY: return 1;
+        default: return 2;
+    }
+}
+using GuestThrdStart = int(WINAPK_GUEST_ABI*)(void*);
+struct ThrdStart {
+    GuestThrdStart fn;
+    void* arg;
+};
+WINAPK_GUEST_ABI void* thrd_trampoline(void* p) {
+    const ThrdStart start = *static_cast<ThrdStart*>(p);
+    delete static_cast<ThrdStart*>(p);
+    return reinterpret_cast<void*>(static_cast<intptr_t>(start.fn(start.arg)));
+}
+WINAPK_GUEST_ABI int g_thrd_create(Thread** out, GuestThrdStart fn, void* arg) {
+    auto* start = new (std::nothrow) ThrdStart{fn, arg};
+    if (!start) return 3;
+    const int rc = g_create(out, nullptr, thrd_trampoline, start);
+    if (rc != 0) delete start;
+    return thrd_error_of(rc);
+}
+WINAPK_GUEST_ABI int g_thrd_detach(Thread* t) { return thrd_error_of(g_detach(t)); }
+[[noreturn]] WINAPK_GUEST_ABI void g_thrd_exit(int result) {
+    g_exit(reinterpret_cast<void*>(static_cast<intptr_t>(result)));
+}
+WINAPK_GUEST_ABI int g_thrd_join(Thread* t, int* result) {
+    void* r = nullptr;
+    const int rc = g_join(t, &r);
+    if (rc == 0 && result) *result = static_cast<int>(reinterpret_cast<intptr_t>(r));
+    return thrd_error_of(rc);
+}
+WINAPK_GUEST_ABI void g_thrd_yield() { g_sched_yield(); }
+// mtx_plain 1, mtx_recursive 2, mtx_timed 4: only recursive changes the pthread mutex's type.
+WINAPK_GUEST_ABI int g_mtx_init(void* m, int type) {
+    int32_t attr = 0;
+    g_mutexattr_init(&attr);
+    g_mutexattr_settype(&attr, (type & 2) ? 1 : 0);  // PTHREAD_MUTEX_RECURSIVE : PTHREAD_MUTEX_NORMAL
+    return thrd_error_of(g_mutex_init(m, &attr));
+}
+WINAPK_GUEST_ABI void g_mtx_destroy(void* m) { g_mutex_destroy(m); }
+WINAPK_GUEST_ABI int g_mtx_lock(void* m) { return thrd_error_of(g_mutex_lock(m)); }
+WINAPK_GUEST_ABI int g_mtx_trylock(void* m) { return thrd_error_of(g_mutex_trylock(m)); }
+WINAPK_GUEST_ABI int g_mtx_unlock(void* m) { return thrd_error_of(g_mutex_unlock(m)); }
+WINAPK_GUEST_ABI int g_mtx_timedlock(void* m, const GuestTimespec* abstime) {
+    return thrd_error_of(g_mutex_timedlock(m, abstime));
+}
+WINAPK_GUEST_ABI int g_cnd_init(void* c) { return thrd_error_of(g_cond_init(c, nullptr)); }
+WINAPK_GUEST_ABI void g_cnd_destroy(void* c) { g_cond_destroy(c); }
+WINAPK_GUEST_ABI int g_cnd_signal(void* c) { return thrd_error_of(g_cond_signal(c)); }
+WINAPK_GUEST_ABI int g_cnd_broadcast(void* c) { return thrd_error_of(g_cond_broadcast(c)); }
+WINAPK_GUEST_ABI int g_cnd_wait(void* c, void* m) { return thrd_error_of(g_cond_wait(c, m)); }
+WINAPK_GUEST_ABI int g_cnd_timedwait(void* c, void* m, const GuestTimespec* abstime) {
+    return thrd_error_of(g_cond_timedwait(c, m, abstime));
+}
+WINAPK_GUEST_ABI int g_tss_create(int32_t* key, GuestDtor dtor) { return thrd_error_of(g_key_create(key, dtor)); }
+WINAPK_GUEST_ABI void g_tss_delete(int32_t key) { g_key_delete(key); }
+WINAPK_GUEST_ABI int g_tss_set(int32_t key, void* value) { return thrd_error_of(g_setspecific(key, value)); }
+WINAPK_GUEST_ABI void g_call_once(void* flag, GuestVoid fn) { g_once(flag, fn); }
+
 const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("pthread_mutexattr_init", g_mutexattr_init),
     WINAPK_SHIM("pthread_mutexattr_destroy", g_mutexattr_destroy),
@@ -838,6 +904,30 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("pthread_self", g_self),
     WINAPK_SHIM("pthread_equal", g_equal),
     WINAPK_SHIM("pthread_exit", g_exit),
+    WINAPK_SHIM("thrd_create", g_thrd_create),
+    WINAPK_SHIM("thrd_detach", g_thrd_detach),
+    WINAPK_SHIM("thrd_exit", g_thrd_exit),
+    WINAPK_SHIM("thrd_join", g_thrd_join),
+    WINAPK_SHIM("thrd_yield", g_thrd_yield),
+    WINAPK_SHIM("mtx_init", g_mtx_init),
+    WINAPK_SHIM("mtx_destroy", g_mtx_destroy),
+    WINAPK_SHIM("mtx_lock", g_mtx_lock),
+    WINAPK_SHIM("mtx_trylock", g_mtx_trylock),
+    WINAPK_SHIM("mtx_unlock", g_mtx_unlock),
+    WINAPK_SHIM("mtx_timedlock", g_mtx_timedlock),
+    WINAPK_SHIM("cnd_init", g_cnd_init),
+    WINAPK_SHIM("cnd_destroy", g_cnd_destroy),
+    WINAPK_SHIM("cnd_signal", g_cnd_signal),
+    WINAPK_SHIM("cnd_broadcast", g_cnd_broadcast),
+    WINAPK_SHIM("cnd_wait", g_cnd_wait),
+    WINAPK_SHIM("cnd_timedwait", g_cnd_timedwait),
+    WINAPK_SHIM("tss_create", g_tss_create),
+    WINAPK_SHIM("tss_delete", g_tss_delete),
+    WINAPK_SHIM("tss_set", g_tss_set),
+    WINAPK_SHIM("call_once", g_call_once),
+    WINAPK_SHIM("thrd_current", g_self),
+    WINAPK_SHIM("thrd_equal", g_equal),
+    WINAPK_SHIM("tss_get", g_getspecific),
     WINAPK_SHIM("__pthread_cleanup_push", g_cleanup_push),
     WINAPK_SHIM("__pthread_cleanup_pop", g_cleanup_pop),
     WINAPK_SHIM("pthread_gettid_np", g_pthread_gettid_np),
