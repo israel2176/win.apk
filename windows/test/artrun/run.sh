@@ -8,7 +8,8 @@
 # output ART gives. Each one that is plain Java (a src/ folder and expected-stdout.txt; no native
 # library, smali, second dex or build script of its own, and no library name asked of its
 # arguments) goes the way an app's code does: javac, d8 to DEX, com.macapk.dex.Main to JVM classes,
-# then java over the stage's framework, and its standard output is compared with ART's.
+# then java over the stage's framework with the runtime's JVM options, and its standard output is
+# compared with ART's.
 #
 # <stage> has the framework's jars (stage_runtime.sh; CI: the runtime-stage artifact). <deps> gets
 # ART's test folder and R8 (d8) once. Linux. Writes <out>/results.tsv (test, then pass, differs,
@@ -36,6 +37,17 @@ fi
 R8="$DEPS/r8-$R8_VERSION.jar"
 [[ -f "$R8" ]] || curl -fsSL --retry 3 -o "$R8" \
     "https://dl.google.com/android/maven2/com/android/tools/r8/$R8_VERSION/r8-$R8_VERSION.jar"
+
+# The host natives the framework's classes reach, and the agent that loads them before Main.
+JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}"
+"${CC:-cc}" -O1 -shared -fPIC -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+    "$HERE/artrun_host.c" -o "$OUT/libartrun_host.so"
+rm -rf "$OUT/agent"
+mkdir -p "$OUT/agent"
+javac -nowarn -d "$OUT/agent" "$HERE/ArtRun.java"
+printf 'Premain-Class: ArtRun\n' > "$OUT/agent/manifest.txt"
+jar --create --file "$OUT/artrun-agent.jar" --manifest "$OUT/agent/manifest.txt" -C "$OUT/agent" ArtRun.class
+export ARTRUN_HOST="$OUT/libartrun_host.so" ARTRUN_AGENT="$OUT/artrun-agent.jar"
 
 # The plain-Java tests.
 : > "$OUT/tests.txt"
@@ -66,7 +78,12 @@ one() {
     java -cp "$ARTRUN_L/macapk-loader.jar" com.macapk.dex.Main "$w/dex/classes.dex" "$w/out.jar" \
         > "$w/convert.log" 2>&1 || { printf '%s\tconvert\n' "$t"; return; }
     local rc=0
-    (cd "$w" && MACAPK_LOG_LEVEL=7 timeout 60 java -Xss16m -cp "$w/out.jar:$ARTRUN_RT" Main \
+    # One argument, as ART's own runner gives every test (the name of its native library).
+    # The runtime's own JVM options that change what code does (host/runtime_main.cpp): no bytecode
+    # verification, the serial collector, 16 MB stacks, a 1 GB heap.
+    (cd "$w" && timeout 60 java -Xss16m -Xmx1g -XX:+UseSerialGC -XX:+UnlockDiagnosticVMOptions \
+        -XX:-BytecodeVerificationRemote -XX:-BytecodeVerificationLocal -Dartrun.host="$ARTRUN_HOST" \
+        -javaagent:"$ARTRUN_AGENT" -cp "$w/out.jar:$ARTRUN_RT" Main arttest \
         > "$w/stdout.txt" 2> "$w/stderr.txt") || rc=$?
     if [[ $rc == 124 ]]; then printf '%s\ttimeout\n' "$t"
     elif diff -q "$w/stdout.txt" "$src/expected-stdout.txt" > /dev/null; then printf '%s\tpass\n' "$t"

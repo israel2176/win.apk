@@ -23,6 +23,7 @@
 027-arithmetic
 028-array-write
 029-assert
+033-class-init-deadlock
 035-enum
 036-finalizer
 037-inherit
@@ -38,6 +39,7 @@
 052-verifier-fun
 053-wait-some
 058-enum-order
+061-out-of-memory
 062-character-encodings
 063-process-manager
 067-preemptive-unpark
@@ -69,6 +71,7 @@
 112-double-math
 114-ParallelGC
 120-hashcode
+121-simple-suspend-check
 123-compiler-regressions-mt
 123-inline-execute2
 125-gc-and-classloading
@@ -376,6 +379,7 @@
 812-recursive-default
 814-large-field-offsets
 815-invokeinterface-default
+826-infinite-loop
 828-partial-lse
 834-lse
 835-b216762268

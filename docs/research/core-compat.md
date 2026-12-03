@@ -401,20 +401,26 @@ framework, standard output against ART's. On Linux, about 7 minutes on six
 cores. An informational CI job on pull requests, with `pass.txt` beside the
 script as the list a change must not shorten.
 
-Measured 2026-12-02 on this branch's build: **385 of 411 pass (93.7%)**. Of
-the 26 that do not, 3 do not compile outside ART's build (they name classes
-its build generates) and 23 differ:
+Run as the runtime runs an app's code (no bytecode verification, the serial
+collector, the argument ART's own runner gives every test), measured
+2026-12-03 on this branch's build: **389 of 411 pass (94.6%)**. Three do not
+compile outside ART's build (they name classes its build generates). The 19
+that differ, looked at one by one:
 
-| Kind | Tests |
+| Why | Tests |
 |---|---|
-| Output differs with no exception | `070-nio-buffer`, `082-inline-execute`, `086-null-super`, `087-gc-after-link`, `092-locale`, `100-reflect2`, `140-field-packing`, `545-tracing-and-jit`, `667-out-of-bounds` |
-| Reaches for ART's or libcore's internals (a field or method HotSpot's classes lack) | `046-reflect`, `104-growth-limit`, `129-ThreadGetId`, `150-loadlibrary`, `496-checker-inlining-class-loader` |
-| A class that is missing or fails to initialize | `124-missing-classes`, `174-escaping-instance-of-bad-class`, `829-unresolved-enclosing` |
-| Other errors | `020-string` (`StringIndexOutOfBoundsException`), `061-out-of-memory` (`NegativeArraySizeException`), `083-compiler-regressions` (a method the converter replaced with a stub), `121-simple-suspend-check` (`VerifyError`) |
-| Does not end in 60 s | `033-class-init-deadlock`, `826-infinite-loop` |
+| Reads ART's or libcore's internals, which HotSpot's classes do not have (`dalvik.system.VMRuntime`'s state, `Field.getOffset`, `libcore.io.Memory`, `BaseDexClassLoader.pathList`, a thread's `systemThreadGroup`), or prints what only ART has (its JIT's tracing, its GC after a failed link, its own reflection listing of `String`) | `046-reflect`, `082-inline-execute`, `087-gc-after-link`, `100-reflect2`, `104-growth-limit`, `129-ThreadGetId`, `140-field-packing`, `150-loadlibrary`, `496-checker-inlining-class-loader`, `545-tracing-and-jit` |
+| A class that is missing or whose initializer failed: ART and HotSpot throw at different moments, and JDK 21 gives the later `NoClassDefFoundError` a cause of its own | `124-missing-classes`, `174-escaping-instance-of-bad-class`, `829-unresolved-enclosing` |
+| An exception's type or text: `String.getChars` into a short array is `ArrayIndexOutOfBoundsException` on Android and `StringIndexOutOfBoundsException` on JDK 21; an array index message is `length=5; index=82` on Android | `020-string`, `667-out-of-bounds` |
+| A direct `ByteBuffer` has a backing array on Android and none on HotSpot | `070-nio-buffer` |
+| A method over the JVM's 64 KB limit that the converter cannot split (it becomes a stub that throws) | `083-compiler-regressions` |
+| The harness, not the runtime: the machine's locale; a test that opens its own DEX by `DEX_LOCATION` | `092-locale`, `086-null-super` |
 
-None is analysed yet. Some are expected of any runtime that is not ART (a
-test that reads `dalvik.system.VMRuntime`'s private state); the stubbed method,
-the `VerifyError` and the two that hang look like the converter's or the
-loader's. The 592 tests left out need ART's test library (`libarttest`), smali
+None is a wrong translation of DEX code. What an app can meet of these: the
+direct buffer's array (`buffer.array()` on a direct buffer throws here), the
+64 KB limit (8 apps of the popular-apps pass had such a method), and code that
+tells the two exceptions apart. The first two are the converter's and the
+core library's known limits; neither is a small fix.
+
+The 592 tests left out need ART's test library (`libarttest`), smali
 or a build script; `139-register-natives`-style JNI tests belong with #389.
