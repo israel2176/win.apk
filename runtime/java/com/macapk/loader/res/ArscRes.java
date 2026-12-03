@@ -33,6 +33,8 @@ final class ArscRes implements ResBackend {
         return new android.content.res.AssetManager(apkPath);
     }
 
+    @Override public void ensureSystemAssets() {}
+
     @Override public void updateSystemConfiguration(Configuration cfg, DisplayMetrics metrics) {
         Resources.updateSystemConfiguration(cfg, metrics, null);
     }

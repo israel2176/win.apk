@@ -60,6 +60,7 @@ std::atomic<size_t> g_aligned_count{0};
 void* aligned_block(size_t align, size_t n) {
     if (bionic::guard_heap_on()) return bionic::guard_heap_alloc(n, align, bionic::guest_caller(nullptr));
     if (align <= 16) return std::malloc(n ? n : 1);
+    if (n > SIZE_MAX - align) return nullptr;  // the sum below would wrap to a small block
     void* base = std::malloc(n + align);
     if (!base) return nullptr;
     // Strictly above base, so an aligned pointer is never a plain block.
@@ -138,8 +139,13 @@ WINAPK_GUEST_ABI void* g_memalign(size_t align, size_t n) {
     }
     return aligned_block(align, n);
 }
+// aligned_alloc as Bionic's: the size is a multiple of the alignment, or EINVAL.
 WINAPK_GUEST_ABI void* g_aligned_alloc(size_t align, size_t n) {
-    return valid_alignment(align) ? aligned_block(align, n) : nullptr;
+    if (!valid_alignment(align) || n % align != 0) {
+        *winapk::bionic::guest_errno() = 22;  // Linux EINVAL
+        return nullptr;
+    }
+    return aligned_block(align, n);
 }
 WINAPK_GUEST_ABI void* g_valloc(size_t n) { return aligned_block(4096, n); }
 
@@ -325,6 +331,24 @@ WINAPK_GUEST_ABI void* g_bsearch(const void* key, const void* base, size_t n, si
     return r;
 }
 
+// lfind and lsearch (Bionic's: OpenBSD's lsearch.c): a linear search with the guest's comparator,
+// key first; lsearch appends the key when it is not there and counts it.
+WINAPK_GUEST_ABI void* g_lfind(const void* key, const void* base, size_t* nelp, size_t width, GuestCompare cmp) {
+    const char* end = static_cast<const char*>(base) + *nelp * width;
+    for (const char* element = static_cast<const char*>(base); element < end; element += width) {
+        if (!cmp(key, element)) return const_cast<char*>(element);
+    }
+    return nullptr;
+}
+WINAPK_GUEST_ABI void* g_lsearch(const void* key, void* base, size_t* nelp, size_t width, GuestCompare cmp) {
+    void* element = g_lfind(key, base, nelp, width, cmp);
+    if (!element) {
+        element = std::memmove(static_cast<char*>(base) + *nelp * width, key, width);
+        *nelp += 1;
+    }
+    return element;
+}
+
 using bionic::ShimSymbol;
 using bionic::ShimTable;
 
@@ -340,6 +364,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("pvalloc", g_valloc),
     WINAPK_SHIM("malloc_usable_size", g_malloc_usable_size),
     WINAPK_SHIM("bsearch", g_bsearch),
+    WINAPK_SHIM("lfind", g_lfind),
+    WINAPK_SHIM("lsearch", g_lsearch),
     WINAPK_SHIM("memcpy", g_memcpy),
     WINAPK_SHIM("memmove", g_memmove),
     WINAPK_SHIM("memset", g_memset),

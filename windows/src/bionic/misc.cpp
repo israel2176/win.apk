@@ -14,9 +14,11 @@
 #include "winapk/mini_bionic.h"
 #include "winapk/x86_syscall.h"
 
+#include <regex>
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <complex>
 #include <limits>
 #include <cmath>
 #include <atomic>
@@ -27,6 +29,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <io.h>
@@ -79,25 +82,67 @@ int64_t thread_cpu_ns(HANDLE thread, bool process) {
 
 // Linux clock ids: REALTIME 0, MONOTONIC 1, PROCESS_CPUTIME 2, THREAD_CPUTIME 3,
 // MONOTONIC_RAW 4, REALTIME_COARSE 5, MONOTONIC_COARSE 6, BOOTTIME 7.
+// A process's CPU-time clock, as clock_getcpuclockid names it: the pid, negated, above three bits
+// that say which time (2, all of it) and whether a thread's (bit 2, clear).
+constexpr int kCpuClockSched = 2;
+int cpu_clock_of(int pid) { return static_cast<int>(~static_cast<unsigned>(pid) << 3) | kCpuClockSched; }
+// The CPU time process `pid` has used, -1 when there is no such process.
+int64_t process_cpu_ns(int pid) {
+    if (pid == 0 || static_cast<DWORD>(pid) == GetCurrentProcessId()) return thread_cpu_ns(nullptr, true);
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!process) return -1;
+    FILETIME created, exited, kernel, user;
+    const BOOL ok = GetProcessTimes(process, &created, &exited, &kernel, &user);
+    CloseHandle(process);
+    if (!ok) return -1;
+    auto v = [](const FILETIME& f) { return (static_cast<int64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+    return (v(kernel) + v(user)) * 100;
+}
+// False for a clock id Linux has none of.
+bool clock_ns(int clock, int64_t* ns) {
+    switch (clock) {
+        case 0: case 5: *ns = realtime_ns(); return true;
+        case 1: case 4: case 6: case 7: *ns = monotonic_ns(); return true;
+        case 2: *ns = thread_cpu_ns(nullptr, true); return true;
+        case 3: *ns = thread_cpu_ns(GetCurrentThread(), false); return true;
+    }
+    if (clock < 0 && (clock & 7) == kCpuClockSched) return (*ns = process_cpu_ns(~(clock >> 3))) >= 0;
+    return false;
+}
+
+// Linux clock ids: REALTIME 0, MONOTONIC 1, PROCESS_CPUTIME 2, THREAD_CPUTIME 3,
+// MONOTONIC_RAW 4, REALTIME_COARSE 5, MONOTONIC_COARSE 6, BOOTTIME 7.
 WINAPK_GUEST_ABI int g_clock_gettime(int clock, GuestTimespec* ts) {
     int64_t ns;
-    switch (clock) {
-        case 0: case 5: ns = realtime_ns(); break;
-        case 1: case 4: case 6: case 7: ns = monotonic_ns(); break;
-        case 2: ns = thread_cpu_ns(nullptr, true); break;
-        case 3: ns = thread_cpu_ns(GetCurrentThread(), false); break;
-        default: *guest_errno() = kEINVAL; return -1;
-    }
+    if (!clock_ns(clock, &ns)) return *guest_errno() = kEINVAL, -1;
     ts->tv_sec = ns / 1000000000LL;
     ts->tv_nsec = ns % 1000000000LL;
     return 0;
 }
-WINAPK_GUEST_ABI int g_clock_getres(int, GuestTimespec* ts) {
+// C11's timespec_get: TIME_UTC (1) is the only base, and the answer.
+WINAPK_GUEST_ABI int g_timespec_get(GuestTimespec* ts, int base) {
+    return (base == 1 && g_clock_gettime(0, ts) == 0) ? base : 0;
+}
+// A nanosecond, as a kernel with high-resolution timers answers for every clock it has.
+WINAPK_GUEST_ABI int g_clock_getres(int clock, GuestTimespec* ts) {
+    int64_t ns;
+    if (!clock_ns(clock, &ns)) return *guest_errno() = kEINVAL, -1;
     if (ts) {
         ts->tv_sec = 0;
-        ts->tv_nsec = 100;
+        ts->tv_nsec = 1;
     }
     return 0;
+}
+// Returns the error, as Bionic's: ESRCH when the process's clock does not answer.
+WINAPK_GUEST_ABI int g_clock_getcpuclockid(int pid, int* clock) {
+    if (process_cpu_ns(pid) < 0) return kESRCH;
+    *clock = cpu_clock_of(pid);
+    return 0;
+}
+// Setting a clock is root's; a clock there is none of is EINVAL first.
+WINAPK_GUEST_ABI int g_clock_settime(int clock, const GuestTimespec*) {
+    int64_t ns;
+    return *guest_errno() = clock_ns(clock, &ns) ? kEPERM : kEINVAL, -1;
 }
 WINAPK_GUEST_ABI int g_gettimeofday(GuestTimeval* tv, void*) {
     const int64_t ns = realtime_ns();
@@ -152,7 +197,7 @@ int64_t sleep_ns(int64_t ns) {
     return left;
 }
 WINAPK_GUEST_ABI int g_nanosleep(const GuestTimespec* req, GuestTimespec* rem) {
-    if (!req || req->tv_nsec < 0 || req->tv_nsec >= 1000000000LL) {
+    if (!req || req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000LL) {
         *guest_errno() = kEINVAL;
         return -1;
     }
@@ -166,6 +211,11 @@ WINAPK_GUEST_ABI int g_nanosleep(const GuestTimespec* req, GuestTimespec* rem) {
         return -1;
     }
     return 0;
+}
+// C11's thrd_sleep, as Bionic's: 0, -1 when a signal interrupted it, -2 for any other failure.
+WINAPK_GUEST_ABI int g_thrd_sleep(const GuestTimespec* duration, GuestTimespec* remaining) {
+    if (g_nanosleep(duration, remaining) == 0) return 0;
+    return *guest_errno() == kEINTR ? -1 : -2;
 }
 WINAPK_GUEST_ABI int g_clock_nanosleep(int clock, int flags, const GuestTimespec* req, GuestTimespec* rem) {
     if (flags & 1) {  // TIMER_ABSTIME
@@ -258,6 +308,40 @@ WINAPK_GUEST_ABI int64_t g_timegm(GuestTm* g) {
 WINAPK_GUEST_ABI size_t g_strftime(char* s, size_t n, const char* fmt, const GuestTm* g) {
     const std::tm t = from_guest_tm(g);
     return std::strftime(s, n, fmt, &t);
+}
+// wcsftime: strftime with the format and the result carried through UTF-8 (a wchar_t is 32 bits).
+// 0 when the result with its terminator does not fit in `n` wide characters, as strftime's.
+WINAPK_GUEST_ABI size_t g_wcsftime(char32_t* out, size_t n, const char32_t* fmt, const GuestTm* g) {
+    std::string narrow_fmt;
+    for (; *fmt; ++fmt) {
+        const char32_t c = *fmt;
+        if (c < 0x80) {
+            narrow_fmt += static_cast<char>(c);
+        } else if (c < 0x800) {
+            narrow_fmt += {static_cast<char>(0xc0 | (c >> 6)), static_cast<char>(0x80 | (c & 0x3f))};
+        } else if (c < 0x10000) {
+            narrow_fmt += {static_cast<char>(0xe0 | (c >> 12)), static_cast<char>(0x80 | ((c >> 6) & 0x3f)),
+                           static_cast<char>(0x80 | (c & 0x3f))};
+        } else {
+            narrow_fmt += {static_cast<char>(0xf0 | (c >> 18)), static_cast<char>(0x80 | ((c >> 12) & 0x3f)),
+                           static_cast<char>(0x80 | ((c >> 6) & 0x3f)), static_cast<char>(0x80 | (c & 0x3f))};
+        }
+    }
+    std::vector<char> narrow(n * 4 + 1);
+    const size_t bytes = g_strftime(narrow.data(), narrow.size(), narrow_fmt.c_str(), g);
+    if (bytes == 0) return 0;
+    size_t count = 0;
+    for (size_t i = 0; i < bytes; ++count) {
+        const unsigned char lead = static_cast<unsigned char>(narrow[i]);
+        const size_t length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+        char32_t c = length == 1 ? lead : lead & (0xff >> (length + 1));
+        for (size_t k = 1; k < length && i + k < bytes; ++k) c = (c << 6) | (narrow[i + k] & 0x3f);
+        if (count + 1 >= n) return 0;
+        out[count] = c;
+        i += length;
+    }
+    out[count] = 0;
+    return count;
 }
 // tzset fills Bionic's timezone (seconds west of UTC, a 64-bit long), daylight
 // and tzname from the host's zone. Guest code may read them without calling
@@ -1515,24 +1599,57 @@ WINAPK_GUEST_ABI int g_prlimit(int, int resource, const GuestRlimit*, GuestRlimi
     return 0;
 }
 
-// sysconf: the values Bionic answers on an x86_64 device.
-WINAPK_GUEST_ABI glong g_sysconf(int name) {
+// sysconf: the values Bionic answers on an x86_64 device (libc/bionic/sysconf.cpp). The constant
+// ones are sysconf_values.inc's; an unknown name is EINVAL.
+struct SysconfValue {
+    int name;
+    int64_t value;
+};
+constexpr SysconfValue kSysconfValues[] = {
+#include "sysconf_values.inc"
+};
+int64_t physical_pages(bool available) {
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    GlobalMemoryStatusEx(&ms);
+    return static_cast<int64_t>((available ? ms.ullAvailPhys : ms.ullTotalPhys) / 4096);
+}
+int processor_count() {
     SYSTEM_INFO si;
     GetSystemInfo(&si);
-    switch (name) {
-        case 0x27: return 4096;                                // _SC_PAGESIZE
-        case 0x60: case 0x61: return si.dwNumberOfProcessors;  // _SC_NPROCESSORS_CONF/ONLN
-        case 0x6: return 100;                                  // _SC_CLK_TCK
-        case 0x5: return 8192;                                 // _SC_OPEN_MAX
-        case 0x62: case 0x63: {                                // _SC_PHYS_PAGES, _SC_AVPHYS_PAGES
-            MEMORYSTATUSEX ms{};
-            ms.dwLength = sizeof(ms);
-            GlobalMemoryStatusEx(&ms);
-            return static_cast<glong>((name == 0x62 ? ms.ullTotalPhys : ms.ullAvailPhys) / 4096);
-        }
-        default: *guest_errno() = kEINVAL; return -1;
-    }
+    return static_cast<int>(si.dwNumberOfProcessors);
 }
+// A resource limit as sysconf reports it: "no limit" is LONG_MAX.
+int64_t sysconf_rlimit(int resource) {
+    GuestRlimit r{};
+    g_getrlimit(resource, &r);
+    return r.cur > static_cast<uint64_t>(INT64_MAX) ? INT64_MAX : static_cast<int64_t>(r.cur);
+}
+WINAPK_GUEST_ABI glong g_sysconf(int name) {
+    switch (name) {
+        case 0: {  // _SC_ARG_MAX: a quarter of the stack limit, at most three quarters of 8 MB, at least ARG_MAX
+            const int64_t quarter = sysconf_rlimit(3) / 4, cap = 3 * (8 * 1024 * 1024) / 4;
+            const int64_t v = quarter < cap ? quarter : cap;
+            return v > 131072 ? v : 131072;
+        }
+        case 5: return sysconf_rlimit(6);          // _SC_CHILD_MAX: RLIMIT_NPROC
+        case 6: return 100;                        // _SC_CLK_TCK
+        case 11: return sysconf_rlimit(7);         // _SC_OPEN_MAX: RLIMIT_NOFILE
+        case 39: case 40: return 4096;             // _SC_PAGESIZE, _SC_PAGE_SIZE
+        case 96: case 97: return processor_count();  // _SC_NPROCESSORS_CONF, _SC_NPROCESSORS_ONLN
+        case 98: return physical_pages(false);     // _SC_PHYS_PAGES
+        case 99: return physical_pages(true);      // _SC_AVPHYS_PAGES
+        default: break;
+    }
+    for (const SysconfValue& v : kSysconfValues) {
+        if (v.name == name) return v.value;
+    }
+    *guest_errno() = kEINVAL;
+    return -1;
+}
+WINAPK_GUEST_ABI int g_get_nprocs() { return processor_count(); }
+WINAPK_GUEST_ABI glong g_get_phys_pages() { return physical_pages(false); }
+WINAPK_GUEST_ABI glong g_get_avphys_pages() { return physical_pages(true); }
 WINAPK_GUEST_ABI int g_getpagesize() { return 4096; }
 
 // uname: what an x86_64 Android device reports (upstream reports the same
@@ -2230,7 +2347,14 @@ WINAPK_GUEST_ABI glong m_lroundl(GuestQuad x) { return quad_to_int(x, QuadRound:
 WINAPK_GUEST_ABI long long m_llroundl(GuestQuad x) { return quad_to_int(x, QuadRound::kAway); }
 WINAPK_GUEST_ABI glong m_lrintl(GuestQuad x) { return quad_to_int(x, QuadRound::kCurrent); }
 WINAPK_GUEST_ABI long long m_llrintl(GuestQuad x) { return quad_to_int(x, QuadRound::kCurrent); }
-WINAPK_GUEST_ABI int m_ilogb(double x) { return std::ilogb(x); }
+// ilogb's special values are Bionic's: FP_ILOGB0 is -INT_MAX; a NaN's and an infinity's INT_MAX.
+template <typename T>
+int ilogb_of(T x) {
+    if (x == 0) return -INT_MAX;
+    if (std::isnan(x) || std::isinf(x)) return INT_MAX;
+    return std::ilogb(x);
+}
+WINAPK_GUEST_ABI int m_ilogb(double x) { return ilogb_of(x); }
 WINAPK_GUEST_ABI void m_sincos(double x, double* s, double* c) {
     *s = std::sin(x);
     *c = std::cos(x);
@@ -2248,6 +2372,277 @@ WINAPK_GUEST_ABI int m_finite(double x) { return std::isfinite(x); }
 WINAPK_GUEST_ABI int m_isinff(float x) { return std::isinf(x); }
 WINAPK_GUEST_ABI int m_isnanf(float x) { return std::isnan(x); }
 
+// ---- the rest of libm, which Bionic's own tests (windows/test/bionictests) found missing -------
+// <math.h>'s classification macros as the functions Bionic also exports, with its FP_ values.
+constexpr int kFpInfinite = 0x01, kFpNan = 0x02, kFpNormal = 0x04, kFpSubnormal = 0x08, kFpZero = 0x10;
+template <typename T>
+int fp_class(T x) {
+    switch (std::fpclassify(x)) {
+        case FP_INFINITE: return kFpInfinite;
+        case FP_NAN: return kFpNan;
+        case FP_SUBNORMAL: return kFpSubnormal;
+        case FP_ZERO: return kFpZero;
+        default: return kFpNormal;
+    }
+}
+// A binary128's class from its bits: its subnormals are below what the host's long double holds.
+int quad_class(GuestQuad q) {
+    const uint64_t lo = static_cast<uint64_t>(q[0]), hi = static_cast<uint64_t>(q[1]);
+    const int bexp = static_cast<int>((hi >> 48) & 0x7fff);
+    const bool fraction = ((hi & 0xffffffffffffull) | lo) != 0;
+    if (bexp == 0x7fff) return fraction ? kFpNan : kFpInfinite;
+    if (bexp == 0) return fraction ? kFpSubnormal : kFpZero;
+    return kFpNormal;
+}
+bool quad_negative(GuestQuad q) { return static_cast<uint64_t>(q[1]) >> 63; }
+WINAPK_GUEST_ABI int m_fpclassify(double x) { return fp_class(x); }
+WINAPK_GUEST_ABI int m_fpclassifyf(float x) { return fp_class(x); }
+WINAPK_GUEST_ABI int m_fpclassifyl(GuestQuad x) { return quad_class(x); }
+WINAPK_GUEST_ABI int m_isfinitef(float x) { return std::isfinite(x); }
+WINAPK_GUEST_ABI int m_isfinitel(GuestQuad x) { return (quad_class(x) & (kFpNan | kFpInfinite)) == 0; }
+WINAPK_GUEST_ABI int m_isinfl(GuestQuad x) { return quad_class(x) == kFpInfinite; }
+WINAPK_GUEST_ABI int m_isnanl(GuestQuad x) { return quad_class(x) == kFpNan; }
+WINAPK_GUEST_ABI int m_isnormal(double x) { return std::isnormal(x); }
+WINAPK_GUEST_ABI int m_isnormalf(float x) { return std::isnormal(x); }
+WINAPK_GUEST_ABI int m_isnormall(GuestQuad x) { return quad_class(x) == kFpNormal; }
+WINAPK_GUEST_ABI int m_signbit(double x) { return std::signbit(x); }
+WINAPK_GUEST_ABI int m_signbitf(float x) { return std::signbit(x); }
+WINAPK_GUEST_ABI int m_signbitl(GuestQuad x) { return quad_negative(x); }
+
+// BSD's and System V's older names, as Bionic keeps them.
+WINAPK_GUEST_ABI double m_lgamma_r(double x, int* sign) {
+    const double r = std::lgamma(x);
+    // Γ is negative between a negative odd integer and the even one below it.
+    *sign = (x < 0 && std::floor(x) != x && std::fmod(std::floor(x), 2.0) != 0) ? -1 : 1;
+    if (x == 0 && std::signbit(x)) *sign = -1;
+    return r;
+}
+WINAPK_GUEST_ABI float m_lgammaf_r(float x, int* sign) { return static_cast<float>(m_lgamma_r(x, sign)); }
+WINAPK_GUEST_ABI double m_gamma(double x) { return std::lgamma(x); }
+WINAPK_GUEST_ABI float m_gammaf(float x) { return std::lgamma(x); }
+WINAPK_GUEST_ABI double m_j0(double x) { return _j0(x); }
+WINAPK_GUEST_ABI double m_j1(double x) { return _j1(x); }
+WINAPK_GUEST_ABI double m_jn(int n, double x) { return _jn(n, x); }
+WINAPK_GUEST_ABI double m_y0(double x) { return _y0(x); }
+WINAPK_GUEST_ABI double m_y1(double x) { return _y1(x); }
+WINAPK_GUEST_ABI double m_yn(int n, double x) { return _yn(n, x); }
+WINAPK_GUEST_ABI float m_j0f(float x) { return static_cast<float>(_j0(x)); }
+WINAPK_GUEST_ABI float m_j1f(float x) { return static_cast<float>(_j1(x)); }
+WINAPK_GUEST_ABI float m_jnf(int n, float x) { return static_cast<float>(_jn(n, x)); }
+WINAPK_GUEST_ABI float m_y0f(float x) { return static_cast<float>(_y0(x)); }
+WINAPK_GUEST_ABI float m_y1f(float x) { return static_cast<float>(_y1(x)); }
+WINAPK_GUEST_ABI float m_ynf(int n, float x) { return static_cast<float>(_yn(n, x)); }
+WINAPK_GUEST_ABI double m_remquo(double x, double y, int* q) { return std::remquo(x, y, q); }
+WINAPK_GUEST_ABI float m_remquof(float x, float y, int* q) { return std::remquo(x, y, q); }
+// A guest long is 64 bits; an exponent beyond an int's range already saturates.
+int exponent_of(int64_t n) { return n > 100000 ? 100000 : n < -100000 ? -100000 : static_cast<int>(n); }
+WINAPK_GUEST_ABI double m_scalbln(double x, int64_t n) { return std::scalbn(x, exponent_of(n)); }
+WINAPK_GUEST_ABI float m_scalblnf(float x, int64_t n) { return std::scalbn(x, exponent_of(n)); }
+// scalb as FreeBSD's e_scalb.c, which Bionic builds: the exponent is a floating-point number.
+template <typename T>
+T scalb_of(T x, T fn) {
+    if (std::isnan(x) || std::isnan(fn)) return x * fn;
+    if (!std::isfinite(fn)) return fn > 0 ? x * fn : x / (-fn);
+    if (std::rint(fn) != fn) return (fn - fn) / (fn - fn);
+    if (fn > 65000) return std::scalbn(x, 65000);
+    if (-fn > 65000) return std::scalbn(x, -65000);
+    return std::scalbn(x, static_cast<int>(fn));
+}
+WINAPK_GUEST_ABI double m_scalb(double x, double fn) { return scalb_of(x, fn); }
+WINAPK_GUEST_ABI float m_scalbf(float x, float fn) { return scalb_of(x, fn); }
+WINAPK_GUEST_ABI double m_significand(double x) { return scalb_of(x, static_cast<double>(-std::ilogb(x))); }
+WINAPK_GUEST_ABI float m_significandf(float x) { return scalb_of(x, static_cast<float>(-std::ilogb(x))); }
+WINAPK_GUEST_ABI double m_nexttoward(double x, GuestQuad y) { return std::nexttoward(x, quad_to_ld(y)); }
+WINAPK_GUEST_ABI float m_nexttowardf(float x, GuestQuad y) { return std::nexttoward(x, quad_to_ld(y)); }
+
+// More long double functions, through the host's long double like the ones above; the ones that
+// only choose or step a value work on the binary128 itself and lose nothing.
+#define WINAPK_QUAD1(name, expr) \
+    WINAPK_GUEST_ABI GuestQuad m_##name(GuestQuad qx) { const long double x = quad_to_ld(qx); return ld_to_quad(expr); }
+#define WINAPK_QUAD2(name, expr)                                    \
+    WINAPK_GUEST_ABI GuestQuad m_##name(GuestQuad qx, GuestQuad qy) { \
+        const long double x = quad_to_ld(qx), y = quad_to_ld(qy);   \
+        return ld_to_quad(expr);                                    \
+    }
+WINAPK_QUAD1(acosl, std::acos(x))
+WINAPK_QUAD1(asinl, std::asin(x))
+WINAPK_QUAD1(acoshl, std::acosh(x))
+WINAPK_QUAD1(asinhl, std::asinh(x))
+WINAPK_QUAD1(atanhl, std::atanh(x))
+WINAPK_QUAD1(sinhl, std::sinh(x))
+WINAPK_QUAD1(coshl, std::cosh(x))
+WINAPK_QUAD1(tanhl, std::tanh(x))
+WINAPK_QUAD1(cbrtl, std::cbrt(x))
+WINAPK_QUAD1(erfl, std::erf(x))
+WINAPK_QUAD1(erfcl, std::erfc(x))
+WINAPK_QUAD1(expm1l, std::expm1(x))
+WINAPK_QUAD1(log1pl, std::log1p(x))
+WINAPK_QUAD1(logbl, std::logb(x))
+WINAPK_QUAD1(nearbyintl, std::nearbyint(x))
+WINAPK_QUAD1(rintl, std::rint(x))
+WINAPK_QUAD1(lgammal, std::lgamma(x))
+WINAPK_QUAD2(fdiml, std::fdim(x, y))
+WINAPK_QUAD2(hypotl, std::hypot(x, y))
+WINAPK_QUAD2(remainderl, std::remainder(x, y))
+#undef WINAPK_QUAD1
+#undef WINAPK_QUAD2
+// tgammal is the double's tgamma on a device too (FreeBSD's imprecise.c): it overflows where tgamma does.
+WINAPK_GUEST_ABI GuestQuad m_tgammal(GuestQuad x) {
+    return ld_to_quad(std::tgamma(static_cast<double>(quad_to_ld(x))));
+}
+WINAPK_GUEST_ABI GuestQuad m_nanl(const char*) {
+    GuestQuad q = {0, static_cast<long long>(0x7fff800000000000ull)};
+    return q;
+}
+// -1, 0 or 1 as x is below, equal to or above y; neither is a NaN.
+int quad_compare(GuestQuad x, GuestQuad y) {
+    const auto magnitude = [](GuestQuad q) {
+        return (static_cast<unsigned __int128>(static_cast<uint64_t>(q[1]) & 0x7fffffffffffffffull) << 64) |
+               static_cast<uint64_t>(q[0]);
+    };
+    const unsigned __int128 mx = magnitude(x), my = magnitude(y);
+    if (mx == 0 && my == 0) return 0;
+    const bool nx = quad_negative(x), ny = quad_negative(y);
+    if (nx != ny) return nx ? -1 : 1;
+    if (mx == my) return 0;
+    return ((mx < my) != nx) ? -1 : 1;
+}
+WINAPK_GUEST_ABI GuestQuad m_copysignl(GuestQuad x, GuestQuad y) {
+    const uint64_t sign = 0x8000000000000000ull;
+    x[1] = static_cast<int64_t>((static_cast<uint64_t>(x[1]) & ~sign) | (static_cast<uint64_t>(y[1]) & sign));
+    return x;
+}
+WINAPK_GUEST_ABI GuestQuad m_fmal(GuestQuad x, GuestQuad y, GuestQuad z) {
+    return ld_to_quad(std::fma(quad_to_ld(x), quad_to_ld(y), quad_to_ld(z)));
+}
+WINAPK_GUEST_ABI int m_finitef(float x) { return std::isfinite(x); }
+WINAPK_GUEST_ABI GuestQuad m_fmaxl(GuestQuad x, GuestQuad y) {
+    if (quad_class(x) == kFpNan) return y;
+    if (quad_class(y) == kFpNan) return x;
+    const int c = quad_compare(x, y);
+    if (c == 0) return quad_negative(x) ? y : x;  // +0 over -0
+    return c > 0 ? x : y;
+}
+WINAPK_GUEST_ABI GuestQuad m_fminl(GuestQuad x, GuestQuad y) {
+    if (quad_class(x) == kFpNan) return y;
+    if (quad_class(y) == kFpNan) return x;
+    const int c = quad_compare(x, y);
+    if (c == 0) return quad_negative(x) ? x : y;  // -0 under +0
+    return c < 0 ? x : y;
+}
+WINAPK_GUEST_ABI GuestQuad m_nextafterl(GuestQuad x, GuestQuad y) {
+    if (quad_class(x) == kFpNan) return x;
+    if (quad_class(y) == kFpNan) return y;
+    const int c = quad_compare(x, y);
+    if (c == 0) return y;
+    unsigned __int128 bits = (static_cast<unsigned __int128>(static_cast<uint64_t>(x[1])) << 64) |
+                             static_cast<uint64_t>(x[0]);
+    const unsigned __int128 sign = static_cast<unsigned __int128>(1) << 127;
+    if ((bits & ~sign) == 0) {
+        bits = (c < 0 ? 0 : sign) | 1;  // the smallest subnormal, toward y
+    } else if ((c < 0) != quad_negative(x)) {
+        ++bits;  // away from zero
+    } else {
+        --bits;
+    }
+    GuestQuad q = {static_cast<long long>(static_cast<uint64_t>(bits)),
+                   static_cast<long long>(static_cast<uint64_t>(bits >> 64))};
+    return q;
+}
+WINAPK_GUEST_ABI GuestQuad m_frexpl(GuestQuad x, int* e) { return ld_to_quad(std::frexp(quad_to_ld(x), e)); }
+WINAPK_GUEST_ABI GuestQuad m_modfl(GuestQuad x, GuestQuad* whole) {
+    long double w = 0;
+    const long double r = std::modf(quad_to_ld(x), &w);
+    *whole = ld_to_quad(w);
+    return ld_to_quad(r);
+}
+WINAPK_GUEST_ABI GuestQuad m_scalbnl(GuestQuad x, int n) { return ld_to_quad(std::scalbn(quad_to_ld(x), n)); }
+WINAPK_GUEST_ABI GuestQuad m_scalblnl(GuestQuad x, int64_t n) {
+    return ld_to_quad(std::scalbn(quad_to_ld(x), exponent_of(n)));
+}
+WINAPK_GUEST_ABI int m_ilogbl(GuestQuad x) { return ilogb_of(quad_to_ld(x)); }
+WINAPK_GUEST_ABI GuestQuad m_significandl(GuestQuad x) {
+    const long double v = quad_to_ld(x);
+    return ld_to_quad(scalb_of(v, static_cast<long double>(-std::ilogb(v))));
+}
+WINAPK_GUEST_ABI GuestQuad m_remquol(GuestQuad x, GuestQuad y, int* q) {
+    return ld_to_quad(std::remquo(quad_to_ld(x), quad_to_ld(y), q));
+}
+WINAPK_GUEST_ABI void m_sincosl(GuestQuad x, GuestQuad* s, GuestQuad* c) {
+    const long double v = quad_to_ld(x);
+    *s = ld_to_quad(std::sin(v));
+    *c = ld_to_quad(std::cos(v));
+}
+WINAPK_GUEST_ABI GuestQuad m_lgammal_r(GuestQuad x, int* sign) {
+    const long double v = quad_to_ld(x);
+    *sign = (v < 0 && std::floor(v) != v && std::fmod(std::floor(v), 2.0L) != 0) ? -1 : 1;
+    if (v == 0 && std::signbit(v)) *sign = -1;
+    return ld_to_quad(std::lgamma(v));
+}
+
+// ---- <complex.h> -----------------------------------------------------------------------------
+// A C complex number is passed and returned as its two parts (two doubles in xmm0 and xmm1, two
+// floats in one register), which a struct of the two is as well; a long double one, two
+// binary128s, goes through memory, as that struct does. The functions are the host's C++ ones.
+template <typename T>
+struct GuestComplex {
+    T re, im;
+};
+using Cd = GuestComplex<double>;
+using Cf = GuestComplex<float>;
+using Cl = GuestComplex<GuestQuad>;
+template <typename T> std::complex<T> host_complex(GuestComplex<T> z) { return {z.re, z.im}; }
+std::complex<long double> host_complex(const Cl& z) { return {quad_to_ld(z.re), quad_to_ld(z.im)}; }
+template <typename T> GuestComplex<T> guest_complex(std::complex<T> z) { return {z.real(), z.imag()}; }
+Cl guest_complex_l(std::complex<long double> z) { return {ld_to_quad(z.real()), ld_to_quad(z.imag())}; }
+#define WINAPK_C1(name, expr)                                                                      \
+    WINAPK_GUEST_ABI Cd c_##name(Cd gz) { const auto z = host_complex(gz); return guest_complex(expr); }       \
+    WINAPK_GUEST_ABI Cf c_##name##f(Cf gz) { const auto z = host_complex(gz); return guest_complex(expr); }    \
+    WINAPK_GUEST_ABI Cl c_##name##l(Cl gz) { const auto z = host_complex(gz); return guest_complex_l(expr); }
+WINAPK_C1(cacos, std::acos(z)) WINAPK_C1(casin, std::asin(z)) WINAPK_C1(catan, std::atan(z))
+WINAPK_C1(cacosh, std::acosh(z)) WINAPK_C1(casinh, std::asinh(z)) WINAPK_C1(catanh, std::atanh(z))
+WINAPK_C1(ccos, std::cos(z)) WINAPK_C1(csin, std::sin(z)) WINAPK_C1(ctan, std::tan(z))
+WINAPK_C1(ccosh, std::cosh(z)) WINAPK_C1(csinh, std::sinh(z)) WINAPK_C1(ctanh, std::tanh(z))
+WINAPK_C1(cexp, std::exp(z)) WINAPK_C1(clog, std::log(z)) WINAPK_C1(csqrt, std::sqrt(z))
+WINAPK_C1(cproj, std::proj(z))
+#undef WINAPK_C1
+// cpow as Bionic's (NetBSD's, from Cephes): by modulus and argument, so a real power of a real is exact.
+template <typename T>
+std::complex<T> cpow_of(std::complex<T> a, std::complex<T> z) {
+    const T x = z.real(), y = z.imag(), absa = std::abs(a);
+    if (absa == 0) return {0, 0};
+    const T arga = std::arg(a);
+    T r = std::pow(absa, x), theta = x * arga;
+    if (y != 0) {
+        r *= std::exp(-y * arga);
+        theta += y * std::log(absa);
+    }
+    return {r * std::cos(theta), r * std::sin(theta)};
+}
+WINAPK_GUEST_ABI Cd c_cpow(Cd x, Cd y) { return guest_complex(cpow_of(host_complex(x), host_complex(y))); }
+WINAPK_GUEST_ABI Cf c_cpowf(Cf x, Cf y) { return guest_complex(cpow_of(host_complex(x), host_complex(y))); }
+WINAPK_GUEST_ABI Cl c_cpowl(Cl x, Cl y) { return guest_complex_l(cpow_of(host_complex(x), host_complex(y))); }
+WINAPK_GUEST_ABI double c_cabs(Cd z) { return std::abs(host_complex(z)); }
+WINAPK_GUEST_ABI float c_cabsf(Cf z) { return std::abs(host_complex(z)); }
+WINAPK_GUEST_ABI GuestQuad c_cabsl(Cl z) { return ld_to_quad(std::abs(host_complex(z))); }
+// The parts and the conjugate. A compiler answers these itself; code built without its builtins
+// (-O0, -fno-builtin) calls them.
+WINAPK_GUEST_ABI double c_creal(Cd z) { return z.re; }
+WINAPK_GUEST_ABI float c_crealf(Cf z) { return z.re; }
+WINAPK_GUEST_ABI GuestQuad c_creall(Cl z) { return z.re; }
+WINAPK_GUEST_ABI double c_cimag(Cd z) { return z.im; }
+WINAPK_GUEST_ABI float c_cimagf(Cf z) { return z.im; }
+WINAPK_GUEST_ABI GuestQuad c_cimagl(Cl z) { return z.im; }
+WINAPK_GUEST_ABI Cd c_conj(Cd z) { return {z.re, -z.im}; }
+WINAPK_GUEST_ABI Cf c_conjf(Cf z) { return {z.re, -z.im}; }
+WINAPK_GUEST_ABI Cl c_conjl(Cl z) {
+    z.im[1] ^= static_cast<int64_t>(0x8000000000000000ull);  // the sign bit of a binary128
+    return z;
+}
+WINAPK_GUEST_ABI double c_carg(Cd z) { return std::arg(host_complex(z)); }
+WINAPK_GUEST_ABI float c_cargf(Cf z) { return std::arg(host_complex(z)); }
+WINAPK_GUEST_ABI GuestQuad c_cargl(Cl z) { return ld_to_quad(std::arg(host_complex(z))); }
+
 #define M(name) WINAPK_SHIM(#name, m_##name), WINAPK_SHIM(#name "f", m_##name##f)
 
 // ---- scheduling policy and the passwd database ---------------------------------
@@ -2260,9 +2655,16 @@ WINAPK_GUEST_ABI int g_sched_getscheduler(int) { return 0; }
 WINAPK_GUEST_ABI int g_sched_get_priority_min(int policy) { return policy == 1 || policy == 2 ? 1 : 0; }
 WINAPK_GUEST_ABI int g_sched_get_priority_max(int policy) { return policy == 1 || policy == 2 ? 99 : 0; }
 
-// getpwuid(_r): the app's own user, as Android names it (u0_a<n> for uid
-// 10000+n; android.os.Process.getUidForName agrees). Bionic's LP64 struct
-// passwd: pw_name, pw_passwd, pw_uid, pw_gid, pw_gecos, pw_dir, pw_shell.
+// ---- users and groups: getpwnam, getpwuid, getgrnam, getgrgid and their _r forms ----
+//
+// Bionic's (libc/bionic/grp_pwd.cpp), which reads no /etc/passwd: Android's own ids by name
+// (android_ids.inc), and an app's id as u<user>_a<n> (uid 10000+n of that user), u<user>_i<n> for
+// an isolated process, and for groups the cache, external and shared ones (u0_a5_cache, all_a5).
+// A system user's home is "/", an app's "/data", the shell "/bin/sh"; the passwd's password and
+// gecos are null. No entry is null with ENOENT; the _r forms return the error and keep errno, and
+// fail with ERANGE when the buffer cannot hold Bionic's own state (152 bytes for a user, 88 for a
+// group, aligned). A device's vendor-defined ids (/vendor/etc/passwd, the OEM ranges) are none here.
+// Bionic's LP64 structs.
 struct GuestPasswd {
     char* pw_name;
     char* pw_passwd;
@@ -2272,42 +2674,306 @@ struct GuestPasswd {
     char* pw_dir;
     char* pw_shell;
 };
-int fill_passwd(uint32_t uid, GuestPasswd* pwd, char* buf, size_t buflen) {
-    char name[32];
-    if (uid >= 10000 && uid < 20000) std::snprintf(name, sizeof(name), "u0_a%u", uid - 10000);
-    else if (uid == 0) std::snprintf(name, sizeof(name), "root");
-    else std::snprintf(name, sizeof(name), "uid_%u", uid);
-    const char* dir = "/data";
-    const char* shell = "/system/bin/sh";
-    const size_t need = std::strlen(name) + 1 + std::strlen(dir) + 1 + std::strlen(shell) + 1 + 1;
-    if (buflen < need) return 34;  // ERANGE
-    char* p = buf;
-    pwd->pw_name = p;
-    p = std::strcpy(p, name) + std::strlen(name) + 1;
-    pwd->pw_passwd = p;
-    *p++ = '\0';
-    pwd->pw_uid = uid;
-    pwd->pw_gid = uid;
-    pwd->pw_gecos = pwd->pw_passwd;
-    pwd->pw_dir = p;
-    p = std::strcpy(p, dir) + std::strlen(dir) + 1;
-    pwd->pw_shell = p;
-    std::strcpy(p, shell);
+struct GuestGroup {
+    char* gr_name;
+    char* gr_passwd;
+    uint32_t gr_gid;
+    char** gr_mem;
+};
+constexpr size_t kGrpPwdBufferSize = 32;
+struct PasswdState {
+    GuestPasswd passwd;
+    char name[kGrpPwdBufferSize];
+    char dir[kGrpPwdBufferSize];
+    char sh[kGrpPwdBufferSize];
+    int64_t getpwent_idx;
+};
+struct GroupState {
+    GuestGroup group;
+    char* members[2];
+    char name[kGrpPwdBufferSize];
+    int64_t getgrent_idx;
+};
+struct AndroidId {
+    const char* name;
+    uint32_t aid;
+};
+constexpr AndroidId kAndroidIds[] = {
+#include "android_ids.inc"
+};
+constexpr uint32_t kAidSystem = 1000, kAidRadio = 1001, kAidBluetooth = 1002, kAidLog = 1007, kAidNfc = 1027,
+                   kAidSecureElement = 1068, kAidNetworkStack = 1073, kAidShell = 2000, kAidAppStart = 10000,
+                   kAidAppEnd = 19999, kAidCacheGidStart = 20000, kAidCacheGidEnd = 29999,
+                   kAidExtGidStart = 30000, kAidExtGidEnd = 39999, kAidExtCacheGidStart = 40000,
+                   kAidExtCacheGidEnd = 49999, kAidSharedGidStart = 50000, kAidSharedGidEnd = 59999,
+                   kAidOverflowUid = 65534, kAidIsolatedStart = 90000, kAidIsolatedEnd = 99999,
+                   kAidUserOffset = 100000;
+
+void init_passwd_state(PasswdState* state) {
+    std::memset(state, 0, sizeof(PasswdState) - sizeof(state->getpwent_idx));
+    state->passwd.pw_name = state->name;
+    state->passwd.pw_dir = state->dir;
+    state->passwd.pw_shell = state->sh;
+}
+void init_group_state(GroupState* state) {
+    std::memset(state, 0, sizeof(GroupState) - sizeof(state->getgrent_idx));
+    state->group.gr_name = state->name;
+    state->group.gr_mem = state->members;
+    state->group.gr_mem[0] = state->group.gr_name;
+}
+const AndroidId* find_android_id(uint32_t id) {
+    for (const AndroidId& a : kAndroidIds) if (a.aid == id) return &a;
+    return nullptr;
+}
+const AndroidId* find_android_id(const char* name) {
+    for (const AndroidId& a : kAndroidIds) if (!std::strcmp(a.name, name)) return &a;
+    return nullptr;
+}
+// The platform ids a secondary user has too (PackageManagerService's shared users).
+bool platform_id_secondary_user_allowed(uint32_t id) {
+    for (uint32_t allowed : {kAidSystem, kAidRadio, kAidLog, kAidNfc, kAidBluetooth, kAidShell, kAidSecureElement,
+                             kAidNetworkStack}) {
+        if (allowed == id) return true;
+    }
+    return false;
+}
+bool is_valid_app_id(uint32_t id, bool is_group) {
+    const uint32_t appid = id % kAidUserOffset;
+    if (appid == kAidOverflowUid) return false;
+    if (appid < kAidAppStart && platform_id_secondary_user_allowed(appid)) return true;
+    // The shared GID range is only valid for the first user.
+    if (appid >= kAidSharedGidStart && appid <= kAidSharedGidEnd && appid != id) return false;
+    if (appid >= kAidAppStart && appid <= kAidAppEnd) return true;
+    if (appid >= kAidIsolatedStart && appid <= kAidIsolatedEnd) return true;
+    return is_group && appid >= kAidCacheGidStart && appid <= kAidSharedGidEnd;
+}
+// The id a name such as u0_a123 stands for, or 0 with ENOENT.
+uint32_t app_id_from_name(const char* name, bool is_group) {
+    auto none = [] { return *guest_errno() = kENOENT, 0u; };
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    char* end;
+    unsigned long userid;
+    bool is_shared_gid = false;
+    if (is_group && name[0] == 'a' && name[1] == 'l' && name[2] == 'l') {
+        end = const_cast<char*>(name + 3);
+        userid = 0;
+        is_shared_gid = true;
+    } else if (name[0] == 'u' && digit(name[1])) {
+        userid = std::strtoul(name + 1, &end, 10);
+    } else {
+        return none();
+    }
+    if (end[0] != '_' || end[1] == 0) return none();
+    unsigned long appid = 0;
+    if (end[1] == 'a' && digit(end[2])) {
+        if (is_shared_gid) {
+            appid = std::strtoul(end + 2, &end, 10) + kAidSharedGidStart;
+            if (appid > kAidSharedGidEnd) return none();
+        } else {
+            appid = std::strtoul(end + 2, &end, 10);
+            if (is_group && !std::strcmp(end, "_ext_cache")) {
+                end += 10;
+                appid += kAidExtCacheGidStart;
+            } else if (is_group && !std::strcmp(end, "_ext")) {
+                end += 4;
+                appid += kAidExtGidStart;
+            } else if (is_group && !std::strcmp(end, "_cache")) {
+                end += 6;
+                appid += kAidCacheGidStart;
+            } else {
+                appid += kAidAppStart;
+            }
+        }
+    } else if (end[1] == 'i' && digit(end[2])) {
+        appid = std::strtoul(end + 2, &end, 10) + kAidIsolatedStart;
+    } else if (const AndroidId* a = find_android_id(end + 1)) {
+        appid = a->aid;
+        end += std::strlen(a->name) + 1;
+        if (!platform_id_secondary_user_allowed(static_cast<uint32_t>(appid))) return none();
+    }
+    // The whole string was one of the three, the user is a real one and the id is inside it.
+    if (end[0] != 0 || userid > 1000 || appid >= kAidUserOffset) return none();
+    return static_cast<uint32_t>(appid + userid * kAidUserOffset);
+}
+void print_app_name_from_uid(uint32_t uid, char* buffer, size_t n) {
+    const uint32_t appid = uid % kAidUserOffset, userid = uid / kAidUserOffset;
+    if (appid >= kAidIsolatedStart) {
+        std::snprintf(buffer, n, "u%u_i%u", userid, appid - kAidIsolatedStart);
+    } else if (appid < kAidAppStart) {
+        if (const AndroidId* a = find_android_id(appid)) std::snprintf(buffer, n, "u%u_%s", userid, a->name);
+    } else {
+        std::snprintf(buffer, n, "u%u_a%u", userid, appid - kAidAppStart);
+    }
+}
+void print_app_name_from_gid(uint32_t gid, char* buffer, size_t n) {
+    const uint32_t appid = gid % kAidUserOffset, userid = gid / kAidUserOffset;
+    if (appid >= kAidIsolatedStart) {
+        std::snprintf(buffer, n, "u%u_i%u", userid, appid - kAidIsolatedStart);
+    } else if (userid == 0 && appid >= kAidSharedGidStart && appid <= kAidSharedGidEnd) {
+        std::snprintf(buffer, n, "all_a%u", appid - kAidSharedGidStart);
+    } else if (appid >= kAidExtCacheGidStart && appid <= kAidExtCacheGidEnd) {
+        std::snprintf(buffer, n, "u%u_a%u_ext_cache", userid, appid - kAidExtCacheGidStart);
+    } else if (appid >= kAidExtGidStart && appid <= kAidExtGidEnd) {
+        std::snprintf(buffer, n, "u%u_a%u_ext", userid, appid - kAidExtGidStart);
+    } else if (appid >= kAidCacheGidStart && appid <= kAidCacheGidEnd) {
+        std::snprintf(buffer, n, "u%u_a%u_cache", userid, appid - kAidCacheGidStart);
+    } else if (appid < kAidAppStart) {
+        if (const AndroidId* a = find_android_id(appid)) std::snprintf(buffer, n, "u%u_%s", userid, a->name);
+    } else {
+        std::snprintf(buffer, n, "u%u_a%u", userid, appid - kAidAppStart);
+    }
+}
+GuestPasswd* android_id_to_passwd(PasswdState* state, const AndroidId* a) {
+    std::snprintf(state->name, sizeof state->name, "%s", a->name);
+    std::snprintf(state->dir, sizeof state->dir, "/");
+    std::snprintf(state->sh, sizeof state->sh, "/bin/sh");
+    state->passwd.pw_uid = a->aid;
+    state->passwd.pw_gid = a->aid;
+    return &state->passwd;
+}
+GuestPasswd* app_id_to_passwd(uint32_t uid, PasswdState* state) {
+    if (uid < kAidAppStart || !is_valid_app_id(uid, false)) return *guest_errno() = kENOENT, nullptr;
+    print_app_name_from_uid(uid, state->name, sizeof state->name);
+    std::snprintf(state->dir, sizeof state->dir, uid % kAidUserOffset < kAidAppStart ? "/" : "/data");
+    std::snprintf(state->sh, sizeof state->sh, "/bin/sh");
+    state->passwd.pw_uid = uid;
+    state->passwd.pw_gid = uid;
+    return &state->passwd;
+}
+GuestGroup* app_id_to_group(uint32_t gid, GroupState* state) {
+    if (gid < kAidAppStart || !is_valid_app_id(gid, true)) return *guest_errno() = kENOENT, nullptr;
+    print_app_name_from_gid(gid, state->name, sizeof state->name);
+    state->group.gr_gid = gid;
+    return &state->group;
+}
+GuestPasswd* passwd_of_uid(uint32_t uid, PasswdState* state) {
+    if (const AndroidId* a = find_android_id(uid)) return android_id_to_passwd(state, a);
+    return app_id_to_passwd(uid, state);
+}
+GuestPasswd* passwd_of_name(const char* login, PasswdState* state) {
+    if (const AndroidId* a = find_android_id(login)) return android_id_to_passwd(state, a);
+    return app_id_to_passwd(app_id_from_name(login, false), state);
+}
+GuestGroup* group_of(const AndroidId* a, GroupState* state) {
+    std::snprintf(state->name, sizeof state->name, "%s", a->name);
+    state->group.gr_gid = a->aid;
+    return &state->group;
+}
+GuestGroup* group_of_gid(uint32_t gid, GroupState* state) {
+    if (const AndroidId* a = find_android_id(gid)) return group_of(a, state);
+    return app_id_to_group(gid, state);
+}
+GuestGroup* group_of_name(const char* name, GroupState* state) {
+    if (const AndroidId* a = find_android_id(name)) return group_of(a, state);
+    return app_id_to_group(app_id_from_name(name, true), state);
+}
+PasswdState* passwd_tls() {
+    thread_local PasswdState state;
+    init_passwd_state(&state);
+    return &state;
+}
+GroupState* group_tls() {
+    thread_local GroupState state;
+    init_group_state(&state);
+    return &state;
+}
+WINAPK_GUEST_ABI GuestPasswd* g_getpwuid(uint32_t uid) { return passwd_of_uid(uid, passwd_tls()); }
+WINAPK_GUEST_ABI GuestPasswd* g_getpwnam(const char* login) { return passwd_of_name(login, passwd_tls()); }
+WINAPK_GUEST_ABI GuestGroup* g_getgrgid(uint32_t gid) { return group_of_gid(gid, group_tls()); }
+WINAPK_GUEST_ABI GuestGroup* g_getgrnam(const char* name) { return group_of_name(name, group_tls()); }
+// The _r forms: Bionic's state lives in the caller's buffer, aligned; errno is as it was.
+int getpasswd_r(bool by_name, const char* name, uint32_t uid, GuestPasswd* pwd, char* buf, size_t buflen,
+                GuestPasswd** result) {
+    const int saved = *guest_errno();
+    *result = nullptr;
+    char* p = reinterpret_cast<char*>((reinterpret_cast<uintptr_t>(buf) + 7) & ~uintptr_t{7});
+    if (p + sizeof(PasswdState) > buf + buflen) return kERANGE;
+    PasswdState* state = reinterpret_cast<PasswdState*>(p);
+    init_passwd_state(state);
+    const GuestPasswd* found = by_name ? passwd_of_name(name, state) : passwd_of_uid(uid, state);
+    const int error = *guest_errno();
+    *guest_errno() = saved;
+    if (!found) return error;
+    *pwd = *found;
+    *result = pwd;
+    return 0;
+}
+int getgroup_r(bool by_name, const char* name, uint32_t gid, GuestGroup* grp, char* buf, size_t buflen,
+               GuestGroup** result) {
+    const int saved = *guest_errno();
+    *result = nullptr;
+    char* p = reinterpret_cast<char*>((reinterpret_cast<uintptr_t>(buf) + 7) & ~uintptr_t{7});
+    if (p + sizeof(GroupState) > buf + buflen) return kERANGE;
+    GroupState* state = reinterpret_cast<GroupState*>(p);
+    init_group_state(state);
+    const GuestGroup* found = by_name ? group_of_name(name, state) : group_of_gid(gid, state);
+    const int error = *guest_errno();
+    *guest_errno() = saved;
+    if (!found) return error;
+    *grp = *found;
+    *result = grp;
     return 0;
 }
 WINAPK_GUEST_ABI int g_getpwuid_r(uint32_t uid, GuestPasswd* pwd, char* buf, size_t buflen, GuestPasswd** result) {
-    if (result) *result = nullptr;
-    if (!pwd || !buf) return 22;  // EINVAL
-    const int rc = fill_passwd(uid, pwd, buf, buflen);
-    if (rc == 0 && result) *result = pwd;
-    return rc;
+    return getpasswd_r(false, nullptr, uid, pwd, buf, buflen, result);
 }
-WINAPK_GUEST_ABI GuestPasswd* g_getpwuid(uint32_t uid) {
-    thread_local GuestPasswd pwd;
-    thread_local char buf[128];
-    return fill_passwd(uid, &pwd, buf, sizeof(buf)) == 0 ? &pwd : nullptr;
+WINAPK_GUEST_ABI int g_getpwnam_r(const char* name, GuestPasswd* pwd, char* buf, size_t buflen,
+                                  GuestPasswd** result) {
+    return getpasswd_r(true, name, 0, pwd, buf, buflen, result);
+}
+WINAPK_GUEST_ABI int g_getgrgid_r(uint32_t gid, GuestGroup* grp, char* buf, size_t buflen, GuestGroup** result) {
+    return getgroup_r(false, nullptr, gid, grp, buf, buflen, result);
+}
+WINAPK_GUEST_ABI int g_getgrnam_r(const char* name, GuestGroup* grp, char* buf, size_t buflen, GuestGroup** result) {
+    return getgroup_r(true, name, 0, grp, buf, buflen, result);
+}
+// All users are in just one group, the one passed in (Bionic).
+WINAPK_GUEST_ABI int g_getgrouplist(const char*, uint32_t group, uint32_t* groups, int* ngroups) {
+    if (*ngroups < 1) return *ngroups = 1, -1;
+    groups[0] = group;
+    return *ngroups = 1;
 }
 
+// <search.h>'s hash table (hcreate, hsearch and the _r forms), as Bionic has FreeBSD's: keys are
+// compared as strings and kept by pointer, an entry's address stays the same while the table
+// lives, and the table grows as it fills. hsearch_data holds one pointer, the table.
+struct GuestHashEntry {
+    char* key;
+    void* data;
+};
+using GuestHashTable = std::unordered_map<std::string, GuestHashEntry>;
+struct GuestHsearchData {
+    GuestHashTable* table;
+};
+GuestHsearchData g_hsearch_global;
+WINAPK_GUEST_ABI int g_hcreate_r(size_t, GuestHsearchData* htab) {
+    htab->table = new (std::nothrow) GuestHashTable();
+    return htab->table ? 1 : 0;
+}
+WINAPK_GUEST_ABI void g_hdestroy_r(GuestHsearchData* htab) {
+    delete htab->table;
+    htab->table = nullptr;
+}
+WINAPK_GUEST_ABI int g_hsearch_r(GuestHashEntry item, int action, GuestHashEntry** result, GuestHsearchData* htab) {
+    GuestHashTable& table = *htab->table;
+    auto found = table.find(item.key);
+    if (found == table.end()) {
+        if (action == 0) {  // FIND
+            *result = nullptr;
+            *guest_errno() = 3;  // ESRCH
+            return 0;
+        }
+        found = table.emplace(item.key, item).first;
+    }
+    *result = &found->second;
+    return 1;
+}
+WINAPK_GUEST_ABI int g_hcreate(size_t n) { return g_hcreate_r(n, &g_hsearch_global); }
+WINAPK_GUEST_ABI void g_hdestroy() { g_hdestroy_r(&g_hsearch_global); }
+WINAPK_GUEST_ABI GuestHashEntry* g_hsearch(GuestHashEntry item, int action) {
+    GuestHashEntry* result = nullptr;
+    return g_hsearch_r(item, action, &result, &g_hsearch_global) ? result : nullptr;
+}
 // ---- <search.h>: tsearch and friends ----------------------------------------
 //
 // A plain binary search tree, as bionic's: the node's first member is the
@@ -2571,48 +3237,156 @@ WINAPK_GUEST_ABI int g_sysinfo(GuestSysinfo* out) {
     return 0;
 }
 
-// getpwnam_r, getgrnam_r, getgrgid_r: no such entry, which is 0 with *result null. (Unwritten,
-// *result was whatever the caller's variable held.)
-WINAPK_GUEST_ABI int g_no_such_entry(uint64_t, void*, char*, size_t, void** result) {
-    if (result) *result = nullptr;
+// ---- <regex.h> -------------------------------------------------------------------------------
+// POSIX regular expressions over the C++ library's, which has both POSIX grammars and their
+// leftmost-longest rule; Bionic's own is Henry Spencer's. regex_t is Bionic's: the count of
+// subexpressions at offset 8, which callers read, and a pointer that is ours.
+struct GuestRegex {
+    int magic;
+    size_t nsub;
+    const char* endp;  // REG_PEND: where the pattern ends
+    void* guts;
+};
+struct GuestRegmatch {
+    int64_t so, eo;
+};
+struct CompiledRegex {
+    std::regex re;
+    bool nosub = false, newline = false;
+};
+constexpr int kRegMagic = 62053;  // Spencer's MAGIC1, what a compiled regex_t starts with
+constexpr int kRegNoMatch = 1, kRegBadPat = 2, kRegEspace = 12, kRegInvArg = 16;
+
+int reg_error_of(std::regex_constants::error_type e) {
+    using namespace std::regex_constants;
+    if (e == error_collate) return 3;
+    if (e == error_ctype) return 4;
+    if (e == error_escape) return 5;
+    if (e == error_backref) return 6;
+    if (e == error_brack) return 7;
+    if (e == error_paren) return 8;
+    if (e == error_brace) return 9;
+    if (e == error_badbrace) return 10;
+    if (e == error_range) return 11;
+    if (e == error_badrepeat) return 13;
+    if (e == error_space || e == error_complexity || e == error_stack) return kRegEspace;
+    return kRegBadPat;
+}
+
+// cflags: REG_EXTENDED 1, REG_ICASE 2, REG_NOSUB 4, REG_NEWLINE 8, REG_NOSPEC 16, REG_PEND 32.
+WINAPK_GUEST_ABI int g_regcomp(GuestRegex* preg, const char* pattern, int cflags) {
+    if ((cflags & 1) && (cflags & 16)) return kRegInvArg;
+    std::string text = (cflags & 32) ? std::string(pattern, preg->endp) : std::string(pattern);
+    if (cflags & 16) {  // REG_NOSPEC: the pattern is a plain string
+        std::string plain;
+        for (const char c : text) {
+            if (std::strchr("\\[]*.^$", c)) plain += '\\';
+            plain += c;
+        }
+        text.swap(plain);
+    }
+    auto flags = (cflags & 1) ? std::regex::extended : std::regex::basic;
+    if (cflags & 2) flags |= std::regex::icase;
+    if (cflags & 4) flags |= std::regex::nosubs;
+    auto* compiled = new CompiledRegex;
+    try {
+        compiled->re.assign(text, flags);
+    } catch (const std::regex_error& e) {
+        delete compiled;
+        return reg_error_of(e.code());
+    } catch (const std::bad_alloc&) {
+        delete compiled;
+        return kRegEspace;
+    }
+    compiled->nosub = (cflags & 4) != 0;
+    compiled->newline = (cflags & 8) != 0;
+    preg->magic = kRegMagic;
+    preg->nsub = compiled->re.mark_count();
+    preg->guts = compiled;
     return 0;
 }
 
-// iconv: iconv_open's failure is (iconv_t)-1 with EINVAL, "this conversion is not available". The
-// fallback's 0 was a valid descriptor, and iconv's 0 "everything converted" with the input untouched:
-// a caller that converts until its input is used up never finished.
-// TODO(iconv): UTF-8, UTF-16 and UTF-32 as Bionic has them (MultiByteToWideChar covers the rest).
-WINAPK_GUEST_ABI void* g_iconv_open(const char* to, const char* from) {
-    static std::atomic<int> reported{0};
-    if (reported.fetch_add(1) < 5) {  // a few pairs tell more than one; a caller that retries must not flood
-        std::fprintf(stderr, "[win.apk] iconv_open(\"%s\", \"%s\"): iconv is not implemented yet; the call fails "
-                             "with EINVAL\n", to ? to : "", from ? from : "");
-        std::fflush(stderr);
+// eflags: REG_NOTBOL 1, REG_NOTEOL 2, REG_STARTEND 4 (the string is pmatch[0]'s range).
+WINAPK_GUEST_ABI int g_regexec(const GuestRegex* preg, const char* string, size_t nmatch, GuestRegmatch* pmatch,
+                               int eflags) {
+    if (!preg || preg->magic != kRegMagic || !preg->guts) return 2;
+    const auto* compiled = static_cast<const CompiledRegex*>(preg->guts);
+    const char* first = string;
+    const char* last;
+    if (eflags & 4) {
+        if (!pmatch || pmatch[0].eo < pmatch[0].so) return kRegInvArg;
+        first = string + pmatch[0].so;
+        last = string + pmatch[0].eo;
+    } else {
+        last = string + std::strlen(string);
     }
-    *guest_errno() = kEINVAL;
-    return reinterpret_cast<void*>(~uintptr_t{0});
+    if (compiled->nosub) nmatch = 0;
+    std::cmatch found;
+    bool matched = false;
+    try {
+        // REG_NEWLINE: ^ and $ also match at a newline and no '.' or bracket crosses one, so each
+        // line is searched as a string of its own.
+        for (const char* line = first;;) {
+            const char* end = compiled->newline ? std::find(line, last, '\n') : last;
+            auto flags = std::regex_constants::match_default;
+            if ((eflags & 1) && line == first) flags |= std::regex_constants::match_not_bol;
+            if ((eflags & 2) && end == last) flags |= std::regex_constants::match_not_eol;
+            if (std::regex_search(line, end, found, compiled->re, flags)) {
+                matched = true;
+                break;
+            }
+            if (end == last) break;
+            line = end + 1;
+        }
+    } catch (const std::regex_error&) {
+        return kRegEspace;
+    } catch (const std::bad_alloc&) {
+        return kRegEspace;
+    }
+    if (!matched) return kRegNoMatch;
+    for (size_t i = 0; i < nmatch; ++i) {
+        const bool has = i < found.size() && found[i].matched;
+        pmatch[i].so = has ? found[i].first - string : -1;
+        pmatch[i].eo = has ? found[i].second - string : -1;
+    }
+    return 0;
 }
-WINAPK_GUEST_ABI int64_t g_iconv() { return *guest_errno() = kEBADF, -1; }  // iconv, iconv_close: no such descriptor
 
-// POSIX regular expressions: regcomp fails with REG_ESPACE (12). The fallback's 0 was "compiled", and
-// regexec's 0 "matches", for every pattern and every string.
-// TODO(regex): regcomp/regexec over Bionic's regex_t (re_nsub at offset 8) -- std::regex has the POSIX
-// basic and extended grammars.
-WINAPK_GUEST_ABI int g_regcomp() {
-    static std::atomic<bool> said{false};
-    say_once(said, "regcomp()", "POSIX regular expressions are not implemented yet; the call fails with REG_ESPACE");
-    return 12;
-}
-WINAPK_GUEST_ABI int g_regexec() { return 1; }  // REG_NOMATCH
-WINAPK_GUEST_ABI size_t g_regerror(int, const void*, char* buf, size_t size) {
-    static const char kText[] = "regular expressions are not implemented";
+// Bionic's texts (Spencer's regerror). The length the whole text needs, with its NUL.
+WINAPK_GUEST_ABI size_t g_regerror(int code, const GuestRegex*, char* buf, size_t size) {
+    static const char* const kTexts[] = {
+        "*** unknown regexp error code ***",
+        "regexec() failed to match",
+        "invalid regular expression",
+        "invalid collating element",
+        "invalid character class",
+        "trailing backslash (\\)",
+        "invalid backreference number",
+        "brackets ([ ]) not balanced",
+        "parentheses not balanced",
+        "braces not balanced",
+        "invalid repetition count(s)",
+        "invalid character range",
+        "out of memory",
+        "repetition-operator operand invalid",
+        "empty (sub)expression",
+        "\"can't happen\" -- you found a bug",
+        "invalid argument to regex routine",
+        "illegal byte sequence",
+    };
+    const char* text = kTexts[code >= 1 && code <= 17 ? code : 0];
     if (buf && size) {
-        std::strncpy(buf, kText, size - 1);
+        std::strncpy(buf, text, size - 1);
         buf[size - 1] = '\0';
     }
-    return sizeof(kText);
+    return std::strlen(text) + 1;
 }
-WINAPK_GUEST_ABI void g_regfree(void*) {}
+WINAPK_GUEST_ABI void g_regfree(GuestRegex* preg) {
+    if (!preg || preg->magic != kRegMagic) return;
+    delete static_cast<CompiledRegex*>(preg->guts);
+    preg->magic = 0;
+    preg->guts = nullptr;
+}
 
 // ---- what popular apps import that nothing answered -----------------------------------------
 // Each of these went to the loader's missing-function stub, which returns 0: a quotient of 0
@@ -2625,7 +3399,7 @@ struct GuestDiv { int quot, rem; };
 struct GuestLDiv { int64_t quot, rem; };
 WINAPK_GUEST_ABI GuestDiv g_div(int a, int b) { return {a / b, a % b}; }
 WINAPK_GUEST_ABI GuestLDiv g_ldiv(int64_t a, int64_t b) { return {a / b, a % b}; }
-WINAPK_GUEST_ABI int m_ilogbf(float x) { return std::ilogb(x); }
+WINAPK_GUEST_ABI int m_ilogbf(float x) { return ilogb_of(x); }
 
 // asctime's fixed form, "Thu Jan  1 00:00:00 1970\n" (26 bytes with the NUL).
 WINAPK_GUEST_ABI char* g_asctime_r(const GuestTm* g, char* buf) {
@@ -2730,7 +3504,19 @@ WINAPK_GUEST_ABI int g_sched_getparam(int, int* param) {
 // The process's name, as an app process has it.
 const char kProgname[] = "app_process64";
 const char* g_progname_var = kProgname;  // __progname
-WINAPK_GUEST_ABI const char* g_getprogname() { return kProgname; }
+WINAPK_GUEST_ABI const char* g_getprogname() { return g_progname_var; }
+// setprogname as Bionic's: the name's last path component, kept by reference.
+WINAPK_GUEST_ABI void g_setprogname(const char* name) {
+    const char* slash = std::strrchr(name, '/');
+    g_progname_var = slash ? slash + 1 : name;
+}
+// getloadavg: Bionic scales sysinfo's loads; Windows keeps no load average, so sysinfo's are 0.
+WINAPK_GUEST_ABI int g_getloadavg(double* averages, int n) {
+    if (n < 0) return -1;
+    if (n > 3) n = 3;
+    for (int i = 0; i < n; ++i) averages[i] = 0.0;
+    return n;
+}
 
 // Signal names: sys_signame[SIGSEGV] is "segv", sys_siglist and strsignal give the description.
 const char* kSigNames[65] = {
@@ -2744,11 +3530,15 @@ const char* kSigList[65] = {
     "Stopped (tty input)", "Stopped (tty output)", "Urgent I/O condition", "CPU time limit exceeded",
     "File size limit exceeded", "Virtual timer expired", "Profiling timer expired", "Window size changed",
     "I/O possible", "Power failure", "Bad system call"};
+WINAPK_GUEST_ABI int g_sigrtmin();
+// Bionic's strsignal: a real-time signal is numbered from __libc_current_sigrtmin(), and one below
+// it (Bionic's own reserved ones) is unknown like any other.
 WINAPK_GUEST_ABI char* g_strsignal(int sig) {
     static thread_local char buf[40];
     if (sig >= 1 && sig < 32) return const_cast<char*>(kSigList[sig]);
-    std::snprintf(buf, sizeof buf, sig >= 32 && sig <= 64 ? "Real-time signal %d" : "Unknown signal %d",
-                  sig >= 32 && sig <= 64 ? sig - 32 : sig);
+    const bool real_time = sig >= g_sigrtmin() && sig <= 64;
+    std::snprintf(buf, sizeof buf, real_time ? "Real-time signal %d" : "Unknown signal %d",
+                  real_time ? sig - g_sigrtmin() : sig);
     return buf;
 }
 
@@ -2804,12 +3594,109 @@ WINAPK_GUEST_ABI glong g_ptrace(int request, int pid, void*, void*) {
     return *guest_errno() = kESRCH, -1;
 }
 WINAPK_GUEST_ABI int g_setsid() { return static_cast<int>(GetCurrentProcessId()); }
+// The app's process leads its own group and session, as setsid above made it; Win.apk keeps no
+// other process's.
+WINAPK_GUEST_ABI int g_getpgid(int pid) {
+    if (pid != 0 && static_cast<DWORD>(pid) != GetCurrentProcessId()) return *guest_errno() = kESRCH, -1;
+    return static_cast<int>(GetCurrentProcessId());
+}
+WINAPK_GUEST_ABI int g_getpgrp() { return g_getpgid(0); }
+// uname's domain name, "(none)" on a phone.
+WINAPK_GUEST_ABI int g_getdomainname(char* name, size_t size) {
+    static const char kNone[] = "(none)";
+    if (size < sizeof(kNone)) return *guest_errno() = kEINVAL, -1;
+    std::memcpy(name, kNone, sizeof(kNone));
+    return 0;
+}
+// System V semaphores and message queues: ENOSYS, as shared memory above.
+WINAPK_GUEST_ABI int64_t g_sysv_ipc() {
+    static std::atomic<bool> said{false};
+    say_once(said, "semget()/msgget()", "System V IPC does not exist on Android; the call fails with ENOSYS");
+    return *guest_errno() = kENOSYS, -1;
+}
+// What a kernel older than the call answers, and its callers fall back on: pidfd_open (5.3) and
+// close_range (5.9), whose descriptors here are the host's own as well.
+WINAPK_GUEST_ABI int g_newer_kernel() { return *guest_errno() = kENOSYS, -1; }
+// adjtimex and clock_adjtime read the clock's state (modes 0): a clock in step, TIME_OK. Changing it
+// is root's.
+WINAPK_GUEST_ABI int g_adjtimex(void* tx) {
+    if (!tx) return *guest_errno() = kEFAULT, -1;
+    if (*static_cast<uint32_t*>(tx) != 0) return *guest_errno() = kEPERM, -1;
+    std::memset(tx, 0, 208);  // struct timex
+    return 0;
+}
+WINAPK_GUEST_ABI int g_clock_adjtime(int clock, void* tx) {
+    if (clock != 0) return *guest_errno() = kEINVAL, -1;
+    return g_adjtimex(tx);
+}
+// capget: an app holds no capability. Version 3's two 12-byte sets when the header asks for it.
+WINAPK_GUEST_ABI int g_capget(uint32_t* header, uint32_t* data) {
+    if (!header) return *guest_errno() = kEFAULT, -1;
+    if (header[1] != 0 && header[1] != GetCurrentProcessId()) return *guest_errno() = kESRCH, -1;
+    const bool v3 = header[0] == 0x20080522u, v1 = header[0] == 0x19980330u, v2 = header[0] == 0x20071026u;
+    if (!v1 && !v2 && !v3) {  // the kernel names the version it prefers
+        header[0] = 0x20080522u;
+        return *guest_errno() = kEINVAL, -1;
+    }
+    if (data) std::memset(data, 0, (v1 ? 1 : 2) * 12);
+    return 0;
+}
+// personality: PER_LINUX (0), which is also the answer to "what is it" (0xffffffff).
+WINAPK_GUEST_ABI int g_personality(unsigned long persona) {
+    if (persona != 0 && persona != 0xffffffffu) return *guest_errno() = kEINVAL, -1;
+    return 0;
+}
+// process_vm_readv and writev on the app's own process: memory copied between the two lists.
+struct GuestIovec {
+    char* base;
+    size_t len;
+};
+int64_t process_vm_copy(int pid, const GuestIovec* to, glong to_count, const GuestIovec* from, glong from_count) {
+    if (static_cast<DWORD>(pid) != GetCurrentProcessId()) return *guest_errno() = kESRCH, -1;
+    int64_t copied = 0;
+    size_t used = 0;  // of to[t]
+    glong t = 0;
+    for (glong f = 0; f < from_count; ++f) {
+        for (size_t done = 0; done < from[f].len;) {
+            while (t < to_count && used == to[t].len) ++t, used = 0;
+            if (t == to_count) return copied;
+            const size_t n = std::min(from[f].len - done, to[t].len - used);
+            std::memcpy(to[t].base + used, from[f].base + done, n);
+            done += n, used += n, copied += static_cast<int64_t>(n);
+        }
+    }
+    return copied;
+}
+WINAPK_GUEST_ABI int64_t g_process_vm_readv(int pid, const GuestIovec* local, glong local_count,
+                                            const GuestIovec* remote, glong remote_count, gulong) {
+    return process_vm_copy(pid, local, local_count, remote, remote_count);
+}
+WINAPK_GUEST_ABI int64_t g_process_vm_writev(int pid, const GuestIovec* local, glong local_count,
+                                             const GuestIovec* remote, glong remote_count, gulong) {
+    return process_vm_copy(pid, remote, remote_count, local, local_count);
+}
+// ctermid: the controlling terminal's name, whether or not there is one.
+WINAPK_GUEST_ABI char* g_ctermid(char* buf) {
+    static char own[16];
+    return std::strcpy(buf ? buf : own, "/dev/tty");
+}
+// CPU_ALLOC and CPU_FREE: a set of `count` CPUs, in 64-bit words.
+WINAPK_GUEST_ABI void* g_sched_cpualloc(size_t count) { return std::malloc(((count + 63) / 64) * 8); }
+WINAPK_GUEST_ABI void g_sched_cpufree(void* set) { std::free(set); }
 // syslog(3): not written anywhere (Bionic's goes to logcat; an app's own lines reach the log through liblog).
 WINAPK_GUEST_ABI void g_void0() {}
 // vsyslog is its own function, not g_void0: the arm64 bridge converts the va_list of a function it knows by
 // address, and with vsyslog on g_void0 it read every no-op call's third argument as one (openlog("libc++abi",
 // 0, 0) in libc++abi's abort path: a read of 0x18, a crash in the host instead of the abort).
 WINAPK_GUEST_ABI void g_vsyslog(int, const char*, void*) {}
+// setlogmask, as Bionic keeps it: the mask of priorities syslog logs, 0xff at first; 0 only asks.
+// (syslog itself writes nothing here yet.)
+WINAPK_GUEST_ABI int g_setlogmask(int new_mask) {
+    static std::atomic<int> mask{0xff};
+    const int old = mask.load();
+    if (new_mask != 0) mask.store(new_mask);
+    return old;
+}
 WINAPK_GUEST_ABI void g_android_set_abort_message(const char* message) { set_abort_message(message); }
 // The real-time signals an app may use: Bionic keeps the first four for itself (32..35).
 WINAPK_GUEST_ABI int g_sigrtmin() { return 36; }
@@ -2862,6 +3749,46 @@ WINAPK_GUEST_ABI int g_mincore(void* addr, size_t len, unsigned char* vec) {
 }
 
 
+// ---- <utmp.h>: Android keeps no utmp file; Bionic's functions do nothing, and so do these ------
+WINAPK_GUEST_ABI void* g_getutent() { return nullptr; }
+WINAPK_GUEST_ABI void* g_pututline(const void*) { return nullptr; }
+WINAPK_GUEST_ABI int g_utmpname(const char*) { return -1; }
+// getlogin: the name of the user the process runs as, as Bionic takes it from getpwuid.
+WINAPK_GUEST_ABI char* g_getlogin() {
+    GuestPasswd* pw = g_getpwuid(g_getuid());
+    return pw ? pw->pw_name : nullptr;
+}
+WINAPK_GUEST_ABI int g_getlogin_r(char* buf, size_t size) {
+    const char* name = g_getlogin();
+    if (!name) return 6;  // ENXIO
+    if (std::strlen(name) + 1 > size) return kERANGE;
+    std::strcpy(buf, name);
+    return 0;
+}
+// ---- <termios.h>'s speed and raw-mode functions, which only edit the struct ---------------------
+// Linux's termios: four 32-bit flag words, the line discipline byte, then c_cc.
+struct GuestTermios {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    unsigned char c_line;
+    unsigned char c_cc[19];
+};
+constexpr uint32_t kCbaud = 0x100f;
+WINAPK_GUEST_ABI uint32_t g_cfgetspeed(const GuestTermios* t) { return t->c_cflag & kCbaud; }
+WINAPK_GUEST_ABI int g_cfsetspeed(GuestTermios* t, uint32_t speed) {
+    if (speed & ~kCbaud) return *guest_errno() = kEINVAL, -1;
+    t->c_cflag = (t->c_cflag & ~kCbaud) | speed;
+    return 0;
+}
+WINAPK_GUEST_ABI void g_cfmakeraw(GuestTermios* t) {
+    t->c_iflag &= ~(0x1u | 0x2u | 0x8u | 0x20u | 0x40u | 0x80u | 0x100u | 0x400u);  // IGNBRK ... IXON
+    t->c_oflag &= ~0x1u;                                                            // OPOST
+    t->c_lflag &= ~(0x8u | 0x40u | 0x2u | 0x1u | 0x8000u);                          // ECHO ECHONL ICANON ISIG IEXTEN
+    t->c_cflag &= ~(0x30u | 0x100u);                                                // CSIZE PARENB
+    t->c_cflag |= 0x30u;                                                            // CS8
+    t->c_cc[6] = 1;                                                                 // VMIN
+    t->c_cc[5] = 0;                                                                 // VTIME
+}
+
 const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("div", g_div),
     WINAPK_SHIM("ldiv", g_ldiv),
@@ -2880,6 +3807,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("sched_getparam", g_sched_getparam),
     WINAPK_SHIM("__progname", g_progname_var),
     WINAPK_SHIM("getprogname", g_getprogname),
+    WINAPK_SHIM("setprogname", g_setprogname),
+    WINAPK_SHIM("getloadavg", g_getloadavg),
     WINAPK_SHIM("sys_signame", kSigNames),
     WINAPK_SHIM("sys_siglist", kSigList),
     WINAPK_SHIM("strsignal", g_strsignal),
@@ -2887,12 +3816,42 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__system_property_find_nth", g_property_find_nth),
     WINAPK_SHIM("ptrace", g_ptrace),
     WINAPK_SHIM("setsid", g_setsid),
+    WINAPK_SHIM("getpgid", g_getpgid),
+    WINAPK_SHIM("getsid", g_getpgid),
+    WINAPK_SHIM("getpgrp", g_getpgrp),
+    WINAPK_SHIM("getdomainname", g_getdomainname),
+    WINAPK_SHIM("setdomainname", g_root_only),
+    WINAPK_SHIM("semget", g_sysv_ipc),
+    WINAPK_SHIM("semctl", g_sysv_ipc),
+    WINAPK_SHIM("semop", g_sysv_ipc),
+    WINAPK_SHIM("semtimedop", g_sysv_ipc),
+    WINAPK_SHIM("msgget", g_sysv_ipc),
+    WINAPK_SHIM("msgctl", g_sysv_ipc),
+    WINAPK_SHIM("msgsnd", g_sysv_ipc),
+    WINAPK_SHIM("msgrcv", g_sysv_ipc),
+    WINAPK_SHIM("pidfd_open", g_newer_kernel),
+    WINAPK_SHIM("pidfd_getfd", g_newer_kernel),
+    WINAPK_SHIM("pidfd_send_signal", g_newer_kernel),
+    WINAPK_SHIM("close_range", g_newer_kernel),
+    WINAPK_SHIM("capget", g_capget),
+    WINAPK_SHIM("capset", g_root_only),
+    WINAPK_SHIM("personality", g_personality),
+    WINAPK_SHIM("process_vm_readv", g_process_vm_readv),
+    WINAPK_SHIM("process_vm_writev", g_process_vm_writev),
+    WINAPK_SHIM("ctermid", g_ctermid),
+    WINAPK_SHIM("__sched_cpualloc", g_sched_cpualloc),
+    WINAPK_SHIM("__sched_cpufree", g_sched_cpufree),
+    WINAPK_SHIM("res_init", g_ok0),
+    WINAPK_SHIM("quotactl", g_root_only),
+    WINAPK_SHIM("adjtimex", g_adjtimex),
+    WINAPK_SHIM("clock_adjtime", g_clock_adjtime),
     WINAPK_SHIM("setpgid", g_ok0),
     WINAPK_SHIM("killpg", g_ok0),
     WINAPK_SHIM("nice", g_ok0),
     WINAPK_SHIM("setuid", g_ok0),
     WINAPK_SHIM("setgid", g_ok0),
     WINAPK_SHIM("posix_fadvise", g_ok0),
+    WINAPK_SHIM("posix_fadvise64", g_ok0),
     WINAPK_SHIM("posix_madvise", g_ok0),
     WINAPK_SHIM("__register_atfork", g_ok0),  // no fork here (fork fails), so no handler ever runs
     WINAPK_SHIM("mincore", g_mincore),
@@ -2902,8 +3861,15 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("closelog", g_void0),
     WINAPK_SHIM("syslog", g_void0),
     WINAPK_SHIM("vsyslog", g_vsyslog),
+    WINAPK_SHIM("setlogmask", g_setlogmask),
     WINAPK_SHIM("android_set_abort_message", g_android_set_abort_message),
     WINAPK_SHIM("tsearch", g_tsearch),
+    WINAPK_SHIM("hcreate", g_hcreate),
+    WINAPK_SHIM("hdestroy", g_hdestroy),
+    WINAPK_SHIM("hsearch", g_hsearch),
+    WINAPK_SHIM("hcreate_r", g_hcreate_r),
+    WINAPK_SHIM("hdestroy_r", g_hdestroy_r),
+    WINAPK_SHIM("hsearch_r", g_hsearch_r),
     WINAPK_SHIM("tfind", g_tfind),
     WINAPK_SHIM("tdelete", g_tdelete),
     WINAPK_SHIM("twalk", g_twalk),
@@ -2912,17 +3878,36 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("sched_get_priority_min", g_sched_get_priority_min),
     WINAPK_SHIM("sched_get_priority_max", g_sched_get_priority_max),
     WINAPK_SHIM("getpwuid_r", g_getpwuid_r),
-    WINAPK_SHIM("getpwnam_r", g_no_such_entry),
-    WINAPK_SHIM("getgrnam_r", g_no_such_entry),
-    WINAPK_SHIM("getgrgid_r", g_no_such_entry),
+    WINAPK_SHIM("getpwnam_r", g_getpwnam_r),
+    WINAPK_SHIM("getgrnam_r", g_getgrnam_r),
+    WINAPK_SHIM("getgrgid_r", g_getgrgid_r),
+    WINAPK_SHIM("getpwnam", g_getpwnam),
+    WINAPK_SHIM("getgrnam", g_getgrnam),
+    WINAPK_SHIM("getgrgid", g_getgrgid),
+    WINAPK_SHIM("getgrouplist", g_getgrouplist),
     WINAPK_SHIM("getpwuid", g_getpwuid),
+    WINAPK_SHIM("getlogin", g_getlogin),
+    WINAPK_SHIM("getlogin_r", g_getlogin_r),
+    WINAPK_SHIM("getutent", g_getutent),
+    WINAPK_SHIM("pututline", g_pututline),
+    WINAPK_SHIM("utmpname", g_utmpname),
+    WINAPK_SHIM("setutent", g_void0),
+    WINAPK_SHIM("endutent", g_void0),
+    WINAPK_SHIM("cfgetispeed", g_cfgetspeed),
+    WINAPK_SHIM("cfgetospeed", g_cfgetspeed),
+    WINAPK_SHIM("cfsetispeed", g_cfsetspeed),
+    WINAPK_SHIM("cfsetospeed", g_cfsetspeed),
+    WINAPK_SHIM("cfsetspeed", g_cfsetspeed),
+    WINAPK_SHIM("cfmakeraw", g_cfmakeraw),
     WINAPK_SHIM("clock_gettime", g_clock_gettime),
+    WINAPK_SHIM("timespec_get", g_timespec_get),
     WINAPK_SHIM("clock_getres", g_clock_getres),
     WINAPK_SHIM("gettimeofday", g_gettimeofday),
     WINAPK_SHIM("time", g_time),
     WINAPK_SHIM("difftime", g_difftime),
     WINAPK_SHIM("clock", g_clock),
     WINAPK_SHIM("nanosleep", g_nanosleep),
+    WINAPK_SHIM("thrd_sleep", g_thrd_sleep),
     WINAPK_SHIM("clock_nanosleep", g_clock_nanosleep),
     WINAPK_SHIM("usleep", g_usleep),
     WINAPK_SHIM("sleep", g_sleep),
@@ -2953,6 +3938,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("android_get_device_api_level", g_get_device_api_level),
     WINAPK_SHIM("syscall", g_syscall),
     WINAPK_SHIM("strftime_l", g_strftime),
+    WINAPK_SHIM("wcsftime", g_wcsftime),
+    WINAPK_SHIM("wcsftime_l", g_wcsftime),
     WINAPK_SHIM("strptime", g_strptime),
     WINAPK_SHIM("strptime_l", g_strptime),
     {"timezone", &g_timezone},
@@ -2994,7 +3981,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("swapon", g_root_only),
     WINAPK_SHIM("swapoff", g_root_only),
     WINAPK_SHIM("settimeofday", g_root_only),
-    WINAPK_SHIM("clock_settime", g_root_only),
+    WINAPK_SHIM("clock_settime", g_clock_settime),
+    WINAPK_SHIM("clock_getcpuclockid", g_clock_getcpuclockid),
     WINAPK_SHIM("sethostname", g_root_only),
     WINAPK_SHIM("getxattr", g_no_xattr),
     WINAPK_SHIM("lgetxattr", g_no_xattr),
@@ -3009,9 +3997,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("lremovexattr", g_no_xattr),
     WINAPK_SHIM("fremovexattr", g_no_xattr),
     WINAPK_SHIM("sysinfo", g_sysinfo),
-    WINAPK_SHIM("iconv_open", g_iconv_open),
-    WINAPK_SHIM("iconv", g_iconv),
-    WINAPK_SHIM("iconv_close", g_iconv),
     WINAPK_SHIM("regcomp", g_regcomp),
     WINAPK_SHIM("regexec", g_regexec),
     WINAPK_SHIM("regerror", g_regerror),
@@ -3031,6 +4016,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("prlimit64", g_prlimit),
     WINAPK_SHIM("sysconf", g_sysconf),
     WINAPK_SHIM("getpagesize", g_getpagesize),
+    WINAPK_SHIM("get_nprocs", g_get_nprocs),
+    WINAPK_SHIM("get_nprocs_conf", g_get_nprocs),
+    WINAPK_SHIM("get_phys_pages", g_get_phys_pages),
+    WINAPK_SHIM("get_avphys_pages", g_get_avphys_pages),
     WINAPK_SHIM("uname", g_uname),
     WINAPK_SHIM("getauxval", g_getauxval),
     {"__stack_chk_guard", &g_stack_chk_guard},
@@ -3116,6 +4105,163 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("lrintl", m_lrintl),
     WINAPK_SHIM("llrintl", m_llrintl),
     WINAPK_SHIM("ilogb", m_ilogb),
+    WINAPK_SHIM("cacos", c_cacos),
+    WINAPK_SHIM("cacosf", c_cacosf),
+    WINAPK_SHIM("cacosl", c_cacosl),
+    WINAPK_SHIM("casin", c_casin),
+    WINAPK_SHIM("casinf", c_casinf),
+    WINAPK_SHIM("casinl", c_casinl),
+    WINAPK_SHIM("catan", c_catan),
+    WINAPK_SHIM("catanf", c_catanf),
+    WINAPK_SHIM("catanl", c_catanl),
+    WINAPK_SHIM("cacosh", c_cacosh),
+    WINAPK_SHIM("cacoshf", c_cacoshf),
+    WINAPK_SHIM("cacoshl", c_cacoshl),
+    WINAPK_SHIM("casinh", c_casinh),
+    WINAPK_SHIM("casinhf", c_casinhf),
+    WINAPK_SHIM("casinhl", c_casinhl),
+    WINAPK_SHIM("catanh", c_catanh),
+    WINAPK_SHIM("catanhf", c_catanhf),
+    WINAPK_SHIM("catanhl", c_catanhl),
+    WINAPK_SHIM("ccos", c_ccos),
+    WINAPK_SHIM("ccosf", c_ccosf),
+    WINAPK_SHIM("ccosl", c_ccosl),
+    WINAPK_SHIM("csin", c_csin),
+    WINAPK_SHIM("csinf", c_csinf),
+    WINAPK_SHIM("csinl", c_csinl),
+    WINAPK_SHIM("ctan", c_ctan),
+    WINAPK_SHIM("ctanf", c_ctanf),
+    WINAPK_SHIM("ctanl", c_ctanl),
+    WINAPK_SHIM("ccosh", c_ccosh),
+    WINAPK_SHIM("ccoshf", c_ccoshf),
+    WINAPK_SHIM("ccoshl", c_ccoshl),
+    WINAPK_SHIM("csinh", c_csinh),
+    WINAPK_SHIM("csinhf", c_csinhf),
+    WINAPK_SHIM("csinhl", c_csinhl),
+    WINAPK_SHIM("ctanh", c_ctanh),
+    WINAPK_SHIM("ctanhf", c_ctanhf),
+    WINAPK_SHIM("ctanhl", c_ctanhl),
+    WINAPK_SHIM("cexp", c_cexp),
+    WINAPK_SHIM("cexpf", c_cexpf),
+    WINAPK_SHIM("cexpl", c_cexpl),
+    WINAPK_SHIM("clog", c_clog),
+    WINAPK_SHIM("clogf", c_clogf),
+    WINAPK_SHIM("clogl", c_clogl),
+    WINAPK_SHIM("csqrt", c_csqrt),
+    WINAPK_SHIM("csqrtf", c_csqrtf),
+    WINAPK_SHIM("csqrtl", c_csqrtl),
+    WINAPK_SHIM("cproj", c_cproj),
+    WINAPK_SHIM("cprojf", c_cprojf),
+    WINAPK_SHIM("cprojl", c_cprojl),
+    WINAPK_SHIM("cpow", c_cpow),
+    WINAPK_SHIM("cpowf", c_cpowf),
+    WINAPK_SHIM("cpowl", c_cpowl),
+    WINAPK_SHIM("cabs", c_cabs),
+    WINAPK_SHIM("cabsf", c_cabsf),
+    WINAPK_SHIM("cabsl", c_cabsl),
+    WINAPK_SHIM("carg", c_carg),
+    WINAPK_SHIM("cargf", c_cargf),
+    WINAPK_SHIM("cargl", c_cargl),
+    WINAPK_SHIM("fpclassifyl", m_fpclassifyl),
+    WINAPK_SHIM("isfinitef", m_isfinitef),
+    WINAPK_SHIM("isfinitel", m_isfinitel),
+    WINAPK_SHIM("isinfl", m_isinfl),
+    WINAPK_SHIM("isnanl", m_isnanl),
+    WINAPK_SHIM("isnormalf", m_isnormalf),
+    WINAPK_SHIM("isnormall", m_isnormall),
+    WINAPK_SHIM("lgamma_r", m_lgamma_r),
+    WINAPK_SHIM("lgammaf_r", m_lgammaf_r),
+    WINAPK_SHIM("gamma", m_gamma),
+    WINAPK_SHIM("gammaf", m_gammaf),
+    WINAPK_SHIM("j0", m_j0),
+    WINAPK_SHIM("j1", m_j1),
+    WINAPK_SHIM("jn", m_jn),
+    WINAPK_SHIM("y0", m_y0),
+    WINAPK_SHIM("y1", m_y1),
+    WINAPK_SHIM("yn", m_yn),
+    WINAPK_SHIM("j0f", m_j0f),
+    WINAPK_SHIM("j1f", m_j1f),
+    WINAPK_SHIM("jnf", m_jnf),
+    WINAPK_SHIM("y0f", m_y0f),
+    WINAPK_SHIM("y1f", m_y1f),
+    WINAPK_SHIM("ynf", m_ynf),
+    WINAPK_SHIM("remquo", m_remquo),
+    WINAPK_SHIM("remquof", m_remquof),
+    WINAPK_SHIM("scalbln", m_scalbln),
+    WINAPK_SHIM("scalblnf", m_scalblnf),
+    WINAPK_SHIM("scalb", m_scalb),
+    WINAPK_SHIM("scalbf", m_scalbf),
+    WINAPK_SHIM("significand", m_significand),
+    WINAPK_SHIM("significandf", m_significandf),
+    WINAPK_SHIM("nexttoward", m_nexttoward),
+    WINAPK_SHIM("nexttowardf", m_nexttowardf),
+    WINAPK_SHIM("acosl", m_acosl),
+    WINAPK_SHIM("asinl", m_asinl),
+    WINAPK_SHIM("acoshl", m_acoshl),
+    WINAPK_SHIM("asinhl", m_asinhl),
+    WINAPK_SHIM("atanhl", m_atanhl),
+    WINAPK_SHIM("sinhl", m_sinhl),
+    WINAPK_SHIM("coshl", m_coshl),
+    WINAPK_SHIM("tanhl", m_tanhl),
+    WINAPK_SHIM("cbrtl", m_cbrtl),
+    WINAPK_SHIM("erfl", m_erfl),
+    WINAPK_SHIM("erfcl", m_erfcl),
+    WINAPK_SHIM("expm1l", m_expm1l),
+    WINAPK_SHIM("log1pl", m_log1pl),
+    WINAPK_SHIM("logbl", m_logbl),
+    WINAPK_SHIM("nearbyintl", m_nearbyintl),
+    WINAPK_SHIM("rintl", m_rintl),
+    WINAPK_SHIM("tgammal", m_tgammal),
+    WINAPK_SHIM("lgammal", m_lgammal),
+    WINAPK_SHIM("fdiml", m_fdiml),
+    WINAPK_SHIM("hypotl", m_hypotl),
+    WINAPK_SHIM("remainderl", m_remainderl),
+    WINAPK_SHIM("nanl", m_nanl),
+    WINAPK_SHIM("fmaxl", m_fmaxl),
+    WINAPK_SHIM("copysignl", m_copysignl),
+    WINAPK_SHIM("fmal", m_fmal),
+    WINAPK_SHIM("finitef", m_finitef),
+    WINAPK_SHIM("creal", c_creal),
+    WINAPK_SHIM("crealf", c_crealf),
+    WINAPK_SHIM("creall", c_creall),
+    WINAPK_SHIM("cimag", c_cimag),
+    WINAPK_SHIM("cimagf", c_cimagf),
+    WINAPK_SHIM("cimagl", c_cimagl),
+    WINAPK_SHIM("conj", c_conj),
+    WINAPK_SHIM("conjf", c_conjf),
+    WINAPK_SHIM("conjl", c_conjl),
+    WINAPK_SHIM("fminl", m_fminl),
+    WINAPK_SHIM("nextafterl", m_nextafterl),
+    WINAPK_SHIM("frexpl", m_frexpl),
+    WINAPK_SHIM("modfl", m_modfl),
+    WINAPK_SHIM("scalbnl", m_scalbnl),
+    WINAPK_SHIM("scalblnl", m_scalblnl),
+    WINAPK_SHIM("ilogbl", m_ilogbl),
+    WINAPK_SHIM("significandl", m_significandl),
+    WINAPK_SHIM("remquol", m_remquol),
+    WINAPK_SHIM("sincosl", m_sincosl),
+    WINAPK_SHIM("lgammal_r", m_lgammal_r),
+    WINAPK_SHIM("__fpclassify", m_fpclassify),
+    WINAPK_SHIM("__fpclassifyd", m_fpclassify),
+    WINAPK_SHIM("__fpclassifyf", m_fpclassifyf),
+    WINAPK_SHIM("__fpclassifyl", m_fpclassifyl),
+    WINAPK_SHIM("__isfinitef", m_isfinitef),
+    WINAPK_SHIM("__isfinitel", m_isfinitel),
+    WINAPK_SHIM("__isinff", m_isinff),
+    WINAPK_SHIM("__isinfl", m_isinfl),
+    WINAPK_SHIM("__isnanf", m_isnanf),
+    WINAPK_SHIM("__isnanl", m_isnanl),
+    WINAPK_SHIM("__isnormal", m_isnormal),
+    WINAPK_SHIM("__isnormalf", m_isnormalf),
+    WINAPK_SHIM("__isnormall", m_isnormall),
+    WINAPK_SHIM("__signbit", m_signbit),
+    WINAPK_SHIM("__signbitf", m_signbitf),
+    WINAPK_SHIM("__signbitl", m_signbitl),
+    WINAPK_SHIM("drem", m_remainder),
+    WINAPK_SHIM("dremf", m_remainderf),
+    WINAPK_SHIM("gamma_r", m_lgamma_r),
+    WINAPK_SHIM("gammaf_r", m_lgammaf_r),
+    WINAPK_SHIM("nexttowardl", m_nextafterl),
     WINAPK_SHIM("finite", m_finite),
     WINAPK_SHIM("__isinf", m_isinf),
     WINAPK_SHIM("__isnan", m_isnan),

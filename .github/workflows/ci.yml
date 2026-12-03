@@ -1195,8 +1195,10 @@ jobs:
           # the real signer (Play services' c2dm SEND held by Google's apps only), normal ones by
           # request, the platform's from the staged framework-res-34.apk, a provider's read and
           # write permissions and path-permissions, URI grants.
+          # aosp-resources.jar: AOSP's PermissionInfo, which the declarations are records of, names a
+          # class of it (Parcelling).
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
-          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w stage/lib/aosp-resources.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/brokerperm-test windows/test/java/com/macapk/loader/BrokerPermissionsTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/brokerperm-test)" \
             com.macapk.loader.BrokerPermissionsTest "$(cygpath -w stage/bin/aosp/framework-res-34.apk)" \
@@ -1335,9 +1337,10 @@ jobs:
           # refused; android:exported), a child-processes broker (an isolated
           # service per instance in a process of its own, the privileged one by
           # its process name, nothing else bound), and the Google account mirror.
+          # aosp-resources.jar: as in the broker permission test, for AOSP's PermissionInfo.
           export PATH="$(cygpath -u "$JAVA_HOME")/bin/server:$(cygpath -u "$JAVA_HOME")/bin:$PATH"
           jh="$(cygpath -u "$JAVA_HOME")"
-          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w stage/lib/aosp-resources.jar)"
           "$jh/bin/javac" -cp "$cp" -d build/binder-test windows/test/java/com/macapk/loader/BinderTransportTest.java
           ./build/winapk-binder-test.exe "$cp;$(cygpath -w build/binder-test)" com.macapk.loader.BinderTransportTest \
             | tee binder-test.log
@@ -1843,6 +1846,27 @@ jobs:
           echo "### Accessibility tree: $(grep -cE '^  ok ' a11y.log) checks passed, $(grep -cE '^  FAIL ' a11y.log) failed" \
             >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      # Win.apk's manifest reader against AOSP 14's parser on the smoke apps, field by field
+      # (windows/test/manifest, docs/research/core-compat.md section 6, issue #393). On pull
+      # requests only, and informational: the count in the summary is what a step of #393 should
+      # bring down. The apps are F-Droid's, at apps.txt's versions.
+      - name: The manifest readers compared (informational)
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p manifest-apks
+          grep -v '^#' windows/test/compat/smoke.txt | awk 'NF {print $1}' | while read -r pkg; do
+            ver="$(awk -v p="$pkg" '$1 == p {print $2; exit}' windows/test/compat/apps.txt)"
+            [[ -n "$ver" ]] || continue
+            curl -fsSL --retry 3 -o "manifest-apks/${pkg}_${ver}.apk" "https://f-droid.org/repo/${pkg}_${ver}.apk" ||
+              curl -fsSL --retry 3 -o "manifest-apks/${pkg}_${ver}.apk" "https://f-droid.org/archive/${pkg}_${ver}.apk" ||
+              rm -f "manifest-apks/${pkg}_${ver}.apk"
+          done
+          rc=0
+          windows/test/manifest/run.sh stage thirdparty/aosp-gfx-linux manifest-apks manifest-out || rc=$?
+          cat manifest-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -1852,7 +1876,128 @@ jobs:
             restore.log
             a11y.log
             a11y-out/snapshot.txt
+            manifest-out/manifest-compare.txt
             stage/.build/aosp-app.links.txt
+
+  art-tests:
+    # ART's own run-tests through Win.apk's DEX converter, on HotSpot (windows/test/artrun,
+    # docs/research/core-compat.md section 7): each plain-Java test of platform/art's test folder
+    # compiled to DEX, converted as an app's code is and run over the build's staged framework, its
+    # output compared with ART's. On pull requests only, informational, and not one of "CI result"'s
+    # stages: the summary says how many pass and which of windows/test/artrun/pass.txt no longer do.
+    name: ART run-tests through the converter (informational)
+    needs: [changes, build]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
+      needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-stage
+          path: stage
+      # ART's test folder (android-14.0.0_r1) and R8, fetched once.
+      - uses: actions/cache@v6
+        with:
+          path: thirdparty/artrun
+          key: artrun-${{ hashFiles('windows/test/artrun/run.sh') }}
+      - name: The run-tests
+        continue-on-error: true
+        run: |
+          rc=0
+          windows/test/artrun/run.sh stage thirdparty/artrun artrun-out || rc=$?
+          cat artrun-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: art-run-tests
+          retention-days: 7
+          path: |
+            artrun-out/results.tsv
+            artrun-out/summary.md
+            artrun-out/lost.txt
+
+  bionic-tests-build:
+    # Bionic's own tests (AOSP 14's bionic/tests) as one Android x86_64 program, built with the NDK
+    # (windows/test/bionictests/build.sh; r26d, fetched only when the program is not cached).
+    name: Bionic's tests, built (informational)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: program
+        with:
+          path: bionic-tests-out
+          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc') }}
+      - name: Build
+        if: steps.program.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/bionictests/build.sh "$RUNNER_TEMP/bionictests"
+          mkdir -p bionic-tests-out
+          cp "$RUNNER_TEMP/bionictests/bionic-tests" "$RUNNER_TEMP/bionictests/not-compiled.txt" \
+            "$RUNNER_TEMP/bionictests/not-linked.txt" bionic-tests-out/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bionic-tests-program
+          retention-days: 3
+          path: bionic-tests-out
+
+  bionic-tests:
+    # That program run through the shim on Windows, a process per suite (windows/test/bionictests/run.py,
+    # docs/research/core-compat.md section 8): how much of Bionic's behaviour the shim has, by
+    # Google's own tests. On pull requests only, informational, and not one of "CI result"'s
+    # stages: the summary says how many pass and which of windows/test/bionictests/pass.txt no longer do.
+    name: Bionic's tests through the shim (informational)
+    needs: [changes, build, bionic-tests-build]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
+      needs.bionic-tests-build.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: winapk-binaries
+          path: build
+      - uses: actions/download-artifact@v8
+        with:
+          name: bionic-tests-program
+          path: bionic-tests-out
+      - name: The tests
+        continue-on-error: true
+        run: |
+          mkdir -p bionic-root
+          rc=0
+          python windows/test/bionictests/run.py bionic-results "$(cygpath -w "$PWD/bionic-tests-out/bionic-tests")" \
+            "$(cygpath -w "$PWD/bionic-root")" -- "$PWD/build/winapk-exec-test.exe" || rc=$?
+          cat bionic-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bionic-tests
+          retention-days: 7
+          path: |
+            bionic-results/results.txt
+            bionic-results/summary.md
+            bionic-results/lost.txt
+            bionic-results/logs/**
 
   ui-oracle:
     # The UI gate's first half, on Linux and beside the Windows build: Android's

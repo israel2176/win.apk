@@ -121,6 +121,11 @@ public class PackageInfo implements Parcelable {
     public void setApexPackageName(String apexPackageName) {
         mApexPackageName = apexPackageName;
     }
+    /** AOSP (hidden): a major and a minor version code as one long version code. */
+    public static long composeLongVersionCode(int major, int minor) {
+        return (((long) major) << 32) | (((long) minor) & 0xffffffffL);
+    }
+
     /** v1.0.110: API-28 method. F-Droid reads this in its repo / app
      *  metadata pipeline. AOSP returns longVersionCode when set, else
      *  falls back to versionCode. */

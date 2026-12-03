@@ -172,6 +172,11 @@ public final class Log {
     public static int wtf(String tag, String msg) { return e(tag, "WTF: " + msg); }
     public static int wtf(String tag, Throwable tr) { return wtf(tag, ""); }
     public static int wtf(String tag, String msg, Throwable tr) { return e(tag, "WTF: " + msg, tr); }
+    /** AOSP's own entry (package-private there too), which android.util.Slog and AOSP's classes of
+     *  this package call; logged as the wtf above is, with no terrible-failure handler behind it. */
+    static int wtf(int logId, String tag, String msg, Throwable tr, boolean localStack, boolean system) {
+        return e(tag, "WTF: " + msg, tr);
+    }
 
     public static int e(String tag, Throwable tr) { return e(tag, tr != null ? tr.toString() : "", tr); }
 }

@@ -318,6 +318,9 @@ public class Build {
         // apart (we previously claimed a 1970 build with a 2026 patch level).
         public static final String SECURITY_PATCH = MACAPK_BUILD_DATE;
         public static final String[] ACTIVE_CODENAMES = {};
+        /** AOSP (hidden): the level resources are read at, SDK_INT plus one per active
+         *  development codename; a released build has none. The manifest parser reads it. */
+        public static final int    RESOURCES_SDK_INT = SDK_INT + ACTIVE_CODENAMES.length;
         public static final String BASE_OS     = "";
         // API 30+: RELEASE on a released build, else the dev CODENAME. We are a
         // released build so this equals RELEASE.

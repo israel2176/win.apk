@@ -1185,6 +1185,254 @@ static void z_free(void* opaque, void* p) {
     free(p);
 }
 
+// Wide-character stdio, as Bionic has it (libc/upstream-openbsd/lib/libc/stdio/vswprintf.c,
+// fgetwc.c, ungetwc.c): 32-bit characters, UTF-8 in the stream.
+int swprintf(wchar_t*, size_t, const wchar_t*, ...);
+unsigned int fgetwc(FILE*);
+unsigned int getwc(FILE*);
+unsigned int ungetwc(unsigned int, FILE*);
+void flockfile(FILE*);
+void funlockfile(FILE*);
+
+static int wide_is(const wchar_t* got, const wchar_t* want) {
+    while (*got && *got == *want) ++got, ++want;
+    return *got == *want;
+}
+
+static void test_wide_stdio(const char* dir) {
+    static const wchar_t fmt[] = {'%', 'd', ' ', '%', 's', ' ', '%', 'l', 's', 0};
+    static const wchar_t alef_b[] = {0x5d0, 'b', 0};
+    static const wchar_t want[] = {'4', '2', ' ', 'x', 'y', ' ', 0x5d0, 'b', 0};
+    wchar_t w[16];
+    int n = swprintf(w, 16, fmt, 42, "xy", alef_b);
+    check("swprintf %d %s %ls: the count is in wide characters", n == 8 && wide_is(w, want), 0);
+    static const wchar_t utf8_in[] = {'%', 's', 0};
+    static const wchar_t alef[] = {0x5d0, 0};
+    n = swprintf(w, 16, utf8_in, "\xd7\x90");
+    check("swprintf %s reads a multibyte string", n == 1 && wide_is(w, alef), 0);
+    w[2] = 'Q';
+    n = swprintf(w, 3, fmt, 42, "xy", alef_b);
+    check("swprintf that does not fit: -1, EOVERFLOW, cut and terminated",
+          n == -1 && *__errno() == 75 && w[0] == '4' && w[1] == '2' && w[2] == 0, 0);
+    n = swprintf(w, 0, fmt, 42, "xy", alef_b);
+    check("swprintf into no room: -1, EINVAL", n == -1 && *__errno() == 22, 0);
+    static const wchar_t empty[] = {0};
+    w[0] = 'Q';
+    check("swprintf of nothing: 0 and an empty string", swprintf(w, 16, empty) == 0 && w[0] == 0, 0);
+
+    char path[512];
+    snprintf(path, sizeof path, "%s/wide.txt", dir);
+    FILE* f = fopen(path, "w");
+    if (f) { fputs("a\xd7\x90\xf0\x9f\x98\x80z", f); fclose(f); }
+    f = fopen(path, "r");
+    check("wide.txt opens", f != 0, 0);
+    if (!f) return;
+    check("fgetwc: one byte", fgetwc(f) == 'a', 0);
+    check("getwc: two bytes of UTF-8", getwc(f) == 0x5d0, 0);
+    check("ungetwc puts a two-byte character back", ungetwc(0x5d0, f) == 0x5d0 && fgetwc(f) == 0x5d0, 0);
+    check("fgetwc: four bytes of UTF-8", fgetwc(f) == 0x1f600, 0);
+    check("fgetwc: the last character, then WEOF", fgetwc(f) == 'z' && fgetwc(f) == 0xffffffffu, 0);
+    check("ungetwc of WEOF is WEOF", ungetwc(0xffffffffu, f) == 0xffffffffu, 0);
+    fclose(f);
+    f = fopen(path, "w");
+    if (f) { fputs("\xff" "a", f); fclose(f); }
+    f = fopen(path, "r");
+    if (f) {
+        check("fgetwc of a byte that is not UTF-8: WEOF, EILSEQ", fgetwc(f) == 0xffffffffu && *__errno() == 84, 0);
+        fclose(f);
+    }
+    f = fopen(path, "w");
+    if (f) {
+        flockfile(f);
+        flockfile(f);  // the owner may lock again
+        const int wrote = fputs("locked", f);
+        funlockfile(f);
+        funlockfile(f);
+        check("flockfile twice, a write under it, funlockfile twice", wrote >= 0, 0);
+        fclose(f);
+    }
+}
+
+// lfind, lsearch, wcscasecmp, setlogmask, setlinebuf: as Bionic's sources have them.
+void* lfind(const void*, const void*, size_t*, size_t, int (*)(const void*, const void*));
+void* lsearch(const void*, void*, size_t*, size_t, int (*)(const void*, const void*));
+int wcscasecmp(const wchar_t*, const wchar_t*);
+int wcsncasecmp(const wchar_t*, const wchar_t*, size_t);
+int setlogmask(int);
+int setlinebuf(FILE*);
+
+static int int_differs(const void* a, const void* b) { return *(const int*)a != *(const int*)b; }
+
+static void test_search_and_small_libc(const char* dir) {
+    int table[5] = {7, 3, 9, 0, 0};
+    size_t n = 3;
+    int key = 9;
+    check("lfind finds the element", lfind(&key, table, &n, sizeof(int), int_differs) == &table[2] && n == 3, 0);
+    key = 4;
+    check("lfind of a missing key is NULL", lfind(&key, table, &n, sizeof(int), int_differs) == 0 && n == 3, 0);
+    check("lsearch appends a missing key and counts it",
+          lsearch(&key, table, &n, sizeof(int), int_differs) == &table[3] && n == 4 && table[3] == 4, 0);
+    check("lsearch of a key that is there adds nothing",
+          lsearch(&key, table, &n, sizeof(int), int_differs) == &table[3] && n == 4, 0);
+
+    static const wchar_t upper[] = {'A', 'b', 'C', 0};
+    static const wchar_t lower[] = {'a', 'B', 'c', 0};
+    static const wchar_t other[] = {'a', 'b', 'd', 0};
+    check("wcscasecmp ignores case", wcscasecmp(upper, lower) == 0, 0);
+    check("wcscasecmp orders by the lowered characters", wcscasecmp(upper, other) < 0 && wcscasecmp(other, upper) > 0, 0);
+    check("wcsncasecmp stops at n", wcsncasecmp(upper, other, 2) == 0 && wcsncasecmp(upper, other, 0) == 0, 0);
+
+    check("setlogmask starts at 0xff and 0 only asks", setlogmask(0) == 0xff && setlogmask(0) == 0xff, 0);
+    check("setlogmask returns the old mask", setlogmask(0x3f) == 0xff && setlogmask(0xff) == 0x3f, 0);
+
+    char path[512];
+    snprintf(path, sizeof path, "%s/linebuf.txt", dir);
+    FILE* f = fopen(path, "w");
+    if (f) {
+        check("setlinebuf succeeds", setlinebuf(f) == 0, 0);
+        fputs("line\n", f);
+        FILE* r = fopen(path, "r");
+        char line[16] = {0};
+        if (r) { fgets(line, sizeof line, r); fclose(r); }
+        check_str("a line-buffered stream's line is out at its end", line, "line\n");
+        fclose(f);
+    }
+}
+
+// Users and groups, as Bionic's grp_pwd.cpp answers them (and its tests/grp_pwd_test.cpp expects).
+struct passwd { char* pw_name; char* pw_passwd; unsigned pw_uid; unsigned pw_gid; char* pw_gecos; char* pw_dir; char* pw_shell; };
+struct group { char* gr_name; char* gr_passwd; unsigned gr_gid; char** gr_mem; };
+struct passwd* getpwnam(const char*);
+struct passwd* getpwuid(unsigned);
+int getpwnam_r(const char*, struct passwd*, char*, size_t, struct passwd**);
+int getpwuid_r(unsigned, struct passwd*, char*, size_t, struct passwd**);
+struct group* getgrnam(const char*);
+struct group* getgrgid(unsigned);
+int getgrnam_r(const char*, struct group*, char*, size_t, struct group**);
+int getgrouplist(const char*, unsigned, unsigned*, int*);
+
+static int pw_is(const struct passwd* p, const char* name, unsigned uid, const char* dir) {
+    return p && !strcmp(p->pw_name, name) && p->pw_uid == uid && p->pw_gid == uid && !strcmp(p->pw_dir, dir) &&
+           !strcmp(p->pw_shell, "/bin/sh") && p->pw_passwd == 0 && p->pw_gecos == 0;
+}
+
+static void test_users_and_groups(void) {
+    check("getpwuid(0) is root, at home in /", pw_is(getpwuid(0), "root", 0, "/"), 0);
+    check("getpwnam(system) is uid 1000", pw_is(getpwnam("system"), "system", 1000, "/"), 0);
+    check("getpwnam(mediacodec) keeps its old spelling", pw_is(getpwnam("mediacodec"), "mediacodec", 1046, "/"), 0);
+    check("getpwuid(10123) is u0_a123, at home in /data", pw_is(getpwuid(10123), "u0_a123", 10123, "/data"), 0);
+    check("getpwnam(u0_a0) is uid 10000", pw_is(getpwnam("u0_a0"), "u0_a0", 10000, "/data"), 0);
+    check("getpwnam(u1_a5) is a second user's app", pw_is(getpwnam("u1_a5"), "u1_a5", 110005, "/data"), 0);
+    check("getpwnam(u0_i1) is an isolated process", pw_is(getpwnam("u0_i1"), "u0_i1", 90001, "/data"), 0);
+    check("getpwnam(u1_system) is the second user's system", pw_is(getpwnam("u1_system"), "u1_system", 101000, "/"), 0);
+    *__errno() = 0;
+    check("getpwnam(u1_root): no such user, ENOENT", getpwnam("u1_root") == 0 && *__errno() == 2, 0);
+    *__errno() = 0;
+    check("getpwnam of an unknown name: NULL, ENOENT", getpwnam("nosuchuser") == 0 && *__errno() == 2, 0);
+    *__errno() = 0;
+    check("getpwuid of a group-only id: NULL, ENOENT", getpwuid(20005) == 0 && *__errno() == 2, 0);
+
+    struct passwd pw;
+    struct passwd* found = &pw;
+    char small[64], buf[256];
+    *__errno() = 7;
+    check("getpwnam_r into a small buffer: ERANGE, no result, errno kept",
+          getpwnam_r("root", &pw, small, sizeof small, &found) == 34 && found == 0 && *__errno() == 7, 0);
+    check("getpwnam_r(u0_a7)", getpwnam_r("u0_a7", &pw, buf, sizeof buf, &found) == 0 && found == &pw &&
+                                   pw_is(&pw, "u0_a7", 10007, "/data"), 0);
+    check("getpwuid_r(1000)", getpwuid_r(1000, &pw, buf, sizeof buf, &found) == 0 && found == &pw &&
+                                  pw_is(&pw, "system", 1000, "/"), 0);
+    check("getpwnam_r of an unknown name: ENOENT, no result",
+          getpwnam_r("nosuchuser", &pw, buf, sizeof buf, &found) == 2 && found == 0, 0);
+
+    struct group* g = getgrnam("inet");
+    check("getgrnam(inet) is gid 3003, its one member itself",
+          g && g->gr_gid == 3003 && !strcmp(g->gr_name, "inet") && g->gr_mem && g->gr_mem[0] == g->gr_name &&
+              g->gr_mem[1] == 0, 0);
+    g = getgrnam("u0_a5_cache");
+    check("getgrnam(u0_a5_cache) is the app's cache group", g && g->gr_gid == 20005, 0);
+    g = getgrnam("all_a5");
+    check("getgrnam(all_a5) is the shared group", g && g->gr_gid == 50005, 0);
+    g = getgrgid(50005);
+    check("getgrgid(50005) is all_a5", g && !strcmp(g->gr_name, "all_a5"), 0);
+    g = getgrgid(140007);
+    check("getgrgid(140007) is u1_a7_ext_cache", g && !strcmp(g->gr_name, "u1_a7_ext_cache"), 0);
+    *__errno() = 0;
+    check("getgrnam(u0_a5_cache) is no user: getpwnam is NULL", getpwnam("u0_a5_cache") == 0 && *__errno() == 2, 0);
+    struct group gr;
+    struct group* gfound = &gr;
+    check("getgrnam_r(system)", getgrnam_r("system", &gr, buf, sizeof buf, &gfound) == 0 && gfound == &gr &&
+                                    gr.gr_gid == 1000, 0);
+    unsigned groups[2] = {0, 0};
+    int n = 2;
+    check("getgrouplist: the one group passed in", getgrouplist("u0_a7", 10007, groups, &n) == 1 && n == 1 &&
+                                                       groups[0] == 10007, 0);
+    n = 0;
+    check("getgrouplist with no room: -1 and the count needed", getgrouplist("u0_a7", 10007, groups, &n) == -1 && n == 1, 0);
+}
+
+// Services, protocols, networks and the mount table, as Bionic has them (libc/dns/net/getservent.c,
+// libc/bionic/netdb.cpp, libc/bionic/mntent.cpp).
+struct servent { char* s_name; char** s_aliases; int s_port; char* s_proto; };
+struct mntent { char* mnt_fsname; char* mnt_dir; char* mnt_type; char* mnt_opts; int mnt_freq; int mnt_passno; };
+struct servent* getservbyname(const char*, const char*);
+struct servent* getservbyport(int, const char*);
+struct servent* getservent(void);
+void endservent(void);
+void* getprotobyname(const char*);
+void* getprotobynumber(int);
+void* getnetbyname(const char*);
+FILE* setmntent(const char*, const char*);
+struct mntent* getmntent(FILE*);
+int endmntent(FILE*);
+char* hasmntopt(const struct mntent*, const char*);
+
+static int be16(int port) { return ((port & 0xff) << 8) | ((port >> 8) & 0xff); }
+
+static void test_net_databases_and_mounts(const char* dir) {
+    struct servent* sv = getservbyname("ssh", "tcp");
+    check("getservbyname(ssh, tcp) is port 22, in network order",
+          sv && sv->s_port == be16(22) && !strcmp(sv->s_proto, "tcp") && !strcmp(sv->s_name, "ssh"), 0);
+    sv = getservbyname("smtp", 0);
+    check("getservbyname(smtp) has its alias mail",
+          sv && sv->s_port == be16(25) && sv->s_aliases[0] && !strcmp(sv->s_aliases[0], "mail") && sv->s_aliases[1] == 0, 0);
+    sv = getservbyport(be16(53), "udp");
+    check("getservbyport(53, udp) is domain", sv && !strcmp(sv->s_name, "domain") && !strcmp(sv->s_proto, "udp"), 0);
+    check("getservbyname of an unknown service is NULL", getservbyname("nosuchservice", 0) == 0, 0);
+    check("getservbyname(ssh, sctp) is NULL", getservbyname("ssh", "sctp") == 0, 0);
+    endservent();
+    sv = getservent();
+    check("getservent starts at tcpmux, port 1", sv && !strcmp(sv->s_name, "tcpmux") && sv->s_port == be16(1), 0);
+    sv = getservent();
+    check("getservent goes on to echo", sv && !strcmp(sv->s_name, "echo"), 0);
+    getservbyname("ssh", "tcp");  // a lookup does not move the walk
+    sv = getservent();
+    check("a lookup between two getservent calls does not move the walk", sv && !strcmp(sv->s_name, "echo") &&
+                                                                              !strcmp(sv->s_proto, "udp"), 0);
+    endservent();
+    check("Android has no protocols or networks database",
+          getprotobyname("tcp") == 0 && getprotobynumber(6) == 0 && getnetbyname("loopback") == 0, 0);
+
+    char path[512];
+    snprintf(path, sizeof path, "%s/mounts.txt", dir);
+    FILE* f = fopen(path, "w");
+    if (f) { fputs("proc /proc proc rw,nosuid,relatime 0 0\nnot an entry\n/dev/block/dm-5 /data ext4 ro,seclabel 1 2\n", f); fclose(f); }
+    f = setmntent(path, "r");
+    check("setmntent opens the table", f != 0, 0);
+    if (!f) return;
+    struct mntent* m = getmntent(f);
+    check("getmntent: the first entry's four names",
+          m && !strcmp(m->mnt_fsname, "proc") && !strcmp(m->mnt_dir, "/proc") && !strcmp(m->mnt_type, "proc") &&
+              !strcmp(m->mnt_opts, "rw,nosuid,relatime") && m->mnt_freq == 0 && m->mnt_passno == 0, 0);
+    check("hasmntopt finds a whole option, not a part of one",
+          m && hasmntopt(m, "nosuid") == m->mnt_opts + 3 && hasmntopt(m, "suid") == 0 && hasmntopt(m, "rw") == m->mnt_opts, 0);
+    m = getmntent(f);
+    check("getmntent skips a line that is no entry and reads the numbers",
+          m && !strcmp(m->mnt_dir, "/data") && !strcmp(m->mnt_type, "ext4") && m->mnt_freq == 1 && m->mnt_passno == 2, 0);
+    check("getmntent at the end is NULL", getmntent(f) == 0, 0);
+    check("endmntent is always 1", endmntent(f) == 1 && endmntent(0) == 1, 0);
+}
+
 static void test_zlib(const char* dir) {
     static const unsigned char nine[] = "123456789";
     check("crc32(\"123456789\") is CBF43926", crc32(0, nine, 9) == 0xcbf43926UL, 0);
@@ -2278,7 +2526,11 @@ int wait4(int, int*, int, void*);
 int openpty(int*, int*, char*, const void*, const void*);
 int inotify_init1(int);
 void* iconv_open(const char*, const char*);
+size_t iconv(void*, char**, size_t*, char**, size_t*);
+int iconv_close(void*);
 int regcomp(void*, const char*, int);
+int regexec(const void*, const char*, size_t, void*, int);
+void regfree(void*);
 void* mremap(void*, size_t, size_t, int, ...);
 int mlock(const void*, size_t);
 int munlock(const void*, size_t);
@@ -2543,10 +2795,30 @@ static void test_missing_forms(const char* dir) {
     int master = 0, slave = 0;
     check("openpty: ENOENT, there is no /dev/ptmx", openpty(&master, &slave, 0, 0, 0) == -1 && *__errno() == 2, 0);
     check("inotify_init1 fails with ENOSYS, not descriptor 0", inotify_init1(0) == -1 && *__errno() == 38, 0);
-    check("iconv_open fails with (iconv_t)-1 and EINVAL",
-          iconv_open("UTF-8", "UTF-16LE") == (void*)-1 && *__errno() == 22, 0);
-    char re[64];
-    check("regcomp does not claim to have compiled", regcomp(re, "a+", 1) != 0, 0);
+    // iconv as Bionic's: the Unicode encodings and ASCII; another encoding is EINVAL, not descriptor 0.
+    check("iconv_open of an encoding Bionic lacks: (iconv_t)-1 and EINVAL",
+          iconv_open("UTF-8", "EUC-JP") == (void*)-1 && *__errno() == 22, 0);
+    void* cd = iconv_open("UTF-8", "UTF-16LE");
+    char utf16[] = {'a', 0, (char)0xd0, 0x05, 0x3d, (char)0xd8, 0x00, (char)0xde};  // a, alef, U+1F600
+    char utf8[16] = {0};
+    char *from = utf16, *to = utf8;
+    size_t from_left = sizeof(utf16), to_left = sizeof(utf8);
+    check("iconv converts UTF-16LE to UTF-8",
+          cd != (void*)-1 && iconv(cd, &from, &from_left, &to, &to_left) == 0 && from_left == 0 && to_left == 9 &&
+              memcmp(utf8, "a\xd7\x90\xf0\x9f\x98\x80", 7) == 0, 0);
+    check("iconv_close", iconv_close(cd) == 0, 0);
+    // POSIX regular expressions: both grammars, the offsets of a match and of a subexpression.
+    struct { int magic; size_t nsub; const char* endp; void* guts; } re;
+    struct { long so, eo; } m[2];
+    check("regcomp of an extended expression", regcomp(&re, "b(c+)d", 1) == 0 && re.nsub == 1, 0);
+    check("regexec finds it and its subexpression",
+          regexec(&re, "abccd", 2, m, 0) == 0 && m[0].so == 1 && m[0].eo == 5 && m[1].so == 2 && m[1].eo == 4, 0);
+    check("regexec: no match is REG_NOMATCH", regexec(&re, "abd", 0, 0, 0) == 1, 0);
+    regfree(&re);
+    check("regcomp of a basic expression, where + is a plain character",
+          regcomp(&re, "a+", 0) == 0 && regexec(&re, "a+", 0, 0, 0) == 0 && regexec(&re, "aa", 0, 0, 0) == 1, 0);
+    regfree(&re);
+    check("regcomp refuses an unbalanced parenthesis with REG_EPAREN", regcomp(&re, "(a", 1) == 8, 0);
     // mremap: a private anonymous mapping grows (in place or moved, with its bytes), shrinks in place, and
     // moves to a fixed address; an address off a page is EINVAL.
     {
@@ -2978,6 +3250,10 @@ EXPORT int bionic_test(const char* dir) {
     test_network();
     test_looper();
     test_files(dir);
+    test_wide_stdio(dir);
+    test_search_and_small_libc(dir);
+    test_users_and_groups();
+    test_net_databases_and_mounts(dir);
     test_at_and_cacerts(dir);
     test_zlib(dir);
     test_rand48_statfs_getopt(dir);

@@ -12,6 +12,7 @@
 
 #include "bionic_internal.h"
 
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
@@ -25,14 +26,17 @@ namespace {
 using wchar32 = char32_t;
 
 // ---- <locale.h> ---------------------------------------------------------------
-// A locale_t is an opaque pointer; any non-null value names our one locale.
-// LC_GLOBAL_LOCALE is (locale_t)-1.
+// Bionic's two locales: "C" (or "POSIX") and "C.UTF-8" (or "en_US.UTF-8", or ""). They differ in
+// MB_CUR_MAX alone, 1 and 4: the multibyte functions read UTF-8 in both. A locale_t is one of the
+// two; LC_GLOBAL_LOCALE, (locale_t)-1, is the one setlocale chose.
 struct GuestLocale {
-    int utf8;
+    size_t mb_cur_max;
 };
-GuestLocale g_locale{1};
+GuestLocale g_c_locale{1}, g_utf8_locale{4};
+std::atomic<bool> g_global_utf8{true};
 void* const kGlobalLocale = reinterpret_cast<void*>(-1);
 thread_local void* t_locale = kGlobalLocale;
+bool utf8_locale(const char* name) { return !*name || std::strstr(name, "UTF-8") || std::strstr(name, "utf8"); }
 
 bool known_locale(const char* name) {
     return !name || !*name || !std::strcmp(name, "C") || !std::strcmp(name, "POSIX") ||
@@ -40,7 +44,7 @@ bool known_locale(const char* name) {
 }
 
 WINAPK_GUEST_ABI char* g_setlocale(int category, const char* name) {
-    static char current[] = "C.UTF-8";
+    static char utf8[] = "C.UTF-8", c[] = "C";
     if (category < 0 || category > 12) {
         *guest_errno() = kEINVAL;
         return nullptr;
@@ -49,16 +53,24 @@ WINAPK_GUEST_ABI char* g_setlocale(int category, const char* name) {
         *guest_errno() = kENOENT;
         return nullptr;
     }
-    return current;
+    if (name) g_global_utf8 = utf8_locale(name);
+    return g_global_utf8 ? utf8 : c;
 }
-WINAPK_GUEST_ABI void* g_newlocale(int, const char* name, void*) {
+WINAPK_GUEST_ABI void* g_newlocale(int mask, const char* name, void*) {
+    if ((mask & ~0x1fff) != 0 || !name) {  // LC_ALL_MASK: the thirteen categories
+        *guest_errno() = kEINVAL;
+        return nullptr;
+    }
     if (!known_locale(name)) {
         *guest_errno() = kENOENT;
         return nullptr;
     }
-    return &g_locale;
+    return utf8_locale(name) ? &g_utf8_locale : &g_c_locale;
 }
-WINAPK_GUEST_ABI void* g_duplocale(void*) { return &g_locale; }
+WINAPK_GUEST_ABI void* g_duplocale(void* loc) {
+    if (loc == kGlobalLocale) return g_global_utf8 ? &g_utf8_locale : &g_c_locale;
+    return loc;
+}
 WINAPK_GUEST_ABI void g_freelocale(void*) {}
 WINAPK_GUEST_ABI void* g_uselocale(void* loc) {
     void* old = t_locale;
@@ -90,7 +102,10 @@ WINAPK_GUEST_ABI GuestLconv* g_localeconv() {
                          CHAR_MAX, CHAR_MAX, CHAR_MAX, CHAR_MAX, CHAR_MAX, CHAR_MAX, CHAR_MAX};
     return &lc;
 }
-WINAPK_GUEST_ABI size_t g_ctype_get_mb_cur_max() { return 4; }
+WINAPK_GUEST_ABI size_t g_ctype_get_mb_cur_max() {
+    if (t_locale == kGlobalLocale) return g_global_utf8 ? 4 : 1;
+    return static_cast<GuestLocale*>(t_locale)->mb_cur_max;
+}
 
 // ---- UTF-8 <-> UTF-32 ----------------------------------------------------------
 // Bionic's mbstate_t is 4 bytes; a pending partial sequence is kept in it as
@@ -204,6 +219,7 @@ WINAPK_GUEST_ABI size_t g_mbrtowc(wchar32* pwc, const char* s, size_t n, void* p
         st->count = 0;
         return 0;
     }
+    if (n == 0) return 0;  // Bionic's answer for no bytes at all, not "incomplete"
     return decode(pwc, s, n, st);
 }
 WINAPK_GUEST_ABI size_t g_mbrlen(const char* s, size_t n, void* ps) {
@@ -211,7 +227,7 @@ WINAPK_GUEST_ABI size_t g_mbrlen(const char* s, size_t n, void* ps) {
     return g_mbrtowc(nullptr, s, n, state_or(ps, &internal));
 }
 WINAPK_GUEST_ABI int g_mbtowc(wchar32* pwc, const char* s, size_t n) {
-    if (!s) return 0;  // UTF-8 has no shift state
+    if (!s || n == 0) return 0;  // UTF-8 has no shift state; no bytes are no character
     MbState st{};
     const size_t r = decode(pwc, s, n, &st);
     if (r == kIllegal || r == kIncomplete) {
@@ -223,8 +239,16 @@ WINAPK_GUEST_ABI int g_mbtowc(wchar32* pwc, const char* s, size_t n) {
 WINAPK_GUEST_ABI int g_mblen(const char* s, size_t n) { return g_mbtowc(nullptr, s, n); }
 WINAPK_GUEST_ABI int g_mbsinit(const void* ps) { return !ps || static_cast<const MbState*>(ps)->count == 0; }
 
-WINAPK_GUEST_ABI size_t g_wcrtomb(char* s, wchar32 c, void*) {
+// True, with EILSEQ, when `ps` holds the start of a character mbrtowc was reading: no wide character
+// can be written from there.
+bool mid_character(const void* ps) {
+    if (!ps || static_cast<const MbState*>(ps)->count == 0) return false;
+    *guest_errno() = kEILSEQ;
+    return true;
+}
+WINAPK_GUEST_ABI size_t g_wcrtomb(char* s, wchar32 c, void* ps) {
     char buf[4];
+    if (mid_character(ps)) return kIllegal;
     if (!s) return 1;  // resets the state
     const size_t n = encode(buf, c);
     if (n != kIllegal) std::memcpy(s, buf, n);
@@ -281,7 +305,8 @@ WINAPK_GUEST_ABI size_t g_mbstowcs(wchar32* dst, const char* src, size_t len) {
 
 // wcsnrtombs: at most `nwc` characters of `*src`, at most `len` bytes to `dst`
 // (all of them if `dst` is null). A character that does not fit stops it.
-WINAPK_GUEST_ABI size_t g_wcsnrtombs(char* dst, const wchar32** src, size_t nwc, size_t len, void*) {
+WINAPK_GUEST_ABI size_t g_wcsnrtombs(char* dst, const wchar32** src, size_t nwc, size_t len, void* ps) {
+    if (mid_character(ps)) return kIllegal;
     const wchar32* s = *src;
     size_t out = 0;
     for (; nwc > 0; ++s, --nwc) {
@@ -377,6 +402,17 @@ WINAPK_GUEST_ABI int g_wcsncmp(const wchar32* a, const wchar32* b, size_t n) {
     return 0;
 }
 WINAPK_GUEST_ABI int g_wcscoll(const wchar32* a, const wchar32* b) { return g_wcsncmp(a, b, SIZE_MAX); }
+// wcscasecmp and wcsncasecmp: the characters compared as towlower gives them, the difference of the
+// first two that differ.
+WINAPK_GUEST_ABI int g_wcsncasecmp(const wchar32* a, const wchar32* b, size_t n) {
+    for (; n > 0; ++a, ++b, --n) {
+        const wchar32 x = g_towlower(*a), y = g_towlower(*b);
+        if (x != y) return static_cast<int>(x) - static_cast<int>(y);
+        if (!x) return 0;
+    }
+    return 0;
+}
+WINAPK_GUEST_ABI int g_wcscasecmp(const wchar32* a, const wchar32* b) { return g_wcsncasecmp(a, b, SIZE_MAX); }
 WINAPK_GUEST_ABI size_t g_wcsxfrm(wchar32* d, const wchar32* s, size_t n) {
     const size_t len = g_wcsnlen(s, SIZE_MAX);
     if (n > 0) {
@@ -447,16 +483,16 @@ T wide_number(const wchar32* s, wchar32** end, F convert) {
     return v;
 }
 WINAPK_GUEST_ABI glong g_wcstol(const wchar32* s, wchar32** e, int b) {
-    return wide_number<long long>(s, e, [b](const char* n, char** x) { return std::strtoll(n, x, b); });
+    return wide_number<long long>(s, e, [b](const char* n, char** x) { return guest_strtoll(n, x, b); });
 }
 WINAPK_GUEST_ABI long long g_wcstoll(const wchar32* s, wchar32** e, int b) {
-    return wide_number<long long>(s, e, [b](const char* n, char** x) { return std::strtoll(n, x, b); });
+    return wide_number<long long>(s, e, [b](const char* n, char** x) { return guest_strtoll(n, x, b); });
 }
 WINAPK_GUEST_ABI gulong g_wcstoul(const wchar32* s, wchar32** e, int b) {
-    return wide_number<unsigned long long>(s, e, [b](const char* n, char** x) { return std::strtoull(n, x, b); });
+    return wide_number<unsigned long long>(s, e, [b](const char* n, char** x) { return guest_strtoull(n, x, b); });
 }
 WINAPK_GUEST_ABI unsigned long long g_wcstoull(const wchar32* s, wchar32** e, int b) {
-    return wide_number<unsigned long long>(s, e, [b](const char* n, char** x) { return std::strtoull(n, x, b); });
+    return wide_number<unsigned long long>(s, e, [b](const char* n, char** x) { return guest_strtoull(n, x, b); });
 }
 WINAPK_GUEST_ABI double g_wcstod(const wchar32* s, wchar32** e) {
     return wide_number<double>(s, e, [](const char* n, char** x) { return std::strtod(n, x); });
@@ -464,8 +500,8 @@ WINAPK_GUEST_ABI double g_wcstod(const wchar32* s, wchar32** e) {
 WINAPK_GUEST_ABI float g_wcstof(const wchar32* s, wchar32** e) {
     return wide_number<float>(s, e, [](const char* n, char** x) { return std::strtof(n, x); });
 }
-WINAPK_GUEST_ABI long double g_wcstold(const wchar32* s, wchar32** e) {
-    return wide_number<long double>(s, e, [](const char* n, char** x) { return std::strtold(n, x); });
+WINAPK_GUEST_ABI GuestQuad g_wcstold(const wchar32* s, wchar32** e) {
+    return wide_number<GuestQuad>(s, e, [](const char* n, char** x) { return guest_strtold(n, x); });
 }
 
 // Bionic's _ctype_ (OpenBSD gen/ctype_.c): a pointer to a 1 + 256 entry class
@@ -512,6 +548,363 @@ WINAPK_GUEST_ABI const char* g_nl_langinfo(int item) {
     };
     const size_t count = sizeof(kItems) / sizeof(kItems[0]);
     return item > 0 && static_cast<size_t>(item) < count ? kItems[item] : "";
+}
+
+// ---- more of <wchar.h>, as OpenBSD's functions Bionic builds ---------------------------------
+WINAPK_GUEST_ABI wchar32* g_wcpcpy(wchar32* d, const wchar32* s) {
+    for (; (*d = *s) != 0; ++d, ++s) {
+    }
+    return d;
+}
+WINAPK_GUEST_ABI wchar32* g_wcpncpy(wchar32* d, const wchar32* s, size_t n) {
+    for (; n > 0; --n, ++d, ++s) {
+        if ((*d = *s) == 0) {
+            wchar32* const end = d;
+            while (--n > 0) *++d = 0;  // pads with zeros, and returns the first of them
+            return end;
+        }
+    }
+    return d;
+}
+WINAPK_GUEST_ABI wchar32* g_wcsncat(wchar32* d, const wchar32* s, size_t n) {
+    wchar32* p = d;
+    while (*p) ++p;
+    for (; n > 0 && *s; --n) *p++ = *s++;
+    *p = 0;
+    return d;
+}
+WINAPK_GUEST_ABI size_t g_wcsspn(const wchar32* s, const wchar32* accept) {
+    const wchar32* p = s;
+    for (; *p; ++p) {
+        const wchar32* a = accept;
+        while (*a && *a != *p) ++a;
+        if (!*a) break;
+    }
+    return static_cast<size_t>(p - s);
+}
+WINAPK_GUEST_ABI size_t g_wcscspn(const wchar32* s, const wchar32* reject) {
+    const wchar32* p = s;
+    for (; *p; ++p) {
+        for (const wchar32* r = reject; *r; ++r) {
+            if (*r == *p) return static_cast<size_t>(p - s);
+        }
+    }
+    return static_cast<size_t>(p - s);
+}
+WINAPK_GUEST_ABI wchar32* g_wcspbrk(const wchar32* s, const wchar32* accept) {
+    s += g_wcscspn(s, accept);
+    return *s ? const_cast<wchar32*>(s) : nullptr;
+}
+WINAPK_GUEST_ABI wchar32* g_wcstok(wchar32* s, const wchar32* delim, wchar32** last) {
+    if (!s && !(s = *last)) return nullptr;
+    s += g_wcsspn(s, delim);
+    if (!*s) {
+        *last = nullptr;
+        return nullptr;
+    }
+    wchar32* const token = s;
+    s += g_wcscspn(s, delim);
+    if (*s) {
+        *s = 0;
+        *last = s + 1;
+    } else {
+        *last = nullptr;
+    }
+    return token;
+}
+WINAPK_GUEST_ABI wchar32* g_wcsdup(const wchar32* s) {
+    const size_t bytes = (g_wcsnlen(s, SIZE_MAX) + 1) * sizeof(wchar32);
+    auto* copy = static_cast<wchar32*>(std::malloc(bytes));
+    if (copy) std::memcpy(copy, s, bytes);
+    return copy;
+}
+WINAPK_GUEST_ABI wchar32* g_wmempcpy(wchar32* d, const wchar32* s, size_t n) {
+    std::memcpy(d, s, n * sizeof(wchar32));
+    return d + n;
+}
+// <wctype.h>'s case mappings by name: Bionic's wctrans_t is 1 for "tolower" and 2 for "toupper".
+WINAPK_GUEST_ABI uintptr_t g_wctrans(const char* name) {
+    if (std::strcmp(name, "tolower") == 0) return 1;
+    if (std::strcmp(name, "toupper") == 0) return 2;
+    *guest_errno() = kEINVAL;
+    return 0;
+}
+WINAPK_GUEST_ABI wchar32 g_towctrans(wchar32 c, uintptr_t mapping) {
+    if (mapping == 1) return g_towlower(c);
+    if (mapping == 2) return g_towupper(c);
+    *guest_errno() = kEINVAL;
+    return c;
+}
+
+// ---- <uchar.h> -------------------------------------------------------------------------------
+// char32_t is wchar_t here, so mbrtoc32 and c32rtomb are mbrtowc and wcrtomb. A char16_t above the
+// basic plane is two surrogates: the second waits in the state (count 0x80, mbrtoc16's low one;
+// 0x81, c16rtomb's high one), as Bionic keeps it.
+WINAPK_GUEST_ABI size_t g_mbrtoc16(char16_t* pc16, const char* s, size_t n, void* ps) {
+    static thread_local MbState internal;
+    MbState* st = state_or(ps, &internal);
+    if (st->count == 0x80) {
+        if (pc16) *pc16 = static_cast<char16_t>(st->seq[0] | (st->seq[1] << 8));
+        st->count = 0;
+        return static_cast<size_t>(-3);
+    }
+    if (!s) {
+        st->count = 0;
+        return 0;
+    }
+    wchar32 c = 0;
+    const size_t r = decode(&c, s, n, st);
+    if (r == kIllegal || r == kIncomplete) return r;
+    if (c < 0x10000) {
+        if (pc16) *pc16 = static_cast<char16_t>(c);
+        return r;
+    }
+    const wchar32 v = c - 0x10000;
+    const char16_t low = static_cast<char16_t>(0xdc00 | (v & 0x3ff));
+    if (pc16) *pc16 = static_cast<char16_t>(0xd800 | (v >> 10));
+    st->seq[0] = static_cast<unsigned char>(low & 0xff);
+    st->seq[1] = static_cast<unsigned char>(low >> 8);
+    st->count = 0x80;
+    return r;
+}
+WINAPK_GUEST_ABI size_t g_c16rtomb(char* s, char16_t c16, void* ps) {
+    static thread_local MbState internal;
+    MbState* st = state_or(ps, &internal);
+    if (!s) {
+        st->count = 0;
+        return 1;
+    }
+    wchar32 c = c16;
+    if (st->count == 0x81) {
+        const wchar32 high = static_cast<wchar32>(st->seq[0] | (st->seq[1] << 8));
+        st->count = 0;
+        if (c16 < 0xdc00 || c16 > 0xdfff) return *guest_errno() = 84, kIllegal;
+        c = 0x10000 + ((high - 0xd800) << 10) + (c16 - 0xdc00);
+    } else if (c16 >= 0xd800 && c16 <= 0xdbff) {
+        st->seq[0] = static_cast<unsigned char>(c16 & 0xff);
+        st->seq[1] = static_cast<unsigned char>(c16 >> 8);
+        st->count = 0x81;
+        return 0;
+    } else if (c16 >= 0xdc00 && c16 <= 0xdfff) {
+        return *guest_errno() = 84, kIllegal;
+    }
+    return g_wcrtomb(s, c, nullptr);
+}
+
+
+// ---- <iconv.h> -------------------------------------------------------------------------------
+// As Bionic's (libc/bionic/iconv.cpp): ASCII, UTF-8, UTF-16 and UTF-32 of either byte order and
+// wchar_t, one character at a time, with GNU's //IGNORE and //TRANSLIT on the destination. Any
+// other encoding is EINVAL from iconv_open, as on a device.
+enum class IconvEncoding { ascii, utf8, utf16le, utf16be, utf32le, utf32be, wchar };
+enum class IconvMode { error, ignore, translit };
+
+// Unicode's charset alias matching (TR22): punctuation and case do not count, nor a 0 before a digit.
+bool iconv_match(const char* lhs, const char* rhs) {
+    while (*lhs && *rhs) {
+        for (; *lhs; ++lhs) {
+            const unsigned char c = static_cast<unsigned char>(*lhs), next = static_cast<unsigned char>(lhs[1]);
+            if (std::isalnum(c) && (c != '0' || !std::isdigit(next))) break;
+        }
+        if (std::tolower(static_cast<unsigned char>(*lhs)) != std::tolower(static_cast<unsigned char>(*rhs))) break;
+        ++lhs;
+        ++rhs;
+    }
+    return (*lhs == '\0' || std::strstr(lhs, "//") == lhs) && *rhs == '\0';
+}
+
+bool iconv_parse(const char* s, IconvEncoding* encoding, IconvMode* mode) {
+    if (!s) return false;
+    if (const char* suffix = std::strstr(s, "//")) {
+        if (!mode) return false;
+        if (std::strcmp(suffix, "//IGNORE") == 0) *mode = IconvMode::ignore;
+        else if (std::strcmp(suffix, "//TRANSLIT") == 0) *mode = IconvMode::translit;
+        else return false;
+    }
+    static const struct { const char* name; IconvEncoding encoding; } kNames[] = {
+        {"utf8", IconvEncoding::utf8},       {"ascii", IconvEncoding::ascii},     {"usascii", IconvEncoding::ascii},
+        {"utf16le", IconvEncoding::utf16le}, {"utf16be", IconvEncoding::utf16be}, {"utf32le", IconvEncoding::utf32le},
+        {"utf32be", IconvEncoding::utf32be}, {"wchart", IconvEncoding::wchar},
+    };
+    for (const auto& n : kNames) {
+        if (iconv_match(s, n.name)) return *encoding = n.encoding, true;
+    }
+    return false;
+}
+
+struct IconvConverter {
+    IconvEncoding src = IconvEncoding::ascii, dst = IconvEncoding::ascii;
+    IconvMode mode = IconvMode::error;
+
+    int64_t convert(char** src_buf0, size_t* src_left0, char** dst_buf0, size_t* dst_left0) {
+        wc = 0;
+        replacements = 0;
+        ignored = false;
+        src_buf = src_buf0, src_left = src_left0, dst_buf = dst_buf0, dst_left = dst_left0;
+        while (*src_left > 0) {
+            if (!get_next() || !put()) return -1;
+        }
+        if (mode == IconvMode::translit) return static_cast<int64_t>(replacements);
+        if (ignored) return *guest_errno() = kEILSEQ, -1;
+        return 0;
+    }
+
+private:
+    char32_t wc = 0;
+    char buf[16];
+    size_t src_used = 0, dst_used = 0, replacements = 0;
+    bool ignored = false;
+    char** src_buf = nullptr;
+    size_t* src_left = nullptr;
+    char** dst_buf = nullptr;
+    size_t* dst_left = nullptr;
+
+    uint32_t in(const char* p, size_t bytes, bool big) {
+        const auto* b = reinterpret_cast<const uint8_t*>(p);
+        uint32_t v = 0;
+        for (size_t i = 0; i < bytes; ++i) v |= static_cast<uint32_t>(b[i]) << 8 * (big ? bytes - 1 - i : i);
+        src_used = bytes;
+        return v;
+    }
+    void out(char* p, uint32_t v, size_t bytes, bool big) {
+        for (size_t i = 0; i < bytes; ++i) p[i] = static_cast<char>(v >> 8 * (big ? bytes - 1 - i : i));
+    }
+
+    bool get_next() {
+        int error = 0;
+        switch (src) {
+            case IconvEncoding::ascii:
+                wc = static_cast<unsigned char>(**src_buf);
+                src_used = 1;
+                if (wc > 0x7f) error = kEILSEQ;
+                break;
+            case IconvEncoding::utf8: {
+                MbState st{};
+                wchar32 c = 0;
+                src_used = decode(&c, *src_buf, *src_left, &st);
+                wc = c;
+                if (src_used == kIncomplete) return *guest_errno() = kEINVAL, false;
+                if (src_used == kIllegal) error = kEILSEQ;
+                break;
+            }
+            case IconvEncoding::utf16be:
+            case IconvEncoding::utf16le: {
+                if (*src_left < 2) return *guest_errno() = kEINVAL, false;
+                const bool big = src == IconvEncoding::utf16be;
+                wc = in(*src_buf, 2, big);
+                if (wc >= 0xd800 && wc <= 0xdfff) {
+                    if (wc >= 0xdc00) return *guest_errno() = kEILSEQ, false;  // a low surrogate first
+                    if (*src_left < 4) return *guest_errno() = kEINVAL, false;
+                    const uint32_t hi = wc, lo = in(*src_buf + 2, 2, big);
+                    wc = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00);
+                    src_used = 4;
+                }
+                break;
+            }
+            case IconvEncoding::utf32be:
+            case IconvEncoding::utf32le:
+            case IconvEncoding::wchar:
+                if (*src_left < 4) return *guest_errno() = kEINVAL, false;
+                wc = in(*src_buf, 4, src == IconvEncoding::utf32be);
+                break;
+        }
+        if (error == kEILSEQ) {
+            *guest_errno() = kEILSEQ;
+            switch (mode) {
+                case IconvMode::error:
+                    return false;
+                case IconvMode::ignore:
+                    *src_buf += src_used;
+                    *src_left -= src_used;
+                    ignored = true;
+                    return *src_left > 0 ? get_next() : (*guest_errno() = kEILSEQ, false);
+                case IconvMode::translit:
+                    wc = '?';
+                    ++replacements;
+                    return true;
+            }
+        }
+        return true;
+    }
+
+    bool put() {
+        bool illegal = false;
+        switch (dst) {
+            case IconvEncoding::ascii:
+                buf[0] = static_cast<char>(wc);
+                dst_used = 1;
+                illegal = wc > 0x7f;
+                break;
+            case IconvEncoding::utf8:
+                dst_used = encode(buf, wc);
+                illegal = dst_used == kIllegal;
+                break;
+            case IconvEncoding::utf16be:
+            case IconvEncoding::utf16le: {
+                const bool big = dst == IconvEncoding::utf16be;
+                if (wc < 0x10000) {
+                    out(buf, wc, 2, big);
+                    dst_used = 2;
+                } else {  // above the basic plane: a surrogate pair
+                    const uint32_t v = wc - 0x10000;
+                    out(buf, 0xd800 | (v >> 10), 2, big);
+                    out(buf + 2, 0xdc00 | (v & 0x3ff), 2, big);
+                    dst_used = 4;
+                }
+                break;
+            }
+            case IconvEncoding::utf32be:
+            case IconvEncoding::utf32le:
+            case IconvEncoding::wchar:
+                out(buf, wc, 4, dst == IconvEncoding::utf32be);
+                dst_used = 4;
+                break;
+        }
+        if (illegal) {
+            *guest_errno() = kEILSEQ;
+            if (mode == IconvMode::ignore) {
+                *src_buf += src_used;
+                *src_left -= src_used;
+                ignored = true;
+                return true;
+            }
+            if (mode == IconvMode::translit) {
+                wc = '?';
+                ++replacements;
+                return put();
+            }
+            return false;
+        }
+        if (dst_used > *dst_left) return *guest_errno() = 7 /* E2BIG */, false;
+        std::memcpy(*dst_buf, buf, dst_used);
+        *src_buf += src_used;
+        *src_left -= src_used;
+        *dst_buf += dst_used;
+        *dst_left -= dst_used;
+        return true;
+    }
+};
+
+IconvConverter* const kNoIconv = reinterpret_cast<IconvConverter*>(~uintptr_t{0});
+
+WINAPK_GUEST_ABI IconvConverter* g_iconv_open(const char* to, const char* from) {
+    auto* c = new IconvConverter;
+    if (!iconv_parse(from, &c->src, nullptr) || !iconv_parse(to, &c->dst, &c->mode)) {
+        delete c;
+        *guest_errno() = kEINVAL;
+        return kNoIconv;
+    }
+    return c;
+}
+WINAPK_GUEST_ABI int64_t g_iconv(IconvConverter* c, char** src, size_t* src_left, char** dst, size_t* dst_left) {
+    if (c == kNoIconv) return *guest_errno() = kEBADF, -1;
+    if (!src) return 0;  // no encoding here has a shift state to flush
+    return c->convert(src, src_left, dst, dst_left);
+}
+WINAPK_GUEST_ABI int g_iconv_close(IconvConverter* c) {
+    if (c == kNoIconv) return *guest_errno() = kEBADF, -1;
+    delete c;
+    return 0;
 }
 
 const ShimSymbol kSymbols[] = {
@@ -577,6 +970,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("wcsxfrm_l", g_wcsxfrm),
     WINAPK_SHIM("wcsnlen", g_wcsnlen),
     WINAPK_SHIM("wcsncmp", g_wcsncmp),
+    WINAPK_SHIM("wcscasecmp", g_wcscasecmp),
+    WINAPK_SHIM("wcsncasecmp", g_wcsncasecmp),
+    WINAPK_SHIM("wcscasecmp_l", g_wcscasecmp),
+    WINAPK_SHIM("wcsncasecmp_l", g_wcsncasecmp),
     WINAPK_SHIM("wcscoll", g_wcscoll),
     WINAPK_SHIM("wcsxfrm", g_wcsxfrm),
     WINAPK_SHIM("wcschr", g_wcschr),
@@ -593,6 +990,35 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("wcstod", g_wcstod),
     WINAPK_SHIM("wcstof", g_wcstof),
     WINAPK_SHIM("wcstold", g_wcstold),
+    WINAPK_SHIM("mbrtoc32", g_mbrtowc),
+    WINAPK_SHIM("iconv_open", g_iconv_open),
+    WINAPK_SHIM("iconv", g_iconv),
+    WINAPK_SHIM("iconv_close", g_iconv_close),
+    WINAPK_SHIM("c32rtomb", g_wcrtomb),
+    WINAPK_SHIM("mbrtoc16", g_mbrtoc16),
+    WINAPK_SHIM("c16rtomb", g_c16rtomb),
+    WINAPK_SHIM("wcpcpy", g_wcpcpy),
+    WINAPK_SHIM("wcpncpy", g_wcpncpy),
+    WINAPK_SHIM("wcsncat", g_wcsncat),
+    WINAPK_SHIM("wcsspn", g_wcsspn),
+    WINAPK_SHIM("wcscspn", g_wcscspn),
+    WINAPK_SHIM("wcspbrk", g_wcspbrk),
+    WINAPK_SHIM("wcstok", g_wcstok),
+    WINAPK_SHIM("wcsdup", g_wcsdup),
+    WINAPK_SHIM("wmempcpy", g_wmempcpy),
+    WINAPK_SHIM("wctrans", g_wctrans),
+    WINAPK_SHIM("towctrans", g_towctrans),
+    WINAPK_SHIM("wctrans_l", g_wctrans),
+    WINAPK_SHIM("towctrans_l", g_towctrans),
+    WINAPK_SHIM("wcstoimax", g_wcstoll),
+    WINAPK_SHIM("wcstoumax", g_wcstoull),
+    WINAPK_SHIM("wcstol_l", g_wcstol),
+    WINAPK_SHIM("wcstoll_l", g_wcstoll),
+    WINAPK_SHIM("wcstoul_l", g_wcstoul),
+    WINAPK_SHIM("wcstoull_l", g_wcstoull),
+    WINAPK_SHIM("wcstod_l", g_wcstod),
+    WINAPK_SHIM("wcstof_l", g_wcstof),
+    WINAPK_SHIM("wcstold_l", g_wcstold),
 };
 
 }  // namespace
