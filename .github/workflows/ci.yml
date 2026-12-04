@@ -641,6 +641,18 @@ jobs:
           cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/zone-rules-test)"
           "$JAVA_HOME/bin/java" -cp "$cp" ZoneRulesProviderPropertyTest | tee zone-rules-test.log
           grep -q "ALL PASSED" zone-rules-test.log
+      - name: Run the pairip registry heuristic test
+        run: |
+          # ClassFileRewriter.collectPairipRegistryWirings wires an extracted "$NNN"
+          # sibling only when its first parameter is the class itself (the moved body),
+          # and skips one whose first parameter is the superclass (pairip's super
+          # call-site helper): wiring that helper ran only super.onCreate (Weather XL, #229).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -cp stage/lib/macapk-loader.jar -d build/pairip-reg-test \
+            windows/test/java/PairipRegistryHeuristicTest.java
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/pairip-reg-test)"
+          "$JAVA_HOME/bin/java" -cp "$cp" PairipRegistryHeuristicTest | tee pairip-reg-test.log
+          grep -q "ALL PASSED" pairip-reg-test.log
       - name: Run the app install test
         run: |
           # com.winapk.tools.AppInstall: a bundle installs as a device leaves it, and installs again from
