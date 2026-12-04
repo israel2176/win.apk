@@ -36,6 +36,14 @@ struct HostMethods {
 // profile it leaves (runtime_main.cpp, "arm64 translation, in the background").
 void aot_app_exiting();
 
+// Arm the pairip integrity-gate capture (native_log.cpp): a JVMTI
+// NativeMethodBind callback that records com.pairip.VMRunner.executeVM's real
+// bound address, so the in-layer gate can run it for the benign resolver /
+// method-body calls while bypassing the integrity program. Must run before the
+// app loads libpairipcore, so register_host_natives calls it at JVM setup.
+// Idempotent; a no-op for a non-pairip app (executeVM is just never bound).
+void arm_pairip_gate_capture(JNIEnv* env);
+
 // The implementations, one file per Java class.
 HostMethods native_log_methods();    // native_log.cpp
 HostMethods native_cocoa_methods();  // native_cocoa.cpp

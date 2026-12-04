@@ -920,6 +920,26 @@ Not Play-certified: no Google signing certificate, no installed
 `com.google.android.gms` package, no Play Integrity or SafetyNet, Play
 Billing answers `BILLING_UNAVAILABLE`, the Maps SDK lays out a blank map.
 
+A separate protection is **pairip** (Google Play's app-level method
+virtualization): it moves some methods' bodies into a bytecode VM in
+`libpairipcore.so` reached through `com.pairip.VMRunner.executeVM`, and runs a
+startup/integrity *program* the same way (an empty args array). That program
+false-detonates on a non-stock process — it forks an anti-tamper watchdog with
+a raw `clone(2)` the shim cannot service, and dies reading unmapped memory. The
+integrity gate (`windows/host/native_log.cpp`, armed from
+`register_host_natives`, rebound from Boot's `nativeRegisterPairipGate`) answers
+this generically, with no per-app knowledge: a JVMTI `NativeMethodBind` records
+the real `executeVM` address, the gate returns null for the integrity program
+(nargs==0, which is what `VMRunner.invoke` expects and what a device discards
+anyway), and runs the benign resolver / method-body calls (nargs>=1) on the real
+VM under a vectored-exception crash guard. It is a no-op for a non-pairip app
+(`executeVM` is never bound). The gate does not forge Play's attestation and
+does not decrypt an app's strings or its virtualized method bodies: an app whose
+pairip use is only the integrity check now runs, while one that also encrypts
+strings or virtualizes a method it needs (e.g. Weather XL's `MainActivity.onCreate`)
+needs that data captured from a device, which Win.apk does not ship
+(`MACAPK_PAIRIP_INJECT_STRINGS` replays a captured string pool for testing).
+
 ### Google services: cross-process Binder and the system broker
 
 With Settings > Google account > "Use Google services (experimental)" on

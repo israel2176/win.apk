@@ -254,6 +254,10 @@ bool register_host_natives(JNIEnv* env, jvmtiEnv* jvmti, NativeStats* stats) {
     java_io_set_path_mapper(&winapk::android_host_path);
     java_io_open_init(env);
     sqlite_android_paths_init();
+    // Arm the pairip integrity-gate capture before the app loads VMRunner, so
+    // the NativeMethodBind event records the real executeVM address when
+    // libpairipcore binds it (native_log.cpp). No-op for a non-pairip app.
+    arm_pairip_gate_capture(env);
     return true;
 }
 

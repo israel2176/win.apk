@@ -1844,6 +1844,11 @@ public final class ClassFileRewriter {
             //    cannot know which the registry points at without the VM program.
             java.util.Map<String, String> extracted = new java.util.HashMap<>();
             java.util.Set<String> ambiguous = new java.util.HashSet<>();
+            // An extracted body takes this class as its first parameter (the receiver). A "$NNN"
+            // whose first parameter is another type -- the superclass -- is a call-site helper
+            // (pairip's checkcast + invokespecial for a super call), not the moved body: wiring
+            // it ran only super.onCreate and skipped the app's own onCreate (Weather XL, #229).
+            String selfDesc = className == null ? null : "(L" + className.replace('.', '/') + ";";
             for (MethodEntry m : cf.methods) {
                 if ((m.accessFlags & ACC_STATIC) == 0) continue;
                 String mn = cf.utf8(m.nameIndex);
@@ -1855,6 +1860,10 @@ public final class ClassFileRewriter {
                     if (c < '0' || c > '9') { digits = false; break; }
                 }
                 if (!digits) continue;
+                if (selfDesc != null) {
+                    String desc = cf.utf8(m.descIndex);
+                    if (desc == null || !desc.startsWith(selfDesc)) continue;
+                }
                 String base = mn.substring(0, d);
                 if (extracted.put(base, mn) != null) ambiguous.add(base);
             }
