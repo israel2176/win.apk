@@ -460,7 +460,50 @@ public final class Boot {
         // launcher then found a link where the new label.txt should be, the update
         // counted as failed, and the Play Store was gone from the library.
         "label.txt", "package.txt", "icon.png.previous", "classes.jar.tmp",
-        "AndroidManifest.txt", "aot-guard.txt", "notifications");
+        "AndroidManifest.txt", "aot-guard.txt", "notifications",
+        // The app's run files the system keeps for it (RUN_FILES below).
+        "task-state.parcel", "task-state.parcel.part", "applinks.txt", "applinks.txt.tmp",
+        "host-urls", "last-crash");
+
+    /** Run files Win.apk keeps in the code dir, which older builds took for the app's: the
+     *  migration below moved them to the data dir and left a link, and ensureCodeDirLinks made
+     *  the link again at every start. The task kept across the process's end
+     *  (SavedTask, AppHost.Start.savedTask) was then written through the link while the window's
+     *  close deleted only the link, so every start restored the task of the day it moved (soundcore
+     *  came back on its login screen alone, where its Skip has nothing to close). */
+    static final java.util.Set<String> RUN_FILES = java.util.Set.of(
+        "task-state.parcel", "task-state.parcel.part", "applinks.txt", "applinks.txt.tmp",
+        "host-urls", "last-crash");
+
+    /** Undo what older builds did to RUN_FILES: drop the code dir's link, and delete the data dir's
+     *  copy it led to, which is stale. A copy no link leads to is deleted only for the task, a name
+     *  only Win.apk writes, sealed for the user. Never throws. */
+    static void repairRunFilesMovedToDataDir(File codeDir, File dataDir) {
+        if (codeDir == null || dataDir == null || codeDir.equals(dataDir)) return;
+        int fixed = 0;
+        for (String name : RUN_FILES) {
+            java.nio.file.Path at = new File(codeDir, name).toPath();
+            java.nio.file.Path moved = new File(dataDir, name).toPath();
+            try {
+                boolean linked = java.nio.file.Files.isSymbolicLink(at);
+                if (linked) {
+                    java.nio.file.Files.delete(at);
+                    fixed++;
+                }
+                if ((linked || name.startsWith("task-state.parcel"))
+                        && java.nio.file.Files.exists(moved, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    deleteTree(moved.toFile());
+                    fixed++;
+                }
+            } catch (Throwable t) {
+                NativeLog.w(TAG, "run files: could not repair " + name + ": " + t);
+            }
+        }
+        if (fixed > 0) {
+            NativeLog.i(TAG, "run files: removed " + fixed + " link(s) and moved copies of Win.apk's "
+                + "run files (an older build took them for the app's)");
+        }
+    }
 
     static boolean isCodeDirArtifact(String name) {
         return CODE_DIR_OURS.contains(name) || name.startsWith(".macapk");
@@ -1575,6 +1618,7 @@ public final class Boot {
         // lib-main/lib-compressed, crash logs -- wrote into a directory an update
         // or reinstall replaces. Move what apps already wrote there home, once,
         // before any app code (or SoLoader lookup below) runs.
+        repairRunFilesMovedToDataDir(new File(appDir), persistentDataDir);
         migrateAppDataOutOfCodeDir(new File(appDir), persistentDataDir);
         ensureCodeDirLinks(new File(appDir), persistentDataDir);
         if (appCl instanceof AppClassLoader aclData) aclData.macapkSetDataDir(persistentDataDir);
