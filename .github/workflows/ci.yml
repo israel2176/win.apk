@@ -1058,6 +1058,18 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/stubs-test windows/test/java/FrameworkStubsTest.java
           MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
             --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/stubs-test)" FrameworkStubsTest
+      - name: Run the bitmap parcel test
+        run: |
+          # A Bitmap through a Parcel and back (writeToParcel, CREATOR) as a device's: size, config,
+          # density, alpha, mutability, color space and pixels. hwui's host build only throws; the
+          # natives are windows/java/aosp_gfx's MissingNatives. In winapk-runtime (--java-test).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bitmap-parcel-test windows/test/java/BitmapParcelTest.java
+          MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
+            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/bitmap-parcel-test)" \
+            BitmapParcelTest | tee bitmap-parcel-test.log
+          grep -q "ALL PASSED" bitmap-parcel-test.log
       - name: Run the PBE providers test
         run: |
           # The password-based crypto Android answers from BC (PBEWithMD5AndDES with any salt, the
@@ -1311,6 +1323,17 @@ jobs:
             org.robolectric.res.android.FindEntryByNameTest "$(cygpath -w stage/bin/aosp/framework-res-34.apk)" \
             | tee find-entry-test.log
           grep -q "ALL PASSED" find-entry-test.log
+      - name: Run the APK from a file descriptor test
+        run: |
+          # ApkAssets.loadFromFd (ResourcesProvider.loadFromApk) on aosp-resources.jar: the whole APK, and
+          # the part between an offset and a length, read without moving or closing the descriptor, as
+          # libandroidfw reads it (Play services' modules add their APK's resources this way).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-resources.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/apkassets-fd-test windows/test/java/com/winapk/aospres/ApkAssetsFdTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/apkassets-fd-test)" com.winapk.aospres.ApkAssetsFdTest \
+            "$(cygpath -w stage/bin/aosp/framework-res-34.apk)" | tee apkassets-fd-test.log
+          grep -q "ALL PASSED" apkassets-fd-test.log
       - name: Run the Google token service test
         run: |
           # The master token held by the account's owner alone (com.macapk.gms.GmsStore,

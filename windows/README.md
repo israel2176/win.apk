@@ -763,6 +763,15 @@ before these changes.
       and any `BitmapFactory` decode into an `inBitmap` (Options clears its
       gain map first). `MissingNatives` answers none (`nativeHasGainmap`
       false, `nativeExtractGainmap` null, `nativeSetGainmap` nothing).
+    - A Bitmap through a Parcel: hwui's host build has
+      `Bitmap_writeToParcel` and `Bitmap_createFromParcel` only throw
+      ("Cannot use parcels outside of Android"), so no bitmap crossed a
+      Parcel (the Maps SDK's `BitmapDescriptorFactory.fromBitmap`, every
+      marker's picture, died with it). `MissingNatives.nativeWriteToParcel`
+      writes the bitmap's mutability, config, size, density, alpha and
+      premultiplication, named color space and pixels (a HARDWARE bitmap as
+      ARGB_8888), and `nativeCreateFromParcel` (from `Bitmap$1`, the
+      `CREATOR`) makes it again; `windows/test/java/BitmapParcelTest.java`.
     - HEIF and AVIF pictures (a phone's photos): the library has no HEIF
       codec (a device's comes from its media stack), so AOSP's
       `BitmapFactory` gave null and `ImageDecoder` threw, where the Java2D
@@ -2919,7 +2928,14 @@ every such change is listed here:
   `MacApkPackageManager.java`; Unity builds its data path from `sourceDir` and
   takes one that does not start with `/` for something else), and
   `windows/java/aosp_res`'s `NativeApkAssets` loads one table for an APK by
-  either name. `nativeLibraryDir` stays a host path on purpose: the class
+  either name. An APK handed over as a file descriptor
+  (`ResourcesProvider.loadFromApk`/`loadFromTable`, `ApkAssets.loadFromFd`,
+  whole or between an offset and a length) is read as libandroidfw reads it,
+  without moving or closing the descriptor: its bytes are copied to a temporary
+  file, which the port opens as an APK (or a bare `resources.arsc` for a
+  table). Play services' modules add their APK's resources this way (Maps'
+  `MapsDynamite`); the descriptor was read as a table before, and the module's
+  drawables were not found (`windows/test/java/com/winapk/aospres/ApkAssetsFdTest.java`). `nativeLibraryDir` stays a host path on purpose: the class
   loader knows a library by its host file (`AppClassLoader`: the stub per ELF,
   `libraryOnSearchPath`'s check for the app's own lib dir), and a loader given
   the Android name as its library path would make a second stub of the same
