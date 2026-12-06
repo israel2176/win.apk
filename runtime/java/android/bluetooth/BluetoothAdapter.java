@@ -28,6 +28,13 @@ public class BluetoothAdapter {
         return r != null && "1".equals(r[2]);
     }
     public int     getState()        { return isEnabled() ? STATE_ON : STATE_OFF; }
+    // BLE-only mode (@SystemApi): the radio is Windows', on or off as a whole, so LE is on with it
+    // and cannot be turned on alone; AOSP answers false when the request is not taken.
+    public boolean isLeEnabled() { return isEnabled(); }
+    public boolean enableBLE() { return false; }
+    public boolean disableBLE() { return false; }
+    /** AOSP (@SystemApi): Settings > Location > Bluetooth scanning, off here: no scans while the radio is off. */
+    public boolean isBleScanAlwaysAvailable() { return false; }
     public String  getAddress()      { return "02:00:00:00:00:00"; } // AOSP's redacted constant
     public String  getName() {
         String[] r = com.macapk.loader.HostRadios.bluetoothRadio();

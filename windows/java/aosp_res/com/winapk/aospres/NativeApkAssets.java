@@ -60,16 +60,56 @@ public final class NativeApkAssets {
         }
     }
 
+    // ApkAssets' FORMAT_* are private: an APK, or a bare resources.arsc.
+    private static final int FORMAT_APK = 0;
+    private static final int FORMAT_ARSC = 2;
+
     public static long nativeLoadFd(int format, FileDescriptor fd, String name, int flags, AssetsProvider provider)
             throws IOException {
-        CppApkAssets a = CppApkAssets.loadArscFromFd(fd);
-        if (a == null) throw new IOException("Failed to load from the file descriptor " + fd);
-        return Registries.NATIVE_APK_ASSETS_REGISTRY.register(a);
+        return loadFd(format, fd, name, 0, -1, flags);
     }
 
     public static long nativeLoadFdOffsets(int format, FileDescriptor fd, String name, long offset, long length,
             int flags, AssetsProvider provider) throws IOException {
-        throw new IOException("ApkAssets from part of a file descriptor: not supported (" + name + ")");
+        return loadFd(format, fd, name, offset, length, flags);
+    }
+
+    // ResourcesProvider.loadFromApk/loadFromTable hand libandroidfw a descriptor, which it reads
+    // from the given offset (or the whole file) without moving or closing it. The port opens an
+    // APK only by path (ZipFileRO), so the descriptor's bytes are copied to a temporary file first:
+    // Play services' modules (Dynamite, Chimera) add their own APK's resources this way.
+    private static long loadFd(int format, FileDescriptor fd, String name, long offset, long length, int flags)
+            throws IOException {
+        if (format != FORMAT_APK && format != FORMAT_ARSC) {
+            throw new IOException("ApkAssets format " + format + " from a file descriptor: not supported (" + name
+                    + ")");
+        }
+        java.io.File copy = java.io.File.createTempFile("apkassets", format == FORMAT_APK ? ".apk" : ".arsc");
+        copy.deleteOnExit();
+        // Not closed: the descriptor stays the caller's (closing the stream would close it).
+        java.nio.channels.FileChannel in = new java.io.FileInputStream(fd).getChannel();
+        long size = length >= 0 ? length : in.size() - offset;
+        try (java.nio.channels.FileChannel out = java.nio.channels.FileChannel.open(copy.toPath(),
+                java.nio.file.StandardOpenOption.WRITE)) {
+            for (long done = 0; done < size; ) {
+                long n = in.transferTo(offset + done, size - done, out);
+                if (n <= 0) throw new IOException("Short read from the file descriptor of " + name);
+                done += n;
+            }
+        }
+        CppApkAssets a;
+        if (format == FORMAT_APK) {
+            boolean system = (flags & ApkAssets.PROPERTY_SYSTEM) != 0;
+            a = (flags & ApkAssets.PROPERTY_DYNAMIC) != 0 ? CppApkAssets.LoadAsSharedLibrary(copy.getPath(), system)
+                    : CppApkAssets.Load(copy.getPath(), system);
+        } else {
+            try (java.io.FileInputStream table = new java.io.FileInputStream(copy)) {
+                a = CppApkAssets.loadArscFromFd(table.getFD());
+            }
+        }
+        if (a == null) throw new IOException("Failed to load from the file descriptor of " + name);
+        AospRes.log(String.format("resource table %s (%d bytes) loaded from a file descriptor", name, size));
+        return Registries.NATIVE_APK_ASSETS_REGISTRY.register(a);
     }
 
     public static void nativeDestroy(long ptr) {}

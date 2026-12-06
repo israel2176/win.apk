@@ -471,6 +471,8 @@ public class TelephonyManager {
     }
 
     public boolean isDataEnabled() { return true; }
+    /** AOSP's deprecated (@SystemApi) form of isDataEnabled. */
+    @Deprecated public boolean getDataEnabled() { return isDataEnabled(); }
 
     /** AOSP getCellLocation (deprecated): no cellular on Mac.apk. */
     public android.telephony.CellLocation getCellLocation() { return null; }

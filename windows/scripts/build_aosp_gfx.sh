@@ -142,7 +142,9 @@ mkdir -p "$WORK/gen"
 # buffer's array(); the library has no Typeface.nativeRegisterLocaleList (Typeface's static initializer
 # calls it for the families of /system/etc/fonts.xml), no nPunchHole (SurfaceView's punchHole) and no
 # Bitmap.nativeHasGainmap / nativeExtractGainmap / nativeSetGainmap (API 34's HDR gain maps:
-# createScaledBitmap and every createBitmap with a matrix ask for one, BitmapFactory clears an inBitmap's);
+# createScaledBitmap and every createBitmap with a matrix ask for one, BitmapFactory clears an inBitmap's)
+# and no Bitmap.nativeWriteToParcel / nativeCreateFromParcel (hwui's host build throws: no bitmap crossed
+# a Parcel, a Maps marker's among them);
 # AdaptiveIconDrawable reads its mask
 # through the Application, which the app's icon at start is built before (IconMaskThread).
 echo "[aosp-gfx] calls redirected to Win.apk's"
@@ -160,7 +162,11 @@ done
     android/graphics/Typeface nativeRegisterLocaleList '(Ljava/lang/String;)V' com/winapk/aospgfx/MissingNatives
 "$JAVA" "$(native_path "$HERE/AospCallRedirect.java")" "$(native_path "$CLASSES")" android/graphics/Bitmap \
     android/graphics/Bitmap nativeHasGainmap '(J)Z' com/winapk/aospgfx/MissingNatives \
-    nativeExtractGainmap '(J)Landroid/graphics/Gainmap;' nativeSetGainmap '(JJ)V'
+    nativeExtractGainmap '(J)Landroid/graphics/Gainmap;' nativeSetGainmap '(JJ)V' \
+    nativeWriteToParcel '(JILandroid/os/Parcel;)Z'
+"$JAVA" "$(native_path "$HERE/AospCallRedirect.java")" "$(native_path "$CLASSES")" 'android/graphics/Bitmap$1' \
+    android/graphics/Bitmap nativeCreateFromParcel '(Landroid/os/Parcel;)Landroid/graphics/Bitmap;' \
+    com/winapk/aospgfx/MissingNatives
 # The native runtime has no HEIF codec (a device's comes from its media stack): BitmapFactory's and
 # ImageDecoder's decoding natives go through HostImageDecode, which calls AOSP's and, when that fails on a
 # HEIF or AVIF file, decodes it with the host's WIC (NativeImageCodec), as Java2D's graphics did.

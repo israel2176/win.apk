@@ -139,6 +139,9 @@ public class TrafficStats {
     @Deprecated public static long getUidUdpRxPackets(int uid)  { return UNSUPPORTED; }
 
     public static void setThreadStatsTag(int tag) {}
+    // AOSP's backup and restore of the thread's tag around a call (@SystemApi); no tag is kept here.
+    public static void setThreadStatsTagBackup() {}
+    public static void setThreadStatsTagRestore() {}
     // AOSP getAndSetThreadStatsTag(tag): set the calling thread's stats tag and
     // return whatever it was before. We don't track a tag, so report the
     // "no tag" value (0) as the previous tag while accepting the new one.

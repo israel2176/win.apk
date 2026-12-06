@@ -94,6 +94,8 @@ public final class UsageStatsManager {
         return new java.util.ArrayList<ConfigurationStats>();
     }
     public int getAppStandbyBucket() { return STANDBY_BUCKET_ACTIVE; }
+    /** AOSP (@SystemApi): another app's bucket; every app here is active, as the caller's own is. */
+    public int getAppStandbyBucket(String packageName) { return STANDBY_BUCKET_ACTIVE; }
     public boolean isAppInactive(String packageName) { return false; }
 
     /** AOSP UsageStatsManager.EXTRA_EVENT_CATEGORY / EXTRA_EVENT_ACTION

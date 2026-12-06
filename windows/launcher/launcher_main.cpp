@@ -5407,13 +5407,15 @@ void remove_app_files(const std::wstring& name) {
 }
 
 // What the app saved, as Android's "Clear storage" and uninstall take it: its data folder
-// (android\data\data\<package>, and the <package>_<version> folders older runs made) and its folders
-// in shared storage (Android\data and Android\obb).
+// (android\data\data\<package>, and the <package>_<version> folders older runs made), its
+// device-protected storage (android\data\user_de\0\<package>) and its folders in shared storage
+// (Android\data and Android\obb).
 void remove_app_data(const std::string& pkg) {
     if (pkg.empty() || pkg.find_first_of("/\\:") != std::string::npos || pkg == "." || pkg == "..") return;
     const std::wstring p = utf8_to_wide(pkg);
     const fs::path android = data_dir() / L"android";
     remove_tree(android / L"data" / L"data" / p);
+    remove_tree(android / L"data" / L"user_de" / L"0" / p);
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(android / L"data" / L"data", ec)) {
         if (e.path().filename().wstring().rfind(p + L"_", 0) == 0) remove_tree(e.path());
