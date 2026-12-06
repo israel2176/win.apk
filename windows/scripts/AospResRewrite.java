@@ -63,6 +63,7 @@ public class AospResRewrite {
             "android/text/TextUtils.emptyIfNull(Ljava/lang/String;)Ljava/lang/String;", COMPAT,
             "android/text/TextUtils.formatSimple(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;", COMPAT,
             "android/app/ActivityThread.isSystem()Z", COMPAT,
+            "java/lang/System.logW(Ljava/lang/String;)V", COMPAT,
             "android/util/Xml.newFastSerializer()Lcom/android/modules/utils/TypedXmlSerializer;", COMPAT,
             "android/util/Xml.newFastPullParser()Lcom/android/modules/utils/TypedXmlPullParser;", COMPAT);
     /** owner.name+desc of an instance call -> a static on Compat taking the receiver first. */

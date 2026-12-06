@@ -197,6 +197,28 @@ public class UserManager {
      *  no work profile here; consistent with isProfile() above. */
     public boolean isManagedProfile() { return false; }
 
+    // The one user here is the device's owner: not a guest, not a restricted profile, and no other user
+    // exists to remove (@SystemApi forms Google Play services calls).
+    public boolean isGuestUser() { return false; }
+    public boolean isRestrictedProfile() { return false; }
+    public boolean removeUser(UserHandle user) { return false; }
+    /** AOSP (@SystemApi): whether any user has the account; the one user's accounts. */
+    public boolean someUserHasAccount(String accountName, String accountType) {
+        if (accountName == null || accountType == null) return false;
+        for (android.accounts.Account a : android.accounts.AccountManager.get(
+                com.macapk.loader.app.Apps.current()).getAccountsByType(accountType)) {
+            if (accountName.equals(a.name)) return true;
+        }
+        return false;
+    }
+    /** AOSP (@SystemApi): who set a restriction; a set one is the system's, as nobody else can set one. */
+    public int getUserRestrictionSource(String restrictionKey, UserHandle userHandle) {
+        return hasUserRestriction(restrictionKey) ? RESTRICTION_SOURCE_SYSTEM : RESTRICTION_NOT_SET;
+    }
+    /** AOSP (@SystemApi): the seed account a setup wizard is handed when a user is made; none here. */
+    public PersistableBundle getSeedAccountOptions() { return null; }
+    public void clearSeedAccountData() {}
+
     /** AOSP :3086 -- the device's designated "communal profile" (a shared
      *  hub/dock user). Never provisioned here. */
     public boolean isCommunalProfile() { return false; }

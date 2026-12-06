@@ -4282,6 +4282,33 @@ every such change is listed here:
   `android/app/backup/BackupManager.java`: AOSP's members, each answering as AOSP does with no backup
   service (no transport, backup off, `requestRestore` -1): Play services' d2d `MigrateCleaner` died on
   `getCurrentTransport` and the device checkin it ran with never finished.
+  `android/location/LocationRequest.java`: AOSP's hidden `createFromDeprecatedProvider` (the provider picks
+  the deprecated quality), `setInterval`, `setHideFromAppOps`, `setLocationSettingsIgnored`, `setWorkSource`,
+  the builder's `setHiddenFromAppOps`, `setLocationSettingsIgnored`, `setLowPower`, `setWorkSource` and their
+  getters; `android/location/LocationManager.java`: the provider-less `requestLocationUpdates` (the provider
+  the request names), the extra location controller package, `getGnssBatchSize` (0: no GNSS chip) and
+  `setProviderEnabledForUser` (false, as AOSP since Android 11). Play services' fused provider died on them
+  on its `FlpThread`, and two such deaths in two minutes made the broker hold Play services as a bad
+  process, its device checkin with it.
+  `android/security/keystore/recovery/` (`RecoveryController`, `RecoverySession`, `KeyChainSnapshot`,
+  `KeyChainProtectionParams`, `KeyDerivationParams`, `WrappedApplicationKey`): the recoverable keystore,
+  `isRecoverableKeyStoreEnabled` as AOSP's (a secure lock screen) and every call to the service failing with
+  `InternalRecoveryServiceException`, as a failing service's calls do on a device (Win.apk has none); Play
+  services' Folsom module died on the missing class when it started.
+  Its location service and Nearby died the same way at every start, and with them the checkin, on system
+  members Win.apk lacked, each now answering as AOSP does on a device of this kind:
+  `android/app/BroadcastOptions.java` `setTemporaryAppWhitelistDuration`, `setDontSendToRestrictedApps`;
+  `android/bluetooth/BluetoothAdapter.java` `isBleScanAlwaysAvailable` (false), `isLeEnabled` (the radio's
+  state), `enableBLE`/`disableBLE` (false: Windows' radio is on or off as a whole);
+  `android/net/wifi/WifiManager.java` `getMaxSignalLevel`, `startScan(WorkSource)`;
+  `android/telephony/TelephonyManager.java` `getDataEnabled`; `android/os/UserManager.java` `isGuestUser`,
+  `isRestrictedProfile`, `removeUser`, `someUserHasAccount`, `getUserRestrictionSource`, the seed account;
+  `android/app/usage/UsageStatsManager.java` `getAppStandbyBucket(String)`;
+  `android/content/pm/PackageManager.java` `queryBroadcastReceiversAsUser`, `getApplicationInfoAsUser`;
+  `android/net/TrafficStats.java` `setThreadStatsTagBackup`/`Restore`;
+  `android/net/ConnectivityManager.java` `isTetheringSupported` (false). AOSP's `android.compat.Compatibility`
+  (in `aosp-resources.jar`) calls libcore's hidden `System.logW`, which `AospResRewrite` sends to `Compat`:
+  `SharedPreferences`' listeners died on it on the main thread.
   `android/content/ContentProvider.java`: AOSP's `getUriWithoutUserId` and `validateIncomingUri` (the
   slice provider checks each uri with them; `android/provider/DocumentsProvider.java`'s private copy of the
   latter is gone). `android/os/Bundle.java`: `setDefusable(Bundle, boolean)` (no effect outside the

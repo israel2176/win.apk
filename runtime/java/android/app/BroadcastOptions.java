@@ -135,6 +135,17 @@ public class BroadcastOptions {
         return this;
     }
 
+    /** AOSP's deprecated form (@SystemApi): an allowlist of the type a foreground service may start under. */
+    @Deprecated
+    public void setTemporaryAppWhitelistDuration(long duration) {
+        setTemporaryAppAllowlist(duration, TEMPORARY_WHITELIST_TYPE_FOREGROUND_SERVICE_ALLOWED, 0, null);
+    }
+
+    /** AOSP (@SystemApi): no app here is a restricted (background-restricted) one, so nothing changes. */
+    public void setDontSendToRestrictedApps(boolean dontSendToRestrictedApps) {
+        mBundle.putBoolean("android:broadcast.dontSendToRestrictedApps", dontSendToRestrictedApps);
+    }
+
     public BroadcastOptions setShareIdentityEnabled(boolean enable) {
         mBundle.putBoolean(KEY_SHARE_IDENTITY, enable);
         return this;
