@@ -33,6 +33,7 @@
 package com.macapk.loader;
 
 import android.content.ContentProvider;
+import android.content.AttributionSource;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.MatrixCursor;
@@ -155,6 +156,20 @@ public final class RemoteProviders {
             if (code < TX_QUERY || code > TX_BULK_INSERT) return super.onTransact(code, d, r, flags);
             d.enforceInterface(DESCRIPTOR);
             Uri uri = readUri(d);
+            // The caller's identity for the call, as AOSP's Transport sets it from the
+            // AttributionSource each IContentProvider call carries: its package, with the
+            // uid the transport saw. getCallingPackage() answers it (Play services'
+            // module provider decides by it which app is asking).
+            AttributionSource caller = new AttributionSource(Binder.getCallingUid(), d.readString(), null);
+            AttributionSource original = p.macapkSetCallingAttributionSource(caller);
+            try {
+                return serve(code, uri, d, r);
+            } finally {
+                p.macapkSetCallingAttributionSource(original);
+            }
+        }
+
+        private boolean serve(int code, Uri uri, Parcel d, Parcel r) throws RemoteException {
             try {
                 switch (code) {
                     case TX_QUERY: enforce(uri, false); break;
@@ -264,6 +279,8 @@ public final class RemoteProviders {
             Parcel d = Parcel.obtain(), r = Parcel.obtain();
             d.writeInterfaceToken(DESCRIPTOR);
             writeUri(d, uri);
+            // The calling package, as ContentResolver passes its AttributionSource.
+            d.writeString(AttributionSource.myAttributionSource().getPackageName());
             if (args != null) args.accept(d);
             try {
                 remote.transact(code, d, r, 0);

@@ -1991,6 +1991,13 @@ every such change is listed here:
   both ways (`BROADCAST` carries them; `SCHEDULE_BROADCAST` names the sender,
   whose permissions the receiving process asks with `CHECK_PERMISSION`), and
   `RESOLVE_NO_PERMISSION` for a service the caller lacks the permission of.
+  A provider call from another process carries the caller's package, as
+  IContentProvider's AttributionSource does, and `RemoteProviders.Transport`
+  installs it with the caller's uid for the call
+  (`ContentProvider.macapkSetCallingAttributionSource`), so
+  `getCallingPackage` answers the calling app, not the provider's own
+  (Play services' module provider refused every app's module query as coming
+  from a package of another uid).
   `windows/java/aosp_app/.../ActiveBroadcasts.java` and
   `ActivityManagerService.java` keep a registered receiver's permission, pass a
   broadcast's, and answer `grantUriPermission`, `revokeUriPermission` and

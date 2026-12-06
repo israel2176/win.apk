@@ -556,23 +556,23 @@ public abstract class ContentProvider implements ContentInterface, ComponentCall
         return openTypedAssetFile(uri, mimeTypeFilter, opts);
     }
 
-    /** AOSP ContentProvider.getCallingPackage: there is no IPC caller in
-     *  Mac.apk (the app calls its own providers in-process), so the
-     *  calling package is always the app itself. Returns null here when
-     *  no context is attached, matching AOSP's "no active call" return. */
+    /** AOSP ContentProvider.getCallingPackage: the package of the call being
+     *  served, the caller's for a call from another process (RemoteProviders'
+     *  Transport installs it) and the app's own for its in-process calls;
+     *  null when there is no context or while the identity is cleared. */
     public final String getCallingPackage() {
-        return mContext != null ? mContext.getPackageName() : null;
+        return mContext != null ? getCallingPackageUnchecked() : null;
     }
 
     // ---- Calling-identity surface (AOSP :1180-:1294). On a device this is
     // per-thread state the transport installs before dispatching an incoming
-    // IPC. Mac.apk has no IPC: the app calls its own providers in-process, so
-    // the "caller" is always the app itself and the identity is its own
-    // AttributionSource. That is modelled honestly with the same THREAD-LOCAL
-    // shape AOSP uses, so clearCallingIdentity()/restoreCallingIdentity() nest
-    // correctly and getCallingPackageUnchecked() answers null between them --
-    // which is the observable behaviour a provider's own security code
-    // branches on.
+    // IPC: here RemoteProviders.Transport, for a call from another process
+    // (macapkSetCallingAttributionSource). Outside such a call the app is
+    // calling its own provider in-process, so the identity is its own
+    // AttributionSource, with the same THREAD-LOCAL shape AOSP uses, so
+    // clearCallingIdentity()/restoreCallingIdentity() nest correctly and
+    // getCallingPackageUnchecked() answers null between them -- which is the
+    // observable behaviour a provider's own security code branches on.
     private final ThreadLocal<AttributionSource> mCallingAttributionSource =
             new ThreadLocal<AttributionSource>() {
                 @Override protected AttributionSource initialValue() {
@@ -643,6 +643,13 @@ public abstract class ContentProvider implements ContentInterface, ComponentCall
         mCallingAttributionSource.set(attributionSource);
         onCallingPackageChanged();
         return original;
+    }
+
+    /** {@hide} AOSP's Transport is an inner class and calls setCallingAttributionSource
+     *  around each incoming call; Win.apk's transport (com.macapk.loader.RemoteProviders)
+     *  is not, so it goes through this. Returns the previous source, to restore. */
+    public final AttributionSource macapkSetCallingAttributionSource(AttributionSource attributionSource) {
+        return setCallingAttributionSource(attributionSource);
     }
 
     /** AOSP :1125 -- getContext() but throwing instead of returning null.
