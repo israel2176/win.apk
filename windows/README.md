@@ -2897,7 +2897,11 @@ every such change is listed here:
   sees its files by Android's names, not host paths, as on a device. The data
   directory is `/data/user/0/<package>` (`getDataDir`, `getFilesDir`,
   `getCacheDir`, `getDatabasePath`, `java.io.tmpdir`, `ApplicationInfo.dataDir`,
-  all derived from it), its device-protected sibling `/data/user_de/0/<package>`,
+  all derived from it), its device-protected sibling `/data/user_de/0/<package>`
+  (`ApplicationInfo.deviceProtectedDataDir`, where AOSP's `ContextImpl` puts a
+  device-protected context's files; a folder of its own, `android\data\user_de\0\<package>`,
+  which `Boot` makes at start as installd does, so code that keeps a copy in each
+  storage, as Play services' Chimera does with its module config, finds them apart),
   and primary shared storage `/storage/emulated/0`
   (`getExternalStorageDirectory`, and `getExternalFilesDir`/`getObbDir`/… built
   on it). The installed APKs too: `ApplicationInfo.sourceDir`, `publicSourceDir`,

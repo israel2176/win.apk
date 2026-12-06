@@ -1565,6 +1565,9 @@ public final class Boot {
         File appDataDir = winApkAppDataDir(manifest.packageName, persistentDataDir);
         File filesDir = new File(appDataDir, "files"); filesDir.mkdirs();
         File cacheDir = new File(appDataDir, "cache"); cacheDir.mkdirs();
+        // Its device-protected storage, /data/user_de/0/<package>, which installd makes beside
+        // the credential-protected one: ContextImpl makes the folders in it but not it.
+        new File(androidRoot, "data/user_de/0/" + manifest.packageName).mkdirs();
         NativeLog.i(TAG, "data dir: " + persistentDataDir.getAbsolutePath()
                 + (appDataDir != persistentDataDir ? " (the app sees " + appDataDir.getPath() + ")" : ""));
         // v1.0.1641: ApplicationInfo.dataDir now names THIS directory (AOSP:
