@@ -739,7 +739,6 @@ public final class Looper {
                 // reach any Unity game. Only the sensor / input-queue fds are
                 // serviced here (NativeLooper.pollPlainFds); vsync receivers and
                 // AChoreographer callbacks keep their existing cadence.
-                // MACAPK_POLL_FDS_WHEN_BUSY=0 restores the old drain.
                 if (nl != 0) {
                     try { com.macapk.loader.NativeLooper.pollPlainFds(nl); }
                     catch (Throwable ignored) { }
@@ -877,6 +876,15 @@ public final class Looper {
                 if (n == 1 || n == 60 || n == 600 || (n % 3000) == 0)
                     android.util.Log.i("Looper",
                         "MACAPK_REAL_LOOPER: main loop dispatched #" + n + " on thread=" + tn);
+                // As loop() above and AOSP's MessageQueue.next(): the native fds between
+                // messages, or a queue that never empties starves them. soundcore's AI
+                // screen stayed white: its PAG animation (flutter_pag_plugin) decodes video
+                // on every main Choreographer frame, slower than a frame on a slow machine,
+                // so the next frame was due before this drain ended. Flutter's platform
+                // tasks (a timerfd on this looper) then never ran, its first-frame callback
+                // among them, and FlutterBoost never lifted its white cover.
+                try { com.macapk.loader.NativeLooper.pollOnce(nl, 0); }
+                catch (Throwable ignored) { }
             }
             if (dispatched) idledThisBlock = false;
             if (q.isQuitting()) break;
