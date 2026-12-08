@@ -443,7 +443,14 @@ struct AapcsVaList {
     int32_t vr_offs;        // the same for the FP/SIMD registers, 16 bytes each
 };
 
-constexpr size_t kOverflowWords = 32;
+// Stack words a converted va_list carries: JNI's limit of 255 method arguments,
+// all of them on the stack. WhatsApp's simplejni passes 79 to
+// CallStaticLongMethodV; with 32 here, arguments past the 37th were read from
+// past the copy and the JVM died on a garbage reference (#412).
+constexpr size_t kOverflowWords = 256;
+// When the va_list's stack area is not on this thread's guest stack, the copy
+// cannot be bounded by its top: the old fixed amount.
+constexpr size_t kOverflowWordsUnbounded = 32;
 
 // A System V va_list holding the same remaining arguments, with the storage
 // it points into.
@@ -453,8 +460,23 @@ struct SysvVaStorage {
     uint64_t overflow[2 + kOverflowWords];
 };
 
+// How many words of the guest's stack arguments to copy from `stack`: up to
+// the top of this thread's guest stack (its slack included, which is mapped),
+// at most kOverflowWords. The argument count is not known here, so this reads
+// what may follow the arguments, never past the stack's end.
+size_t overflow_words(const uint8_t* stack) {
+    const ThreadState* ts = t_state.get();
+    const auto p = reinterpret_cast<uint64_t>(stack);
+    if (ts && ts->stack && p >= reinterpret_cast<uint64_t>(ts->stack) + kStackGuard &&
+        p < ts->stack_top + kStackSlack) {
+        return std::min<size_t>(kOverflowWords, (ts->stack_top + kStackSlack - p) / 8);
+    }
+    return kOverflowWordsUnbounded;
+}
+
 void convert_va_list(const AapcsVaList* a, SysvVaStorage* s) {
-    std::memset(s, 0, sizeof(*s));
+    std::memset(&s->va, 0, sizeof(s->va));
+    std::memset(s->reg_save, 0, sizeof(s->reg_save));
     const int gp_left = a->gr_offs < 0 ? -a->gr_offs / 8 : 0;   // at most 8
     const int fp_left = a->vr_offs < 0 ? -a->vr_offs / 16 : 0;  // at most 8
     const int gp_in_regs = std::min(gp_left, 6);
@@ -467,7 +489,9 @@ void convert_va_list(const AapcsVaList* a, SysvVaStorage* s) {
     // for (the 7th and 8th GP ones) come first in the overflow area.
     const int extra = gp_left - gp_in_regs;
     std::memcpy(s->overflow, gp + 8 * gp_in_regs, 8 * static_cast<size_t>(extra));
-    if (a->stack) std::memcpy(s->overflow + extra, a->stack, 8 * kOverflowWords);
+    const size_t words = a->stack ? overflow_words(a->stack) : 0;
+    if (words) std::memcpy(s->overflow + extra, a->stack, 8 * words);
+    std::memset(s->overflow + extra + words, 0, 8 * (kOverflowWords - words));
     s->va.overflow_arg_area = reinterpret_cast<uint8_t*>(s->overflow);
     s->va.reg_save_area = s->reg_save;
 }
