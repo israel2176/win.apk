@@ -733,6 +733,9 @@ public final class ActivityHost {
         return hostActionForDirect(unwrapChooser(intent));
     }
 
+    /** Windows' Wi-Fi settings page (Settings' ACTION_WIFI_SETTINGS); none on the Mac. */
+    static final String WIFI_SETTINGS_PAGE = HostAppSupport.windowsHost() ? "ms-settings:network-wifi" : null;
+
     /** hostActionFor for an intent that is NOT a chooser wrapper (unwrapChooser
      *  asks this about each candidate, so it must not unwrap again). */
     private static HostAction hostActionForDirect(Intent intent) {
@@ -768,6 +771,14 @@ public final class ActivityHost {
         if (android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS.equals(action)) {
             String settings = LocationBridge.hostSettingsUrl();
             if (settings != null) return new HostAction(HostAction.Kind.OPEN_URL, settings);
+        }
+        // Settings' Wi-Fi screen (a device-setup flow's "change the network"):
+        // Windows' own Wi-Fi page. A phone always has an activity for it;
+        // without one startActivity threw ActivityNotFoundException and
+        // Dreamehome's router-password screen died on the click (#409).
+        if (WIFI_SETTINGS_PAGE != null
+                && android.provider.Settings.ACTION_WIFI_SETTINGS.equals(action)) {
+            return new HostAction(HostAction.Kind.OPEN_URL, WIFI_SETTINGS_PAGE);
         }
         // The package installer's surface. On a device these resolve to the
         // platform packageinstaller app (android-9.0.0_r1 packages/apps/
