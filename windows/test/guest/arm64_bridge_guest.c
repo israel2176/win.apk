@@ -125,6 +125,28 @@ EXPORT int arm64_vsnprintf(char* out, int cap) {
                      "end");
 }
 
+// Three named arguments and a va_list over the rest, handed to a host function: the shape of
+// facebook::simplejni::callStaticLongMethod(env, cls, mid, ...), which calls
+// CallStaticLongMethodV with WhatsApp's 79 arguments (#412). Five arrive in registers, the
+// other 74 on the stack.
+typedef long (*VaSumFn)(long n, va_list ap);
+static long va_forward(VaSumFn fn, long unused, long n, ...) {
+    (void)unused;
+    va_list ap;
+    va_start(ap, n);
+    long r = fn(n, ap);
+    va_end(ap);
+    return r;
+}
+
+EXPORT long arm64_va_many(VaSumFn fn) {
+    return va_forward(fn, 0, 79, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11L, 12L, 13L, 14L, 15L, 16L, 17L, 18L,
+                      19L, 20L, 21L, 22L, 23L, 24L, 25L, 26L, 27L, 28L, 29L, 30L, 31L, 32L, 33L, 34L, 35L, 36L, 37L,
+                      38L, 39L, 40L, 41L, 42L, 43L, 44L, 45L, 46L, 47L, 48L, 49L, 50L, 51L, 52L, 53L, 54L, 55L, 56L,
+                      57L, 58L, 59L, 60L, 61L, 62L, 63L, 64L, 65L, 66L, 67L, 68L, 69L, 70L, 71L, 72L, 73L, 74L, 75L,
+                      76L, 77L, 78L, 79L);
+}
+
 EXPORT int arm64_log_print(void) {
     return __android_log_print(4, "WinApkArm64", "log line with %d and %s from the interpreter", 42, "args");
 }

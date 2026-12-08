@@ -35,6 +35,7 @@
 //
 // Exit code: the number of failed checks.
 
+#include "winapk/abi_thunk.h"
 #include "winapk/aot_files.h"
 #include "winapk/arm64_aot.h"
 #include "winapk/arm64_guest.h"
@@ -151,6 +152,14 @@ WINAPK_GUEST_ABI int64_t host_many_args(int64_t a, int64_t b, int64_t c, int64_t
            static_cast<int64_t>(x * 100 + y * 1000);
 }
 
+// The host function arm64_va_many hands its va_list to (registered as taking a va_list, as the
+// JNI ...V entry points are): the sum of k * the k-th argument.
+WINAPK_GUEST_ABI int64_t host_va_sum(int64_t n, winapk::SysVVaList* va) {
+    int64_t r = 0;
+    for (int64_t k = 1; k <= n; ++k) r += k * static_cast<int64_t>(winapk::sysv_va_next_gp(va));
+    return r;
+}
+
 // Host code an arm64 library tries to protect (arm64_bridge_guest.c, arm64_host_code): a function in this
 // exe's .text and a string in its .rdata, like the one gai_strerror returns.
 __attribute__((noinline)) int host_code_probe(int x) { return 3 * x + 1; }
@@ -222,6 +231,14 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     const uint64_t host_fn = reinterpret_cast<uint64_t>(&host_many_args);
     check("guest -> host: 10 integer + 2 double arguments",
           static_cast<int64_t>(winapk::arm64::call(fn("arm64_call_host"), &host_fn, 1)) == 685);
+    {
+        // 79 arguments through a va_list, 74 of them on the stack: WhatsApp's
+        // CallStaticLongMethodV (#412). Each is k, so the sum of k * k for k <= 79.
+        winapk::arm64::register_va_list_function(reinterpret_cast<const void*>(&host_va_sum), 1);
+        const uint64_t va_fn = reinterpret_cast<uint64_t>(&host_va_sum);
+        const int64_t got = static_cast<int64_t>(winapk::arm64::call(fn("arm64_va_many"), &va_fn, 1));
+        check("guest va_list with 79 arguments (74 on the stack) to the host", got == 167480, std::to_string(got));
+    }
     using ParseFn = double(WINAPK_GUEST_ABI*)(const char*);
     if (auto* parse = reinterpret_cast<ParseFn>(fn("arm64_parse"))) {
         check("double result from the host (strtod) back to the host", parse("1.25") == 2.5);
