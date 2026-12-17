@@ -1514,7 +1514,8 @@ has the measurements and the budget CI holds them to.
 
 An app sees its files by Android's names, not by these: its data directory
 is `/data/user/0/<package>` (here `android\data\data\<folder>\`, by its 8.3
-short name), shared storage `/storage/emulated/0` and `/sdcard`
+short name), its device-protected storage `/data/user_de/0/<package>`
+(`android\data\user_de\0\<package>\`), shared storage `/storage/emulated/0` and `/sdcard`
 (`android\sdcard\`), and any other `/x` is `android\x`. Guest native code
 goes through the Bionic shim's table (`windows/src/bionic/paths.cpp`); java.io
 and java.nio through the java.base overlay's `jdk.internal.util.WinApkPaths`,

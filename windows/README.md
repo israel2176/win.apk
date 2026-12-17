@@ -763,6 +763,15 @@ before these changes.
       and any `BitmapFactory` decode into an `inBitmap` (Options clears its
       gain map first). `MissingNatives` answers none (`nativeHasGainmap`
       false, `nativeExtractGainmap` null, `nativeSetGainmap` nothing).
+    - A Bitmap through a Parcel: hwui's host build has
+      `Bitmap_writeToParcel` and `Bitmap_createFromParcel` only throw
+      ("Cannot use parcels outside of Android"), so no bitmap crossed a
+      Parcel (the Maps SDK's `BitmapDescriptorFactory.fromBitmap`, every
+      marker's picture, died with it). `MissingNatives.nativeWriteToParcel`
+      writes the bitmap's mutability, config, size, density, alpha and
+      premultiplication, named color space and pixels (a HARDWARE bitmap as
+      ARGB_8888), and `nativeCreateFromParcel` (from `Bitmap$1`, the
+      `CREATOR`) makes it again; `windows/test/java/BitmapParcelTest.java`.
     - HEIF and AVIF pictures (a phone's photos): the library has no HEIF
       codec (a device's comes from its media stack), so AOSP's
       `BitmapFactory` gave null and `ImageDecoder` threw, where the Java2D
@@ -1991,6 +2000,13 @@ every such change is listed here:
   both ways (`BROADCAST` carries them; `SCHEDULE_BROADCAST` names the sender,
   whose permissions the receiving process asks with `CHECK_PERMISSION`), and
   `RESOLVE_NO_PERMISSION` for a service the caller lacks the permission of.
+  A provider call from another process carries the caller's package, as
+  IContentProvider's AttributionSource does, and `RemoteProviders.Transport`
+  installs it with the caller's uid for the call
+  (`ContentProvider.macapkSetCallingAttributionSource`), so
+  `getCallingPackage` answers the calling app, not the provider's own
+  (Play services' module provider refused every app's module query as coming
+  from a package of another uid).
   `windows/java/aosp_app/.../ActiveBroadcasts.java` and
   `ActivityManagerService.java` keep a registered receiver's permission, pass a
   broadcast's, and answer `grantUriPermission`, `revokeUriPermission` and
@@ -2897,7 +2913,11 @@ every such change is listed here:
   sees its files by Android's names, not host paths, as on a device. The data
   directory is `/data/user/0/<package>` (`getDataDir`, `getFilesDir`,
   `getCacheDir`, `getDatabasePath`, `java.io.tmpdir`, `ApplicationInfo.dataDir`,
-  all derived from it), its device-protected sibling `/data/user_de/0/<package>`,
+  all derived from it), its device-protected sibling `/data/user_de/0/<package>`
+  (`ApplicationInfo.deviceProtectedDataDir`, where AOSP's `ContextImpl` puts a
+  device-protected context's files; a folder of its own, `android\data\user_de\0\<package>`,
+  which `Boot` makes at start as installd does, so code that keeps a copy in each
+  storage, as Play services' Chimera does with its module config, finds them apart),
   and primary shared storage `/storage/emulated/0`
   (`getExternalStorageDirectory`, and `getExternalFilesDir`/`getObbDir`/… built
   on it). The installed APKs too: `ApplicationInfo.sourceDir`, `publicSourceDir`,
@@ -2908,7 +2928,14 @@ every such change is listed here:
   `MacApkPackageManager.java`; Unity builds its data path from `sourceDir` and
   takes one that does not start with `/` for something else), and
   `windows/java/aosp_res`'s `NativeApkAssets` loads one table for an APK by
-  either name. `nativeLibraryDir` stays a host path on purpose: the class
+  either name. An APK handed over as a file descriptor
+  (`ResourcesProvider.loadFromApk`/`loadFromTable`, `ApkAssets.loadFromFd`,
+  whole or between an offset and a length) is read as libandroidfw reads it,
+  without moving or closing the descriptor: its bytes are copied to a temporary
+  file, which the port opens as an APK (or a bare `resources.arsc` for a
+  table). Play services' modules add their APK's resources this way (Maps'
+  `MapsDynamite`); the descriptor was read as a table before, and the module's
+  drawables were not found (`windows/test/java/com/winapk/aospres/ApkAssetsFdTest.java`). `nativeLibraryDir` stays a host path on purpose: the class
   loader knows a library by its host file (`AppClassLoader`: the stub per ELF,
   `libraryOnSearchPath`'s check for the app's own lib dir), and a loader given
   the Android name as its library path would make a second stub of the same
@@ -4271,6 +4298,33 @@ every such change is listed here:
   `android/app/backup/BackupManager.java`: AOSP's members, each answering as AOSP does with no backup
   service (no transport, backup off, `requestRestore` -1): Play services' d2d `MigrateCleaner` died on
   `getCurrentTransport` and the device checkin it ran with never finished.
+  `android/location/LocationRequest.java`: AOSP's hidden `createFromDeprecatedProvider` (the provider picks
+  the deprecated quality), `setInterval`, `setHideFromAppOps`, `setLocationSettingsIgnored`, `setWorkSource`,
+  the builder's `setHiddenFromAppOps`, `setLocationSettingsIgnored`, `setLowPower`, `setWorkSource` and their
+  getters; `android/location/LocationManager.java`: the provider-less `requestLocationUpdates` (the provider
+  the request names), the extra location controller package, `getGnssBatchSize` (0: no GNSS chip) and
+  `setProviderEnabledForUser` (false, as AOSP since Android 11). Play services' fused provider died on them
+  on its `FlpThread`, and two such deaths in two minutes made the broker hold Play services as a bad
+  process, its device checkin with it.
+  `android/security/keystore/recovery/` (`RecoveryController`, `RecoverySession`, `KeyChainSnapshot`,
+  `KeyChainProtectionParams`, `KeyDerivationParams`, `WrappedApplicationKey`): the recoverable keystore,
+  `isRecoverableKeyStoreEnabled` as AOSP's (a secure lock screen) and every call to the service failing with
+  `InternalRecoveryServiceException`, as a failing service's calls do on a device (Win.apk has none); Play
+  services' Folsom module died on the missing class when it started.
+  Its location service and Nearby died the same way at every start, and with them the checkin, on system
+  members Win.apk lacked, each now answering as AOSP does on a device of this kind:
+  `android/app/BroadcastOptions.java` `setTemporaryAppWhitelistDuration`, `setDontSendToRestrictedApps`;
+  `android/bluetooth/BluetoothAdapter.java` `isBleScanAlwaysAvailable` (false), `isLeEnabled` (the radio's
+  state), `enableBLE`/`disableBLE` (false: Windows' radio is on or off as a whole);
+  `android/net/wifi/WifiManager.java` `getMaxSignalLevel`, `startScan(WorkSource)`;
+  `android/telephony/TelephonyManager.java` `getDataEnabled`; `android/os/UserManager.java` `isGuestUser`,
+  `isRestrictedProfile`, `removeUser`, `someUserHasAccount`, `getUserRestrictionSource`, the seed account;
+  `android/app/usage/UsageStatsManager.java` `getAppStandbyBucket(String)`;
+  `android/content/pm/PackageManager.java` `queryBroadcastReceiversAsUser`, `getApplicationInfoAsUser`;
+  `android/net/TrafficStats.java` `setThreadStatsTagBackup`/`Restore`;
+  `android/net/ConnectivityManager.java` `isTetheringSupported` (false). AOSP's `android.compat.Compatibility`
+  (in `aosp-resources.jar`) calls libcore's hidden `System.logW`, which `AospResRewrite` sends to `Compat`:
+  `SharedPreferences`' listeners died on it on the main thread.
   `android/content/ContentProvider.java`: AOSP's `getUriWithoutUserId` and `validateIncomingUri` (the
   slice provider checks each uri with them; `android/provider/DocumentsProvider.java`'s private copy of the
   latter is gone). `android/os/Bundle.java`: `setDefusable(Bundle, boolean)` (no effect outside the

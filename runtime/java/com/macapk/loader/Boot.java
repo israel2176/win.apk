@@ -1565,6 +1565,9 @@ public final class Boot {
         File appDataDir = winApkAppDataDir(manifest.packageName, persistentDataDir);
         File filesDir = new File(appDataDir, "files"); filesDir.mkdirs();
         File cacheDir = new File(appDataDir, "cache"); cacheDir.mkdirs();
+        // Its device-protected storage, /data/user_de/0/<package>, which installd makes beside
+        // the credential-protected one: ContextImpl makes the folders in it but not it.
+        new File(androidRoot, "data/user_de/0/" + manifest.packageName).mkdirs();
         NativeLog.i(TAG, "data dir: " + persistentDataDir.getAbsolutePath()
                 + (appDataDir != persistentDataDir ? " (the app sees " + appDataDir.getPath() + ")" : ""));
         // v1.0.1641: ApplicationInfo.dataDir now names THIS directory (AOSP:
@@ -2014,11 +2017,16 @@ public final class Boot {
                 NativeLog.w(TAG, "post-attachBaseContext superpack exposure skipped: " + t);
             }
             ActivityHost.init(application, appCl);
+            // The system is there before the app's providers run, as on a device: its providers,
+            // and the broker the package manager asks about other packages through (Play
+            // services' DynamiteModule asks once per process, often from a provider such as
+            // FirebaseInitProvider, and keeps a "no" for the whole run).
+            installSystemProviders(application);
+            SystemClient.attach(application, manifest.packageName);
         };
         start.beforeApplicationOnCreate = application -> {
-            installSystemProviders(application);
             startPushChannel(application, manifest);
-            SystemClient.attach(application, manifest.packageName);
+            SystemClient.bound();
         };
         start.taskEmpty = () -> {
             NativeLog.i(TAG, "task is empty (last activity finished) -> hiding the app; the launcher activity"

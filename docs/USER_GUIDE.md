@@ -928,7 +928,7 @@ nothing is started in the apps: no agent, no pipe.
   app's APK, run files, icon and shortcuts, and forgets
   its permissions. What the app saved stays, so installing it again picks up
   where it left off, unless you tick **Also remove accounts and data saved by the app**:
-  then its data folder (`android\data\data\<package>`) and its folders in
+  then its data folders (`android\data\data\<package>` and `android\data\user_de\0\<package>`) and its folders in
   shared storage (`Android\data` and `Android\obb`) go too, as uninstalling
   does on a phone. Your own files in your Windows folders are never touched.
 - **Settings > Troubleshooting > Clear library** uninstalls every app of the
