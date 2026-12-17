@@ -89,6 +89,37 @@ EXPORT int arm64_stack_guard(int seed) {
     return sum;
 }
 
+// TPIDR_EL0 slot 1 (TLS_SLOT_THREAD_ID) is the thread's record, pthread_self's answer, which begins
+// as Bionic's pthread_internal_t: next, prev, then the tid. A thread started later is linked in front
+// of its creator, and gone from the list once joined. Bits: 1 slot == pthread_self, 2 tid at 16,
+// 4 the new thread's record is first with this one next, 8 unlinked after the join.
+int gettid(void);
+pthread_t pthread_self(void);
+struct thread_head { struct thread_head* next; struct thread_head* prev; int tid; };
+static struct thread_head* thread_slot(void) {
+    void** tls;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(tls));
+    return (struct thread_head*)tls[1];
+}
+static void* slot_thread(void* arg) {
+    struct thread_head* self = thread_slot();
+    struct thread_head* creator = (struct thread_head*)arg;
+    return (void*)(long)(self->next == creator && creator->prev == self);
+}
+EXPORT int arm64_thread_slot(void) {
+    struct thread_head* self = thread_slot();
+    int r = 0;
+    if ((void*)self == (void*)pthread_self()) r |= 1;
+    if (self && self->tid == gettid()) r |= 2;
+    pthread_t t;
+    void* linked = 0;
+    if (pthread_create(&t, 0, slot_thread, self) == 0 && pthread_join(t, &linked) == 0) {
+        if (linked) r |= 4;
+        if (self->prev == 0) r |= 8;
+    }
+    return r;
+}
+
 // ---- plain libc calls ---------------------------------------------------------
 EXPORT int arm64_libc(void) {
     const char* src = "hello from an Android arm64 library";

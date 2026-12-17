@@ -268,7 +268,8 @@ struct ThreadState {
     size_t jits_running = 0;
     bool jit_failed = false;  // no exclusive-monitor slot left: interpret
     // bionic's TLS slots for arm64 start at index -1 (TLS_SLOT_BIONIC_TLS);
-    // TPIDR_EL0 points at slot 0, the stack guard is slot 5.
+    // TPIDR_EL0 points at slot 0, the thread's record is slot 1
+    // (TLS_SLOT_THREAD_ID, bionic_thread_self), the stack guard is slot 5.
     uint64_t tls[24] = {};
     // This thread's counts and times (the JIT keeps its own), and the time
     // spent in guest callbacks under the host call now running, which that
@@ -303,6 +304,7 @@ struct ThreadState {
             const uint64_t size = high - low;
             cpu.stack_floor = low + std::min<uint64_t>(size / 2, std::max<uint64_t>(kAotStackReserve, size / 8));
         }
+        tls[1 + 1] = reinterpret_cast<uint64_t>(bionic_thread_self());
         tls[1 + 5] = 0x5eed5eedc0ffee00ull ^ (reinterpret_cast<uint64_t>(this) << 8);
         thread_id = GetCurrentThreadId();
         std::lock_guard<std::mutex> hold(g_stats_lock);
