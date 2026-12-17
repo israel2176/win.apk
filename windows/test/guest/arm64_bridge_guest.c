@@ -79,6 +79,86 @@ EXPORT int arm64_mallinfo(void) {
     return zeros | canary << 1;
 }
 
+// ---- <fenv.h>: arm64's fenv_t and FPCR/FPSR --------------------------------------
+// Bionic's arm64 fenv_t is 8 bytes, {FPCR, FPSR}; x86_64's is 32. The values are arm64's too:
+// FE_INVALID 0x01 ... FE_INEXACT 0x10 (FPSR's cumulative bits), rounding 0..3 (FPCR.RMode, bits
+// 22-23). The state is the guest's own FPCR and FPSR, which MRS reads back. A global holds the
+// fenv_t with a canary after it, so a write past it is seen here rather than over the stack.
+typedef struct { unsigned int control, status; } a64_fenv_t;
+typedef unsigned int a64_fexcept_t;
+int feclearexcept(int);
+int fegetexceptflag(a64_fexcept_t*, int);
+int fesetexceptflag(const a64_fexcept_t*, int);
+int feraiseexcept(int);
+int fetestexcept(int);
+int fegetround(void);
+int fesetround(int);
+int fegetenv(a64_fenv_t*);
+int fesetenv(const a64_fenv_t*);
+int feholdexcept(a64_fenv_t*);
+int feupdateenv(const a64_fenv_t*);
+int feenableexcept(int);
+int fedisableexcept(int);
+int fegetexcept(void);
+extern const a64_fenv_t __fe_dfl_env;
+static struct {
+    a64_fenv_t env;
+    unsigned char tail[24];
+} g_fenv;
+static struct {
+    a64_fexcept_t flags;
+    unsigned char tail[4];
+} g_fexcept;
+
+static unsigned long read_fpcr(void) {
+    unsigned long v;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+    return v;
+}
+static unsigned long read_fpsr(void) {
+    unsigned long v;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(v));
+    return v;
+}
+static int fenv_tail_intact(void) {
+    int ok = 1;
+    for (int i = 0; i < 24; ++i) ok &= g_fenv.tail[i] == 0x5a;
+    return ok;
+}
+
+EXPORT int arm64_fenv(void) {
+    enum { kInvalid = 0x01, kOverflow = 0x04, kAll = 0x1f, kDownward = 2 };
+    int r = 0;
+    memset(&g_fenv, 0x5a, sizeof g_fenv);
+    fesetenv(&__fe_dfl_env);
+    if (fegetenv(&g_fenv.env) == 0 && fenv_tail_intact() && g_fenv.env.control == 0 && g_fenv.env.status == 0)
+        r |= 1 << 0;
+    memset(&g_fenv, 0x5a, sizeof g_fenv);
+    if (feholdexcept(&g_fenv.env) == 0 && fenv_tail_intact()) r |= 1 << 1;
+    fesetenv(&__fe_dfl_env);
+    if (fesetround(kDownward) == 0 && fegetround() == kDownward && ((read_fpcr() >> 22) & 3) == kDownward)
+        r |= 1 << 2;
+    if (fegetenv(&g_fenv.env) == 0 && g_fenv.env.control == kDownward << 22 && fesetenv(&__fe_dfl_env) == 0 &&
+        fegetround() == 0 && ((read_fpcr() >> 22) & 3) == 0)
+        r |= 1 << 3;
+    if (feraiseexcept(kInvalid | kOverflow) == 0 && fetestexcept(kAll) == (kInvalid | kOverflow) &&
+        (read_fpsr() & kAll) == (kInvalid | kOverflow) && fetestexcept(kOverflow) == kOverflow)
+        r |= 1 << 4;
+    if (feholdexcept(&g_fenv.env) == 0 && g_fenv.env.status == (kInvalid | kOverflow) && fetestexcept(kAll) == 0 &&
+        feupdateenv(&g_fenv.env) == 0 && fetestexcept(kAll) == (kInvalid | kOverflow))
+        r |= 1 << 5;
+    memset(&g_fexcept, 0x5a, sizeof g_fexcept);
+    if (fegetexceptflag(&g_fexcept.flags, kAll) == 0 && g_fexcept.flags == (kInvalid | kOverflow) &&
+        g_fexcept.tail[0] == 0x5a && feclearexcept(kAll) == 0 && fetestexcept(kAll) == 0 &&
+        fesetexceptflag(&g_fexcept.flags, kOverflow) == 0 && fetestexcept(kAll) == kOverflow &&
+        fesetround(4) != 0 && fegetround() == 0)
+        r |= 1 << 6;
+    // Bionic's arm64 libm: no trapping exceptions, so feenableexcept fails and none is enabled.
+    if (feenableexcept(kInvalid) == -1 && fegetexcept() == 0 && fedisableexcept(kInvalid) == 0) r |= 1 << 7;
+    feclearexcept(kAll);
+    return r;
+}
+
 // Built with -fstack-protector-all: every function here reads the guard from
 // TPIDR_EL0 slot 5. A local array keeps the check meaningful.
 EXPORT int arm64_stack_guard(int seed) {

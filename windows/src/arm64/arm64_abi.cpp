@@ -1,5 +1,5 @@
 // arm64_abi.cpp -- the Bionic shim's functions whose structs arm64 lays out
-// differently from x86_64 (arm64_guest.h, abi_override).
+// differently from x86_64 (arm64_guest.h, abi_override), and FE_DFL_ENV.
 //
 // The shim is written against Android's x86_64 headers, which is what the
 // x86_64 path needs. Most of bionic's LP64 structs are the same on arm64, but
@@ -476,6 +476,12 @@ WINAPK_GUEST_ABI int a64_uname(A64Utsname* u) {
 }
 WINAPK_GUEST_ABI int a64_openat_2(int dirfd, const char* path, int flags) { return a64_openat(dirfd, path, flags, 0); }
 
+// FE_DFL_ENV is &__fe_dfl_env, a variable: arm64's fenv_t, {FPCR, FPSR}, both 0 (round to nearest, no
+// flags), as bionic's libm/arm64/fenv.c has it. The <fenv.h> functions are the bridge's (guest_intrinsic).
+const struct {
+    uint32_t control, status;
+} a64_fe_dfl_env = {0, 0};
+
 // mremap: the shim's, and an executable range the bridge runs as guest code follows it to where it moved.
 using Mremap = void*(WINAPK_GUEST_ABI*)(void*, size_t, size_t, int, void*);
 WINAPK_GUEST_ABI void* a64_mremap(void* old_addr, size_t old_len, size_t new_len, int flags, void* new_addr) {
@@ -685,6 +691,7 @@ void* abi_override(const char* name) {
         {"fopen64", reinterpret_cast<void*>(&a64_fopen)},
         {"getauxval", reinterpret_cast<void*>(&a64_getauxval)},
         {"uname", reinterpret_cast<void*>(&a64_uname)},
+        {"__fe_dfl_env", const_cast<void*>(static_cast<const void*>(&a64_fe_dfl_env))},
     };
     for (const auto& o : kOverrides) {
         if (std::strcmp(o.name, name) == 0) return mini_bionic_resolve(name) ? o.fn : nullptr;
