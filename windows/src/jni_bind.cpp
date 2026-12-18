@@ -164,7 +164,32 @@ WINAPK_GUEST_ABI jint guest_register_natives(JNIEnv* env, jclass clazz, const JN
         }
         m.fnPtr = thunk;
     }
-    return host->RegisterNatives(clazz, wrapped.data(), count);
+    if (host->RegisterNatives(clazz, wrapped.data(), count) == JNI_OK) return JNI_OK;
+    // A method ART has as native that Win.apk's framework implements in Java (DexFile.getClassNameList):
+    // HotSpot refuses the whole call for it, though the method is there and works. Register the rest one
+    // by one and leave that one to its Java body, as the method the caller binds to exists. A method that
+    // does not exist at all still fails the call, as on ART. Measured: Virbox Protector re-registers
+    // DexFile's natives and stopped at that one, before the app's code was handed over (Govee Home).
+    host->ExceptionClear();
+    for (const JNINativeMethod& m : wrapped) {
+        if (host->RegisterNatives(clazz, &m, 1) == JNI_OK) continue;
+        host->ExceptionClear();
+        bool exists = host->GetMethodID(clazz, m.name, m.signature) != nullptr;
+        if (!exists) {
+            host->ExceptionClear();
+            exists = host->GetStaticMethodID(clazz, m.name, m.signature) != nullptr;
+        }
+        host->ExceptionClear();
+        if (exists) {
+            std::fprintf(stderr, "[win.apk] RegisterNatives: %s%s is implemented in Java here; it keeps that body\n",
+                         m.name, m.signature);
+            continue;
+        }
+        std::string what = std::string(m.name ? m.name : "?") + (m.signature ? m.signature : "");
+        if (jclass err = host->FindClass("java/lang/NoSuchMethodError")) host->ThrowNew(err, what.c_str());
+        return JNI_ERR;
+    }
+    return JNI_OK;
 }
 
 jint install_native_method_bind(JavaVM* host_vm, GuestCodePredicate is_guest) {

@@ -24,6 +24,7 @@ enum class Kind { kFunction, kObject };
 struct Export {
     const char* name;
     Kind kind;
+    int ret = -1;  // arm64: the function returns the address of export #ret (a data object); -1: returns 0
 };
 
 // What protectors resolve in libart to restore extracted code (ijiami's
@@ -34,6 +35,20 @@ struct Export {
 const Export kExports[] = {
     {"_ZN3art11ClassLinker9LoadClassEPNS_6ThreadERKNS_7DexFileERKNS_3dex8ClassDefENS_6HandleINS_6mirror5ClassEEE",
      Kind::kFunction},
+};
+
+// What Virbox Protector's arm64 library (soname libapk_android_a64.so) looks up in libart to hook
+// class definition, ClassLinker::DefineClass and the runtime's class-load callbacks, by name in the
+// file's symbol table (it reads /system/lib64/libart.so). Without them it calls abort(). With them
+// it hands the app's code over in DEX files (addDexPath) and the app runs; nothing calls the
+// callbacks back (Govee Home 7.8.01).
+const Export kExportsA64[] = {
+    {"_ZN3art11ClassLinker11DefineClassEPNS_6ThreadEPKcmNS_6HandleINS_6mirror11ClassLoaderEEERKNS_7DexFileERKNS_3dex8ClassDefE",
+     Kind::kFunction},
+    {"_ZN3art7Runtime19GetRuntimeCallbacksEv", Kind::kFunction, 4},
+    {"_ZN3art16RuntimeCallbacks20AddClassLoadCallbackEPNS_17ClassLoadCallbackE", Kind::kFunction},
+    {"_ZN3art16RuntimeCallbacks20RemoveClassLoadCallbackEPNS_17ClassLoadCallbackE", Kind::kFunction},
+    {"_ZN3art7Runtime9instance_E", Kind::kObject},
 };
 
 // A function that does nothing, with the prologue and epilogue a compiler
@@ -81,8 +96,18 @@ struct Layout {
     std::vector<uint64_t> values;  // per export, its st_value
 };
 
-Layout build() {
-    constexpr size_t n = sizeof kExports / sizeof kExports[0];
+// arm64 function body: stp x29,x30,[sp,#-16]!; mov x29,sp; ldp x29,x30,[sp],#16; then x0 = 0 or an
+// object's address (adrp/add), ret. Position-independent, the first 16 bytes an inline hooker moves.
+uint32_t a64_adrp(uint64_t pc, uint64_t target, unsigned rd) {
+    const int64_t pages = static_cast<int64_t>(target >> 12) - static_cast<int64_t>(pc >> 12);
+    const uint32_t imm = static_cast<uint32_t>(pages) & 0x1fffff;
+    return 0x90000000u | ((imm & 3) << 29) | ((imm >> 2) << 5) | rd;
+}
+
+Layout build(uint16_t machine) {
+    const bool a64 = machine == elf::kEmAarch64;
+    const Export* const kEx = a64 ? kExportsA64 : kExports;
+    const size_t n = a64 ? sizeof kExportsA64 / sizeof kExportsA64[0] : sizeof kExports / sizeof kExports[0];
     Layout out;
     std::vector<uint8_t>& img = out.image;
 
@@ -92,7 +117,8 @@ Layout build() {
     dynstr += "libart.so";
     dynstr += '\0';
     std::vector<uint32_t> name_at;
-    for (const Export& e : kExports) {
+    for (size_t ei = 0; ei < n; ++ei) {
+        const Export& e = kEx[ei];
         name_at.push_back(static_cast<uint32_t>(dynstr.size()));
         dynstr += e.name;
         dynstr += '\0';
@@ -112,7 +138,7 @@ Layout build() {
     const size_t dynstr_off = dynsym_off + dynsym_size;
     const size_t text_off = align(dynstr_off + dynstr.size(), kPage);
     size_t text_size = 0, data_size = 0;
-    for (const Export& e : kExports) (e.kind == Kind::kFunction ? text_size : data_size) += 64;
+    for (size_t ei = 0; ei < n; ++ei) (kEx[ei].kind == Kind::kFunction ? text_size : data_size) += 64;
     const size_t rw_off = align(text_off + text_size, kPage);
     const size_t dynamic_off = rw_off;
     constexpr size_t kDynCount = 7;
@@ -126,17 +152,36 @@ Layout build() {
     // Symbols and their code or data.
     std::vector<uint32_t> buckets(nbucket, 0), chains(nchain, 0);
     size_t text_at = text_off, data_at = data_off;
+    std::vector<uint64_t> obj_at(n, 0);
+    for (size_t i = 0, d = data_off; i < n; ++i) {
+        if (kEx[i].kind == Kind::kObject) { obj_at[i] = d; d += kObjSize; }
+    }
     for (size_t i = 0; i < n; ++i) {
         elf::Sym s{};
         s.st_name = name_at[i];
-        const bool fn = kExports[i].kind == Kind::kFunction;
+        const bool fn = kEx[i].kind == Kind::kFunction;
         s.st_info = static_cast<uint8_t>((elf::kStbGlobal << 4) | (fn ? elf::kSttFunc : elf::kSttObject));
         s.st_shndx = fn ? 4 : 6;  // .text, .data
         if (fn) {
             s.st_value = text_at;
             s.st_size = sizeof kBody;
             std::memset(img.data() + text_at, 0xcc, kSlot);
-            std::memcpy(img.data() + text_at, kBody, sizeof kBody);
+            if (a64) {
+                const uint32_t w[] = {0xa9bf7bfd, 0x910003fd, 0xa8c17bfd, 0xd503201f};
+                for (size_t k = 0; k < 4; ++k) put(&img, text_at + 4 * k, w[k]);
+                if (kEx[i].ret >= 0) {
+                    const uint64_t t = obj_at[kEx[i].ret];
+                    put(&img, text_at + 16, a64_adrp(text_at + 16, t, 0));
+                    put(&img, text_at + 20, uint32_t(0x91000000u | ((t & 0xfff) << 10)));  // add x0, x0, #lo12
+                } else {
+                    put(&img, text_at + 16, uint32_t{0xd2800000});  // mov x0, #0
+                    put(&img, text_at + 20, uint32_t{0xd503201f});
+                }
+                put(&img, text_at + 24, uint32_t{0xd65f03c0});  // ret
+                s.st_size = 28;
+            } else {
+                std::memcpy(img.data() + text_at, kBody, sizeof kBody);
+            }
             text_at += kSlot;
         } else {
             s.st_value = data_at;
@@ -145,7 +190,7 @@ Layout build() {
         }
         out.values.push_back(s.st_value);
         put(&img, dynsym_off + (i + 1) * sizeof(elf::Sym), s);
-        const uint32_t b = elf_hash(kExports[i].name) % nbucket;
+        const uint32_t b = elf_hash(kEx[i].name) % nbucket;
         chains[i + 1] = buckets[b];
         buckets[b] = static_cast<uint32_t>(i + 1);
     }
@@ -171,7 +216,7 @@ Layout build() {
     const uint8_t ident[] = {elf::kMag0, elf::kMag1, elf::kMag2, elf::kMag3, elf::kClass64, elf::kData2Lsb, 1};
     std::memcpy(eh.e_ident, ident, sizeof ident);
     eh.e_type = elf::kEtDyn;
-    eh.e_machine = elf::kEmX86_64;
+    eh.e_machine = machine;
     eh.e_version = 1;
     eh.e_phoff = sizeof(elf::Ehdr);
     eh.e_shoff = shdr_off;
@@ -229,14 +274,16 @@ Layout build() {
     return out;
 }
 
-const Layout& layout() {
-    static const Layout l = build();
-    return l;
+const Layout& layout(uint16_t machine = elf::kEmX86_64) {
+    static const Layout l = build(elf::kEmX86_64);
+    static const Layout a = build(elf::kEmAarch64);
+    return machine == elf::kEmAarch64 ? a : l;
 }
 
 }  // namespace
 
 std::vector<uint8_t> art_stand_in_image() { return layout().image; }
+std::vector<uint8_t> art_stand_in_arm64_image() { return layout(elf::kEmAarch64).image; }
 
 uint64_t art_stand_in_symbol(const char* name) {
     for (size_t i = 0; i < sizeof kExports / sizeof kExports[0]; ++i) {
@@ -262,20 +309,33 @@ uint32_t le32(const uint8_t* p) {
     return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24;
 }
 
+// Virbox Protector's arm64 library: its file name is the app's own (lib<hash>.so), its soname is not.
+constexpr const char* kVirboxA64 = "libapk_android_a64.so";
+
+bool virbox_a64(const GuestLinker& linker) { return linker.has_library(kVirboxA64, elf::kEmAarch64); }
+
 }  // namespace
 
 bool art_stand_in_wanted(const GuestLinker& linker) {
     for (const char* name : {"libexec.so", "libexecmain.so"}) {  // ijiami
         if (linker.has_library(name, elf::kEmX86_64)) return true;
     }
-    return false;
+    return virbox_a64(linker);
 }
 
 void art_stand_in_load(GuestLinker* linker) {
     std::lock_guard<std::mutex> hold(g_load_lock);
     if (g_load_tried || !linker) return;
     g_load_tried = true;
-    const std::vector<uint8_t> image = art_stand_in_image();
+    const bool a64 = virbox_a64(*linker);
+    const std::vector<uint8_t> image = a64 ? layout(elf::kEmAarch64).image : art_stand_in_image();
+    if (a64) {  // Android 10+: /system/lib64/libart.so is the APEX's, the same bytes; Virbox reads that file
+        const std::filesystem::path sys(long_path(android_host_path("/system/lib64/libart.so")));
+        std::error_code e2;
+        std::filesystem::create_directories(sys.parent_path(), e2);
+        std::ofstream(sys, std::ios::binary | std::ios::trunc)
+            .write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
+    }
     const std::filesystem::path host(android_host_path(kArtLibraryPath));
     const std::filesystem::path file(long_path(host.wstring()));
     std::error_code ec;
