@@ -2281,6 +2281,13 @@ every such change is listed here:
   `startLeScan` / `stopLeScan` scan through the LE scanner, as in AOSP. Upstream later
   wrote a CoreBluetooth backend (`BluetoothBridge`, `BluetoothPeripheralBridge`)
   into the same classes; those files are synced but unused here.
+  `BluetoothAudioProfiles` (new), `BluetoothA2dp`, `BluetoothHeadset` and
+  `com.macapk.loader.HostBluetoothClassic.connectedAudio`: A2DP and HEADSET
+  report the headsets Windows has connected for audio
+  (`getProfileConnectionState`, `getProfileProxy`, `getActiveDevice`,
+  `BluetoothDevice.isConnected`) and send AOSP's connect/disconnect
+  broadcasts; upstream answered DISCONNECTED and delivered no proxy.
+  `windows/test/java/android/bluetooth/BluetoothAudioProfilesTest.java`.
 - `runtime/java/android/content/res/Resources.java`: `getIntArray` resolves the
   items of a typed `<array>` (for example a list of color references) instead
   of returning an empty array. Not Windows-specific; worth offering upstream.

@@ -234,15 +234,20 @@ public class BluetoothAdapter {
     public boolean isLeCodedPhySupported() { return false; }
     public boolean isOffloadedFilteringSupported() { return false; }
 
+    /** AOSP: CONNECTED when a device has the profile connected. A2DP and
+     *  HEADSET answer from what Windows has connected (BluetoothAudioProfiles);
+     *  every other profile is DISCONNECTED. */
     public int getProfileConnectionState(int profile) {
-        return BluetoothProfile.STATE_DISCONNECTED;
+        return BluetoothAudioProfiles.adapterState(profile);
     }
 
+    /** AOSP: the profile's proxy, delivered to the listener on the main
+     *  thread. A2DP and HEADSET have one (BluetoothAudioProfiles); for every
+     *  other profile false, AOSP's answer for one the device does not support. */
     public boolean getProfileProxy(android.content.Context context,
             BluetoothProfile.ServiceListener listener, int profile) {
-        // No backend, so no proxy is ever delivered. AOSP returns false when
-        // the profile is unsupported; we do the same.
-        return false;
+        if (context == null) return false;
+        return BluetoothAudioProfiles.getProfileProxy(listener, profile);
     }
 
     public void closeProfileProxy(int profile, BluetoothProfile proxy) {}
