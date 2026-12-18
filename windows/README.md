@@ -1943,6 +1943,11 @@ every such change is listed here:
   `android/icu/text/MeasureFormat.java` and `android/icu/util/LocaleData.java`:
   comments only.
 
+- `runtime/java/android/os/Looper.java`: the main loop (`runRealMainLoopNative`) polls the thread's native
+  fds after every message, as `loop()` already did and as AOSP's `MessageQueue.next()` does. Before, it drained
+  the whole Java queue first, so a queue that never emptied starved them: soundcore's AI screen stayed white,
+  because its PAG animation decodes video on every main Choreographer frame, slower than a frame on a slow
+  machine, and Flutter's first-frame task on the main looper's timerfd never ran.
 - `runtime/java/android/os/BinderProxy.java`: `unlinkToDeath` answers as AOSP's
   `android_os_BinderProxy_unlinkToDeath`: true once the far process is dead (`DEAD_OBJECT`) or the link is
   removed, and `NoSuchElementException` only for a recipient never linked to a live binder (upstream threw on
