@@ -1151,6 +1151,55 @@ WINAPK_GUEST_ABI int g_fstatat(int dirfd, const char* path, GuestStat* g, int fl
     std::string p;
     return at_path(dirfd, path, &p) ? g_stat(p.c_str(), g) : -1;
 }
+// statx: fstatat's answer in the newer struct, with the basic fields (STATX_BASIC_STATS); the birth
+// time is not kept.
+struct GuestStatxTime {
+    int64_t sec;
+    uint32_t nsec;
+    int32_t reserved;
+};
+struct GuestStatx {
+    uint32_t mask, blksize;
+    uint64_t attributes;
+    uint32_t nlink, uid, gid;
+    uint16_t mode, spare0;
+    uint64_t ino, size, blocks, attributes_mask;
+    GuestStatxTime atime, btime, ctime, mtime;
+    uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+    uint64_t mnt_id;
+    uint32_t dio_mem_align, dio_offset_align;
+    uint64_t spare3[12];
+};
+static_assert(sizeof(GuestStatx) == 256, "Linux's struct statx");
+WINAPK_GUEST_ABI int g_statx(int dirfd, const char* path, int flags, unsigned, GuestStatx* x) {
+    GuestStat st;
+    if (!path || !x) return *guest_errno() = kEFAULT, -1;
+    if (g_fstatat(dirfd, path, &st, flags & 0x1100) != 0) return -1;  // AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW
+    std::memset(x, 0, sizeof(*x));
+    x->mask = 0x7ff;
+    x->blksize = static_cast<uint32_t>(st.st_blksize);
+    x->nlink = static_cast<uint32_t>(st.st_nlink);
+    x->uid = st.st_uid;
+    x->gid = st.st_gid;
+    x->mode = static_cast<uint16_t>(st.st_mode);
+    x->ino = st.st_ino;
+    x->size = static_cast<uint64_t>(st.st_size);
+    x->blocks = static_cast<uint64_t>(st.st_blocks);
+    x->atime = {st.st_atime_sec, static_cast<uint32_t>(st.st_atime_nsec), 0};
+    x->ctime = {st.st_ctime_sec, static_cast<uint32_t>(st.st_ctime_nsec), 0};
+    x->mtime = {st.st_mtime_sec, static_cast<uint32_t>(st.st_mtime_nsec), 0};
+    x->rdev_major = static_cast<uint32_t>((st.st_rdev >> 8) & 0xfff);  // the kernel's major and minor of a dev_t
+    x->rdev_minor = static_cast<uint32_t>((st.st_rdev & 0xff) | ((st.st_rdev >> 12) & 0xfff00));
+    x->dev_major = static_cast<uint32_t>((st.st_dev >> 8) & 0xfff);
+    x->dev_minor = static_cast<uint32_t>((st.st_dev & 0xff) | ((st.st_dev >> 12) & 0xfff00));
+    return 0;
+}
+// syncfs, readahead and sync_file_range ask the kernel to write or read ahead of need: nothing to
+// do for an open file, EBADF for a descriptor that is none.
+WINAPK_GUEST_ABI int g_file_hint(int fd) {
+    GuestStat st;
+    return g_fstat(fd, &st);
+}
 WINAPK_GUEST_ABI int g_access(const char* path, int mode) {
     // /proc/self/maps is no file on disk, yet it is there and readable, as open() and
     // fopen() have it. Mono asks before it starts ("Mono requires /proc to be mounted."
@@ -1165,7 +1214,10 @@ WINAPK_GUEST_ABI int g_access(const char* path, int mode) {
     // _waccess knows no X_OK (1); anything readable counts.
     return _waccess(file_path(path).c_str(), mode & 6) < 0 ? fail_crt() : 0;
 }
-WINAPK_GUEST_ABI int g_faccessat(int dirfd, const char* path, int mode, int) {
+// Bionic's rules: the mode is F_OK or a mask of R_OK, W_OK and X_OK, and no flag is taken (it has
+// neither AT_SYMLINK_NOFOLLOW nor AT_EACCESS).
+WINAPK_GUEST_ABI int g_faccessat(int dirfd, const char* path, int mode, int flags) {
+    if ((mode != 0 && (mode & ~7) != 0 && (mode & 7) == 0) || flags != 0) return *guest_errno() = kEINVAL, -1;
     std::string p;
     return at_path(dirfd, path, &p) ? g_access(p.c_str(), mode) : -1;
 }
@@ -1255,15 +1307,21 @@ WINAPK_GUEST_ABI char* g_getcwd(char* buf, size_t n) {
         if (c == '\\') c = '/';
     }
     if (s[0] != '/') s.insert(0, 1, '/');
-    if (!buf) return _strdup(s.c_str());
+    // Bionic's rules: with no buffer one is allocated, of the size asked for or, asked for 0, to fit;
+    // a buffer of no size is EINVAL.
+    if (!buf && n == 0) return _strdup(s.c_str());
+    if (n == 0) return *guest_errno() = kEINVAL, nullptr;
     if (s.size() + 1 > n) {
         *guest_errno() = kERANGE;
         return nullptr;
     }
+    if (!buf && !(buf = static_cast<char*>(std::malloc(n)))) return *guest_errno() = kENOMEM, nullptr;
     std::memcpy(buf, s.c_str(), s.size() + 1);
     return buf;
 }
 WINAPK_GUEST_ABI char* g_realpath(const char* path, char* out) {
+    if (!path) return *guest_errno() = kEINVAL, nullptr;
+    if (!*path) return *guest_errno() = kENOENT, nullptr;  // GetFullPathNameW would answer the current directory
     wchar_t full[MAX_PATH * 4];
     if (!GetFullPathNameW(host_path(path).c_str(), MAX_PATH * 4, full, nullptr)) {
         set_errno_from_win32(GetLastError());
@@ -1312,7 +1370,8 @@ WINAPK_GUEST_ABI int g_fchmod(int fd, unsigned mode) {
     if (!fd_host_path(fd, &w)) return -1;
     return chmod_attributes(w, mode);
 }
-WINAPK_GUEST_ABI int g_fchmodat(int dirfd, const char* path, unsigned mode, int) {
+WINAPK_GUEST_ABI int g_fchmodat(int dirfd, const char* path, unsigned mode, int flags) {
+    if (flags & ~0x100) return *guest_errno() = kEINVAL, -1;  // AT_SYMLINK_NOFOLLOW is the only flag
     std::string p;
     if (!at_path(dirfd, path, &p)) return -1;
     return g_chmod(p.c_str(), mode);
@@ -1392,6 +1451,18 @@ WINAPK_GUEST_ABI int g_utimes(const char* path, const int64_t* tv) {
     if (!tv) return set_path_times(path, nullptr);
     const GuestTimespecFt ts[2] = {{tv[0], tv[1] * 1000}, {tv[2], tv[3] * 1000}};
     return set_path_times(path, ts);
+}
+// futimes and futimesat, the timeval forms of futimens and utimensat; lutimes is utimes here, where
+// no path is a symbolic link.
+WINAPK_GUEST_ABI int g_futimes(int fd, const int64_t* tv) {
+    if (!tv) return g_futimens(fd, nullptr);
+    const GuestTimespecFt ts[2] = {{tv[0], tv[1] * 1000}, {tv[2], tv[3] * 1000}};
+    return g_futimens(fd, ts);
+}
+WINAPK_GUEST_ABI int g_futimesat(int dirfd, const char* path, const int64_t* tv) {
+    if (!tv) return g_utimensat(dirfd, path, nullptr, 0);
+    const GuestTimespecFt ts[2] = {{tv[0], tv[1] * 1000}, {tv[2], tv[3] * 1000}};
+    return g_utimensat(dirfd, path, ts, 0);
 }
 WINAPK_GUEST_ABI int g_utime(const char* path, const int64_t* t) {
     if (!t) return set_path_times(path, nullptr);
@@ -2436,6 +2507,10 @@ WINAPK_GUEST_ABI int g_fclose(void* f) {
     if (is_funopen && fun.closefn) fun.closefn(fun.cookie);
     return rc;
 }
+WINAPK_GUEST_ABI int g_endmntent(void* f) {
+    if (f) g_fclose(f);
+    return 1;
+}
 WINAPK_GUEST_ABI size_t g_fread(void* buf, size_t sz, size_t n, void* f) { return std::fread(buf, sz, n, host_file(f)); }
 WINAPK_GUEST_ABI size_t g_fwrite(const void* buf, size_t sz, size_t n, void* f) {
     return std::fwrite(buf, sz, n, host_file(f));
@@ -2444,6 +2519,59 @@ WINAPK_GUEST_ABI int g_fputs(const char* s, void* f) { return std::fputs(s, host
 WINAPK_GUEST_ABI int g_fputc(int c, void* f) { return std::fputc(c, host_file(f)); }
 WINAPK_GUEST_ABI int g_putchar(int c) { return std::fputc(c, stdout); }
 WINAPK_GUEST_ABI char* g_fgets(char* s, int n, void* f) { return std::fgets(s, n, host_file(f)); }
+
+// The mount table's entries (Bionic's libc/bionic/mntent.cpp): setmntent is fopen, endmntent
+// fclose and always 1, and an entry is a line "fsname dir type opts freq passno" cut up where it
+// lies in the buffer. Bionic's LP64 struct mntent.
+struct GuestMntent {
+    char* mnt_fsname;
+    char* mnt_dir;
+    char* mnt_type;
+    char* mnt_opts;
+    int mnt_freq;
+    int mnt_passno;
+};
+WINAPK_GUEST_ABI GuestMntent* g_getmntent_r(void* f, GuestMntent* e, char* buf, int buf_len) {
+    std::memset(e, 0, sizeof(*e));
+    while (std::fgets(buf, buf_len, host_file(f)) != nullptr) {
+        int fsname0, fsname1, dir0, dir1, type0, type1, opts0, opts1;
+        if (std::sscanf(buf, " %n%*s%n %n%*s%n %n%*s%n %n%*s%n %d %d", &fsname0, &fsname1, &dir0, &dir1, &type0,
+                        &type1, &opts0, &opts1, &e->mnt_freq, &e->mnt_passno) == 2) {
+            e->mnt_fsname = &buf[fsname0];
+            buf[fsname1] = '\0';
+            e->mnt_dir = &buf[dir0];
+            buf[dir1] = '\0';
+            e->mnt_type = &buf[type0];
+            buf[type1] = '\0';
+            e->mnt_opts = &buf[opts0];
+            buf[opts1] = '\0';
+            return e;
+        }
+    }
+    return nullptr;
+}
+WINAPK_GUEST_ABI GuestMntent* g_getmntent(void* f) {
+    thread_local GuestMntent entry;
+    thread_local char strings[1024];  // BUFSIZ on Android
+    return g_getmntent_r(f, &entry, strings, sizeof strings);
+}
+WINAPK_GUEST_ABI int g_endmntent(void* f);
+WINAPK_GUEST_ABI char* g_hasmntopt(const GuestMntent* mnt, const char* opt) {
+    char* token = mnt->mnt_opts;
+    char* const end = mnt->mnt_opts + std::strlen(mnt->mnt_opts);
+    const size_t opt_len = std::strlen(opt);
+    while (token) {
+        char* const token_end = token + opt_len;
+        if (token_end > end) break;
+        if (std::memcmp(token, opt, opt_len) == 0 &&
+            (*token_end == '\0' || *token_end == ',' || *token_end == '=')) {
+            return token;
+        }
+        token = std::strchr(token, ',');
+        if (token) token++;
+    }
+    return nullptr;
+}
 WINAPK_GUEST_ABI char* g_fgets_chk(char* s, int n, void* f, size_t bn) {
     if (n < 0 || static_cast<size_t>(n) > bn) {
         std::fprintf(stderr, "[win.apk] guest FORTIFY: fgets: prevented buffer overflow\n");
@@ -2469,10 +2597,90 @@ WINAPK_GUEST_ABI size_t g_fwrite_chk(const void* buf, size_t sz, size_t n, void*
 }
 WINAPK_GUEST_ABI int g_fgetc(void* f) { return std::fgetc(host_file(f)); }
 WINAPK_GUEST_ABI int g_ungetc(int c, void* f) { return std::ungetc(c, host_file(f)); }
+
+// Wide characters of a stream (fgetwc, getwc, ungetwc): the stream's bytes are UTF-8 and wchar_t is
+// 32 bits, as on Android. A byte sequence that is not UTF-8 is EILSEQ and WEOF. libc++'s wide
+// streams (std::wcin) call them; missing, the loader's stub answered 0, a NUL read for ever.
+constexpr uint32_t kWEOF = 0xffffffffu;
+WINAPK_GUEST_ABI uint32_t g_fgetwc(void* f) {
+    FILE* file = host_file(f);
+    const int c = std::fgetc(file);
+    if (c == EOF) return kWEOF;
+    const int len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xe ? 3 : (c >> 3) == 0x1e ? 4 : 0;
+    if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
+    uint32_t wc = len == 1 ? static_cast<uint32_t>(c) : static_cast<uint32_t>(c) & (0xffu >> (len + 1));
+    for (int k = 1; k < len; ++k) {
+        const int t = std::fgetc(file);
+        if (t == EOF || (t & 0xc0) != 0x80) return *guest_errno() = kEILSEQ, kWEOF;
+        wc = (wc << 6) | static_cast<uint32_t>(t & 0x3f);
+    }
+    return wc;
+}
+// A character's UTF-8 bytes into b (four at most): how many, 0 for a value that is no character.
+int utf8_bytes(uint32_t wc, char* b) {
+    int len = 0;
+    if (wc < 0x80) {
+        b[len++] = static_cast<char>(wc);
+    } else if (wc < 0x800) {
+        b[len++] = static_cast<char>(0xc0 | (wc >> 6));
+        b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
+    } else if (wc < 0x10000) {
+        b[len++] = static_cast<char>(0xe0 | (wc >> 12));
+        b[len++] = static_cast<char>(0x80 | ((wc >> 6) & 0x3f));
+        b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
+    } else if (wc < 0x110000) {
+        b[len++] = static_cast<char>(0xf0 | (wc >> 18));
+        b[len++] = static_cast<char>(0x80 | ((wc >> 12) & 0x3f));
+        b[len++] = static_cast<char>(0x80 | ((wc >> 6) & 0x3f));
+        b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
+    }
+    return len;
+}
+// The character's bytes go back last first, so that they are read again in order.
+WINAPK_GUEST_ABI uint32_t g_ungetwc(uint32_t wc, void* f) {
+    if (wc == kWEOF) return kWEOF;
+    char b[4];
+    const int len = utf8_bytes(wc, b);
+    if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
+    FILE* file = host_file(f);
+    for (int k = len - 1; k >= 0; --k) {
+        if (std::ungetc(static_cast<unsigned char>(b[k]), file) == EOF) return kWEOF;
+    }
+    return wc;
+}
+// fputwc and fputws write the characters as UTF-8, Bionic's only multibyte encoding.
+WINAPK_GUEST_ABI uint32_t g_fputwc(uint32_t wc, void* f) {
+    char b[4];
+    const int len = utf8_bytes(wc, b);
+    if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
+    return std::fwrite(b, 1, static_cast<size_t>(len), host_file(f)) == static_cast<size_t>(len) ? wc : kWEOF;
+}
+WINAPK_GUEST_ABI int g_fputws(const uint32_t* s, void* f) {
+    for (; *s; ++s) {
+        if (g_fputwc(*s, f) == kWEOF) return -1;
+    }
+    return 0;
+}
+
+// flockfile and funlockfile: the stream's own lock, which the C runtime's calls on it take too
+// (it counts, so the owner may lock again). Missing, they were the loader's stub and a stream
+// "locked" over several calls was not.
+WINAPK_GUEST_ABI void g_flockfile(void* f) { ::_lock_file(host_file(f)); }
+WINAPK_GUEST_ABI void g_funlockfile(void* f) { ::_unlock_file(host_file(f)); }
 WINAPK_GUEST_ABI int g_fflush(void* f) { return std::fflush(f ? host_file(f) : nullptr); }
 WINAPK_GUEST_ABI int g_fseek(void* f, glong off, int whence) { return _fseeki64(host_file(f), off, whence) ? fail_crt() : 0; }
 WINAPK_GUEST_ABI glong g_ftell(void* f) { return _ftelli64(host_file(f)); }
 WINAPK_GUEST_ABI void g_rewind(void* f) { std::rewind(host_file(f)); }
+// Bionic's fpos_t is the stream's offset (an off64_t on LP64).
+WINAPK_GUEST_ABI int g_fgetpos(void* f, int64_t* pos) {
+    const int64_t at = _ftelli64(host_file(f));
+    if (at < 0) return fail_crt();
+    *pos = at;
+    return 0;
+}
+WINAPK_GUEST_ABI int g_fsetpos(void* f, const int64_t* pos) {
+    return _fseeki64(host_file(f), *pos, SEEK_SET) ? fail_crt() : 0;
+}
 WINAPK_GUEST_ABI int g_feof(void* f) { return std::feof(host_file(f)); }
 WINAPK_GUEST_ABI int g_ferror(void* f) { return std::ferror(host_file(f)); }
 WINAPK_GUEST_ABI void g_clearerr(void* f) { std::clearerr(host_file(f)); }
@@ -2483,6 +2691,13 @@ WINAPK_GUEST_ABI int g_setvbuf(void* f, char* buf, int mode, size_t n) {
     return std::setvbuf(host_file(f), buf, crt, (crt == _IONBF || n >= 2) ? n : 2);
 }
 WINAPK_GUEST_ABI void g_setbuf(void* f, char* buf) { std::setbuf(host_file(f), buf); }
+// Bionic: setbuffer is setvbuf with the buffer or none; setlinebuf is setvbuf(_IOLBF). The C runtime
+// here has no line buffering (it takes _IOLBF for full buffering), so a line-buffered stream is
+// unbuffered: every line is out by its end, as asked, and so is every part of one.
+WINAPK_GUEST_ABI void g_setbuffer(void* f, char* buf, int size) {
+    g_setvbuf(f, buf, buf ? 0 : 2, static_cast<size_t>(size));
+}
+WINAPK_GUEST_ABI int g_setlinebuf(void* f) { return std::setvbuf(host_file(f), nullptr, _IONBF, 0); }
 WINAPK_GUEST_ABI FILE* g_tmpfile() { return std::tmpfile(); }
 WINAPK_GUEST_ABI void g_perror(const char* s) {
     std::fprintf(stderr, "%s%s%s\n", s ? s : "", s && *s ? ": " : "", errno_text(*guest_errno()));
@@ -2740,6 +2955,9 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("utimensat", g_utimensat),
     WINAPK_SHIM("futimens", g_futimens),
     WINAPK_SHIM("utimes", g_utimes),
+    WINAPK_SHIM("lutimes", g_utimes),
+    WINAPK_SHIM("futimes", g_futimes),
+    WINAPK_SHIM("futimesat", g_futimesat),
     WINAPK_SHIM("utime", g_utime),
     WINAPK_SHIM("mkdtemp", g_mkdtemp),
     WINAPK_SHIM("fchmodat", g_fchmodat),
@@ -2840,6 +3058,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("fstat", g_fstat),
     WINAPK_SHIM("fstat64", g_fstat),
     WINAPK_SHIM("fstatat", g_fstatat),
+    WINAPK_SHIM("statx", g_statx),
+    WINAPK_SHIM("syncfs", g_file_hint),
+    WINAPK_SHIM("readahead", g_file_hint),
+    WINAPK_SHIM("sync_file_range", g_file_hint),
     WINAPK_SHIM("memfd_create", g_memfd_create),
     WINAPK_SHIM("ASharedMemory_create", g_ASharedMemory_create),
     WINAPK_SHIM("ASharedMemory_getSize", g_ASharedMemory_getSize),
@@ -2924,12 +3146,33 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("putc", g_fputc),
     WINAPK_SHIM("putchar", g_putchar),
     WINAPK_SHIM("fgets", g_fgets),
+    WINAPK_SHIM("setmntent", g_fopen),
+    WINAPK_SHIM("getmntent", g_getmntent),
+    WINAPK_SHIM("getmntent_r", g_getmntent_r),
+    WINAPK_SHIM("endmntent", g_endmntent),
+    WINAPK_SHIM("hasmntopt", g_hasmntopt),
     WINAPK_SHIM("__fgets_chk", g_fgets_chk),
     WINAPK_SHIM("__fread_chk", g_fread_chk),
     WINAPK_SHIM("__fwrite_chk", g_fwrite_chk),
     WINAPK_SHIM("fgetc", g_fgetc),
     WINAPK_SHIM("getc", g_fgetc),
     WINAPK_SHIM("ungetc", g_ungetc),
+    WINAPK_SHIM("fgetwc", g_fgetwc),
+    WINAPK_SHIM("getwc", g_fgetwc),
+    WINAPK_SHIM("ungetwc", g_ungetwc),
+    WINAPK_SHIM("fputwc", g_fputwc),
+    WINAPK_SHIM("putwc", g_fputwc),
+    WINAPK_SHIM("fputws", g_fputws),
+    WINAPK_SHIM("fgetpos", g_fgetpos),
+    WINAPK_SHIM("fgetpos64", g_fgetpos),
+    WINAPK_SHIM("fsetpos", g_fsetpos),
+    WINAPK_SHIM("fsetpos64", g_fsetpos),
+    WINAPK_SHIM("creat64", g_creat),
+    WINAPK_SHIM("freopen64", g_freopen),
+    WINAPK_SHIM("statvfs64", g_statvfs),
+    WINAPK_SHIM("fstatvfs64", g_fstatvfs),
+    WINAPK_SHIM("flockfile", g_flockfile),
+    WINAPK_SHIM("funlockfile", g_funlockfile),
     WINAPK_SHIM("fflush", g_fflush),
     WINAPK_SHIM("fseek", g_fseek),
     WINAPK_SHIM("fseeko", g_fseek),
@@ -2944,6 +3187,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("fileno", g_fileno),
     WINAPK_SHIM("setvbuf", g_setvbuf),
     WINAPK_SHIM("setbuf", g_setbuf),
+    WINAPK_SHIM("setbuffer", g_setbuffer),
+    WINAPK_SHIM("setlinebuf", g_setlinebuf),
     WINAPK_SHIM("tmpfile", g_tmpfile),
     WINAPK_SHIM("tmpfile64", g_tmpfile),
     // The _unlocked forms (a stream's lock is the CRT's own). Missing, getc_unlocked answered 0 for

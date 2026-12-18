@@ -524,6 +524,52 @@ public final class Manifest {
     }
     public final java.util.List<PermissionGroupEntry> permissionGroups;
 
+    /** AOSP's parse of the file (AospManifest), null when there is none. */
+    private AospManifest aosp;
+
+    /** PackageInfo.permissions for these flags: every `<permission>` and `<permission-tree>` in
+     *  order, each the record the system server's PackageInfoUtils makes of AOSP's parse (label,
+     *  description, icon, background permission and known certificates with the rest). Where AOSP
+     *  did not parse the file, the `<permission>`s by name, group, protection level and flags. */
+    public java.util.List<android.content.pm.PermissionInfo> permissionInfos(long flags) {
+        return permissionInfos(flags, true);
+    }
+
+    /** The permissions the package defines (no trees), as above. */
+    public java.util.List<android.content.pm.PermissionInfo> definedPermissionInfos(long flags) {
+        return permissionInfos(flags, false);
+    }
+
+    private java.util.List<android.content.pm.PermissionInfo> permissionInfos(long flags, boolean trees) {
+        if (aosp != null) return aosp.permissions(flags, trees);
+        java.util.List<android.content.pm.PermissionInfo> out = new java.util.ArrayList<>(permissions.size());
+        for (PermissionEntry e : permissions) {
+            android.content.pm.PermissionInfo pi = new android.content.pm.PermissionInfo();
+            pi.name            = e.name;
+            pi.packageName     = packageName;
+            pi.group           = e.group;
+            pi.protectionLevel = e.protectionLevel;
+            pi.flags           = e.flags;
+            out.add(pi);
+        }
+        return out;
+    }
+
+    /** The `<permission-group>`s the package declares, each as getPermissionGroupInfo answers. */
+    public java.util.List<android.content.pm.PermissionGroupInfo> permissionGroupInfos(long flags) {
+        if (aosp != null) return aosp.permissionGroups(flags);
+        java.util.List<android.content.pm.PermissionGroupInfo> out = new java.util.ArrayList<>(permissionGroups.size());
+        for (PermissionGroupEntry e : permissionGroups) {
+            android.content.pm.PermissionGroupInfo gi = new android.content.pm.PermissionGroupInfo();
+            gi.name        = e.name;
+            gi.packageName = packageName;
+            gi.priority    = e.priority;
+            gi.flags       = e.flags;
+            out.add(gi);
+        }
+        return out;
+    }
+
     /** One `<uses-feature>` declaration, shaped like AOSP's FeatureInfo
      *  (ParsingPackageUtils.parseFeatureInfo). A NULL `name` encodes the
      *  `android:glEsVersion`-only form, exactly as AOSP does -- that
@@ -1305,7 +1351,24 @@ public final class Manifest {
         return m;
     }
 
+    /** AOSP's parse of the file this thread is reading (AospManifest), null when there is none. */
+    private static final ThreadLocal<AospManifest> AOSP = new ThreadLocal<>();
+
+    /** android:enabled of the component `e` declares under `name`: AOSP's parse of the file, which
+     *  resolves a resource; with none, the literal, absent meaning true. */
+    private static boolean componentEnabled(Element e, String name) {
+        AospManifest aosp = AOSP.get();
+        Boolean b = aosp == null ? null : aosp.enabled(name);
+        if (b != null) return b;
+        return !"false".equalsIgnoreCase(e.getAttributeNS(ANDROID_NS, "enabled"));
+    }
+
     public static Manifest parse(File xml, String apkPath) throws Exception {
+        try {
+            AOSP.set(AospManifest.of(apkPath));
+        } catch (LinkageError noParser) {  // a JVM whose class path lacks AOSP's parser (a test's)
+            AOSP.set(null);
+        }
         Document doc = null;
         if (apkPath != null && !apkPath.isEmpty()) {
             try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(apkPath)) {
@@ -1538,8 +1601,8 @@ public final class Manifest {
             }
             // `<application android:enabled>`, default true. Same
             // absent-means-true shape as every component's android:enabled.
-            applicationEnabled = !"false".equalsIgnoreCase(
-                app.getAttributeNS(ANDROID_NS, "enabled"));
+            applicationEnabled = AOSP.get() != null ? AOSP.get().applicationEnabled
+                : !"false".equalsIgnoreCase(app.getAttributeNS(ANDROID_NS, "enabled"));
             // `<application android:process>`: the default process of every
             // component that declares none (may be a string reference).
             String appProc = resolveStringRef(apkPath, app.getAttributeNS(ANDROID_NS, "process"));
@@ -1624,8 +1687,7 @@ public final class Manifest {
                     String name = child.getAttributeNS(ANDROID_NS, "name");
                     if (name == null || name.isEmpty()) continue;
                     if (name.startsWith(".")) name = pkg + name;
-                    boolean enabled = !"false".equalsIgnoreCase(
-                        child.getAttributeNS(ANDROID_NS, "enabled"));
+                    boolean enabled = componentEnabled(child, name);
                     // MACAPK_MANIFEST_EXPORTED_DEFAULT: AOSP ParsedServiceUtils
                     // (android14 :82-84, :168) reads exported only when present,
                     // else exported = has an <intent-filter> -- the same rule as
@@ -1707,8 +1769,7 @@ public final class Manifest {
                     // ONE shared routine for all five component types
                     // (ParsedMainComponentUtils.java:68-70) and so should we.
                     // Default TRUE.
-                    boolean enabledProv = !"false".equalsIgnoreCase(
-                        child.getAttributeNS(ANDROID_NS, "enabled"));
+                    boolean enabledProv = componentEnabled(child, name);
                     final String provExportedAttr = child.getAttributeNS(ANDROID_NS, "exported");
                     boolean exported = "true".equalsIgnoreCase(provExportedAttr);
                     if (provExportedAttr == null || provExportedAttr.isEmpty()) {
@@ -2146,6 +2207,19 @@ public final class Manifest {
             if (launch != null) launchCategory = CAT_LEANBACK_LAUNCHER;
         }
 
+        // The permissions requested are AOSP's list when it parsed the file: the manifest's that
+        // apply here, and the ones it adds to an app that targets an older release.
+        if (AOSP.get() != null) {
+            java.util.Map<String, UsesPermissionEntry> declared = new java.util.HashMap<>();
+            for (UsesPermissionEntry u : usesPermissions) declared.put(u.name, u);
+            usesPermissions.clear();
+            for (String[] u : AOSP.get().usesPermissions()) {
+                UsesPermissionEntry d = declared.get(u[0]);
+                usesPermissions.add(d != null ? d : new UsesPermissionEntry(
+                    u[0], Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.parseInt(u[1])));
+            }
+        }
+
         NativeLog.i(TAG, "package=" + pkg
                   + " version=" + (version.isEmpty() ? "(none)" : version)
                   + " application=" + appClass
@@ -2196,6 +2270,7 @@ public final class Manifest {
                             resizeableActivity, maxAspectRatio,
                             applicationEnabled,
                             componentProcesses, queriesPackages);
+        built.aosp = AOSP.get();
         built.queriesIntents = queriesIntents;
         built.usesLibraries = usesLibraries;
         built.permissionTrees = permissionTrees;
@@ -2310,8 +2385,7 @@ public final class Manifest {
         String parent = attrOrNull(child, "parentActivityName");
         if (parent != null && parent.startsWith(".")) parent = pkg + parent;
 
-        boolean enabled = !"false".equalsIgnoreCase(
-            child.getAttributeNS(ANDROID_NS, "enabled"));
+        boolean enabled = componentEnabled(child, name);
         // MACAPK_MANIFEST_EXPORTED_DEFAULT (default ON). AOSP reads
         // android:exported only when it is PRESENT (ParsedActivityUtils.java
         // :379-381, android14-release) and otherwise sets it from "has an
@@ -2354,11 +2428,22 @@ public final class Manifest {
                 filters.add(parseIntentFilter(e));
             }
         }
+        // The filters AOSP registered: an activity's or a receiver's with no action is not.
+        if (AOSP.get() != null) {
+            java.util.List<java.util.List<String>> actionsOfEach = new java.util.ArrayList<>();
+            for (IntentFilterEntry f : filters) actionsOfEach.add(f.actions);
+            boolean[] registered = AOSP.get().registered(name, actionsOfEach);
+            if (registered != null) {
+                for (int i = filters.size() - 1; i >= 0; i--) if (!registered[i]) filters.remove(i);
+            }
+        }
         if (!setExported) exported = !filters.isEmpty();
 
         return new ActivityEntry(name, target, parent,
             attrOrNull(child, "permission"),
-            attrOrNull(child, "taskAffinity"),
+            // AOSP's parse resolves it (the activity's, else the application's, else the package).
+            AOSP.get() != null && AOSP.get().hasActivity(name) ? AOSP.get().taskAffinity(name)
+                : attrOrNull(child, "taskAffinity"),
             attrOrNull(child, "process"),
             attrOrNull(child, "theme"),
             attrOrNull(child, "label"),
@@ -2367,7 +2452,8 @@ public final class Manifest {
             attrEnum(child, "launchMode", LAUNCH_MODES, 0),
             attrEnum(child, "documentLaunchMode", DOCUMENT_LAUNCH_MODES, 0),
             attrEnum(child, "screenOrientation", SCREEN_ORIENTATIONS, -1),
-            attrFlags(child, "configChanges", CONFIG_CHANGES),
+            AOSP.get() != null && AOSP.get().hasActivity(name) ? AOSP.get().configChanges(name)
+                : attrFlags(child, "configChanges", CONFIG_CHANGES),
             attrFlags(child, "windowSoftInputMode", SOFT_INPUT_MODES),
             attrFlags(child, "uiOptions", UI_OPTIONS),
             enabled, exported, dba, isAlias, md, mdTypes, filters);
@@ -2432,8 +2518,11 @@ public final class Manifest {
                     // independently to the filter's scheme / type / authority /
                     // path sets (ParsedIntentInfoUtils.parseData, android14-release,
                     // reads the attributes below in this order).
-                    String s = e.getAttributeNS(ANDROID_NS, "scheme");
-                    if (s != null && !s.isEmpty()) schemes.add(s);
+                    // An empty android:scheme is a scheme too: AOSP adds whatever string the attribute
+                    // holds (ParsedIntentInfoUtils.parseData), and "" is what IntentFilter.matchData
+                    // looks up for an intent with no data. VLC's open-a-file filters name it.
+                    String s = attrRawOrNull(e, "scheme");
+                    if (s != null) schemes.add(s);
                     String m = e.getAttributeNS(ANDROID_NS, "mimeType");
                     if (m != null && !m.isEmpty()) mimes.add(m);
                     addDataPattern(e, "ssp", android.os.PatternMatcher.PATTERN_LITERAL, ssps);
@@ -2775,8 +2864,9 @@ public final class Manifest {
             // panic CalculatorActivity that ALSO carries MAIN/LAUNCHER
             // (v1.0.92). Dropping this test opens a fake calculator instead of
             // the app.
-            if ("false".equalsIgnoreCase(
-                    comp.getAttributeNS(ANDROID_NS, "enabled"))) continue;
+            String compName = comp.getAttributeNS(ANDROID_NS, "name");
+            if (compName != null && compName.startsWith(".")) compName = pkg + compName;
+            if (!componentEnabled(comp, compName)) continue;
 
             String target = useTarget
                 ? comp.getAttributeNS(ANDROID_NS, "targetActivity")

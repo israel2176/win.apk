@@ -415,18 +415,12 @@ public final class MacApkPackageManager extends PackageManager {
             // startup scan, and every permission-rationale UI -- concluded it
             // had requested nothing and skipped straight past its own gate.
             if ((flags & GET_PERMISSIONS) != 0) {
-                if (!m.permissions.isEmpty()) {
-                    java.util.List<android.content.pm.PermissionInfo> defined =
-                        new java.util.ArrayList<>(m.permissions.size());
-                    for (Manifest.PermissionEntry e : m.permissions) {
-                        android.content.pm.PermissionInfo pi =
-                            new android.content.pm.PermissionInfo();
-                        pi.name            = e.name;
-                        pi.packageName     = this.packageName;
-                        pi.group           = e.group;
-                        pi.protectionLevel = e.protectionLevel;
-                        pi.flags           = e.flags;
-                        defined.add(pi);
+                java.util.List<android.content.pm.PermissionInfo> defined = m.permissionInfos(flags);
+                if (!defined.isEmpty()) {
+                    // A permission this package is the one to define is marked installed, as
+                    // PackageInfoUtils marks it from the permission registry.
+                    for (android.content.pm.PermissionInfo pi : defined) {
+                        if (macapkDefines(m, pi.name)) pi.flags |= android.content.pm.PermissionInfo.FLAG_INSTALLED;
                     }
                     info.permissions =
                         defined.toArray(new android.content.pm.PermissionInfo[0]);
@@ -3522,6 +3516,93 @@ public final class MacApkPackageManager extends PackageManager {
     // for this process, as PMS keeps them until reboot; nothing checks them here.
     private static final java.util.Map<String, android.content.pm.PermissionInfo> sDynamicPermissions =
         new java.util.concurrent.ConcurrentHashMap<>();
+
+    // ---- the permission registry (AOSP PermissionManagerServiceImpl) ----
+    // getPermissionInfo, getPermissionGroupInfo, getAllPermissionGroups and
+    // queryPermissionsByGroup answer from what the packages declare, as a device's
+    // permission registry does: the platform's own manifest (package "android",
+    // BrokerPermissions.platform), this package's, and those of the installed
+    // packages this one may see. Each record is PackageInfoUtils' of AOSP's parse
+    // (Manifest.permissionInfos). How it differs from a phone: the registry is
+    // read from the manifests at each question, not kept, so where two packages
+    // declare one name the platform's wins, then this package's, then the others'
+    // in the registry's order, not the first installed.
+
+    /** The manifests permissions are declared in, in the order above. */
+    private java.util.List<Manifest> macapkPermissionSources() {
+        java.util.List<Manifest> out = new java.util.ArrayList<>();
+        Manifest platform = BrokerPermissions.platform();
+        if (platform != null) out.add(platform);
+        Manifest own = manifest();
+        if (own != null) out.add(own);
+        for (InstalledRegistry.Row r : InstalledRegistry.allBest()) {
+            if (r.pkg.equals(this.packageName) || !packageVisible(r.pkg)) continue;
+            Manifest m = registryManifest(r);
+            if (m != null) out.add(m);
+        }
+        return out;
+    }
+
+    /** Whether `m`'s package is the one that defines this permission: the platform's are the
+     *  platform's, whoever else declares them. */
+    private static boolean macapkDefines(Manifest m, String permission) {
+        Manifest platform = BrokerPermissions.platform();
+        return platform == null || m == platform || !BrokerPermissions.platformLevels().containsKey(permission);
+    }
+
+    /** Permission.generatePermissionInfo: the record with the protection level as an app of
+     *  this target SDK sees it (before O the flags are reported only of a signature permission),
+     *  marked installed. */
+    private android.content.pm.PermissionInfo macapkRegistered(android.content.pm.PermissionInfo pi) {
+        if (this.targetSdk > 0 && this.targetSdk < android.os.Build.VERSION_CODES.O
+                && pi.getProtection() != android.content.pm.PermissionInfo.PROTECTION_SIGNATURE) {
+            pi.protectionLevel = pi.getProtection();
+        }
+        pi.flags |= android.content.pm.PermissionInfo.FLAG_INSTALLED;
+        return pi;
+    }
+
+    @Override public android.content.pm.PermissionInfo getPermissionInfo(String permName, int flags)
+            throws NameNotFoundException {
+        android.content.pm.PermissionInfo dynamic = permName == null ? null : sDynamicPermissions.get(permName);
+        if (dynamic != null) return macapkRegistered(new android.content.pm.PermissionInfo(dynamic));
+        for (Manifest m : macapkPermissionSources()) {
+            for (android.content.pm.PermissionInfo pi : m.definedPermissionInfos(flags)) {
+                if (pi.name.equals(permName)) return macapkRegistered(pi);
+            }
+        }
+        throw new NameNotFoundException(permName);
+    }
+
+    @Override public android.content.pm.PermissionGroupInfo getPermissionGroupInfo(String groupName, int flags)
+            throws NameNotFoundException {
+        for (android.content.pm.PermissionGroupInfo g : getAllPermissionGroups(flags)) {
+            if (g.name.equals(groupName)) return g;
+        }
+        throw new NameNotFoundException(groupName);
+    }
+
+    @Override public java.util.List<android.content.pm.PermissionGroupInfo> getAllPermissionGroups(int flags) {
+        java.util.Map<String, android.content.pm.PermissionGroupInfo> out = new java.util.LinkedHashMap<>();
+        for (Manifest m : macapkPermissionSources()) {
+            for (android.content.pm.PermissionGroupInfo g : m.permissionGroupInfos(flags)) out.putIfAbsent(g.name, g);
+        }
+        return new java.util.ArrayList<>(out.values());
+    }
+
+    /** Every permission of the group, or with a null group those in none; a name that is no
+     *  group's is not found (PermissionManagerServiceImpl.queryPermissionsByGroup). */
+    @Override public java.util.List<android.content.pm.PermissionInfo> queryPermissionsByGroup(String group, int flags)
+            throws NameNotFoundException {
+        if (group != null) getPermissionGroupInfo(group, 0);
+        java.util.Map<String, android.content.pm.PermissionInfo> out = new java.util.LinkedHashMap<>();
+        for (Manifest m : macapkPermissionSources()) {
+            for (android.content.pm.PermissionInfo pi : m.definedPermissionInfos(flags)) {
+                if (java.util.Objects.equals(group, pi.group)) out.putIfAbsent(pi.name, macapkRegistered(pi));
+            }
+        }
+        return new java.util.ArrayList<>(out.values());
+    }
 
     private String macapkPermissionTreeOf(String name) {
         Manifest m = manifest();

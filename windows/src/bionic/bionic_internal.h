@@ -69,6 +69,11 @@ int* guest_errno();
 
 // Sets the guest's errno from a UCRT errno value, translated to Linux's.
 void set_errno_from_crt(int crt_errno);
+// strtold for guest code (string.cpp): the value as the binary128 Android's long double is.
+GuestQuad guest_strtold(const char* s, char** end);
+// strtoll and strtoull as the guest has them (C23's "0b", a lone "0x"), for the wide forms.
+long long guest_strtoll(const char* s, char** end, int base);
+unsigned long long guest_strtoull(const char* s, char** end, int base);
 // Sets the guest's errno from a Win32 error code.
 void set_errno_from_win32(unsigned long win32_error);
 // Linux's number for a UCRT errno value.
@@ -79,7 +84,7 @@ constexpr int kEPERM = 1, kENOENT = 2, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN
               kEACCES = 13, kEFAULT = 14, kEBUSY = 16, kEEXIST = 17, kENOTDIR = 20, kEISDIR = 21,
               kEINVAL = 22, kEMFILE = 24, kENOSPC = 28, kESPIPE = 29, kERANGE = 34, kEDEADLK = 35,
               kENAMETOOLONG = 36, kENOSYS = 38, kENOTEMPTY = 39, kETIMEDOUT = 110, kENOTSUP = 95, kESRCH = 3,
-              kECHILD = 10, kEXDEV = 18, kEMLINK = 31;
+              kECHILD = 10, kEXDEV = 18, kEMLINK = 31, kEOVERFLOW = 75, kEILSEQ = 84;
 
 // ---- guest_heap.cpp: WINAPK_GUEST_HEAP=guard ---------------------------------------
 

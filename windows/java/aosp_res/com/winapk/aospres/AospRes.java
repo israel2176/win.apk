@@ -108,6 +108,8 @@ public final class AospRes implements ResBackend {
 
     // ---- What the loader builds the app's resources with ----
 
+    @Override public void ensureSystemAssets() { installSystemAssets(); }
+
     @Override public AssetManager openAssets(String apkPath) throws IOException {
         installSystemAssets();
         long t0 = System.nanoTime();

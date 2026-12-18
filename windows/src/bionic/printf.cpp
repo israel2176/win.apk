@@ -297,6 +297,41 @@ WINAPK_GUEST_ABI int g_vsnprintf_chk(char* buf, size_t n, int, size_t dn, const 
     return format_bounded(buf, n, fmt, va);
 }
 
+// ---- vswprintf ---------------------------------------------------------------
+// Bionic's (OpenBSD's vswprintf.c): the text is formatted as multibyte and converted back to wide
+// characters, so the conversions are printf's own (%s a multibyte string, %ls a wide one, both
+// 32-bit here). A zero size is EINVAL; text that does not fit is cut and terminated and the call
+// fails with EOVERFLOW; bytes that are not UTF-8 are EILSEQ. Every libc++ linked into an app calls
+// swprintf for std::to_wstring; missing, the loader's stub answered 0 and the string came out as
+// whatever the buffer held.
+WINAPK_GUEST_ABI int g_vswprintf(char32_t* s, size_t n, const char32_t* fmt, SysVVaList* va) {
+    if (n == 0) return *guest_errno() = kEINVAL, -1;
+    std::string narrow;
+    for (const char32_t* p = fmt; *p; ++p) put_utf8(&narrow, static_cast<uint32_t>(*p));
+    const std::string out = format_string(narrow.c_str(), va);
+    size_t nwc = 0;  // wide characters in the whole text
+    for (size_t i = 0; i < out.size();) {
+        const unsigned char c = static_cast<unsigned char>(out[i]);
+        const int len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xe ? 3 : (c >> 3) == 0x1e ? 4 : 0;
+        if (len == 0 || i + len > out.size()) return *guest_errno() = kEILSEQ, -1;
+        uint32_t wc = len == 1 ? c : c & (0xff >> (len + 1));
+        for (int k = 1; k < len; ++k) {
+            const unsigned char t = static_cast<unsigned char>(out[i + k]);
+            if ((t & 0xc0) != 0x80) return *guest_errno() = kEILSEQ, -1;
+            wc = (wc << 6) | (t & 0x3f);
+        }
+        if (nwc < n) s[nwc] = static_cast<char32_t>(wc);
+        ++nwc;
+        i += len;
+    }
+    if (nwc >= n) {
+        s[n - 1] = 0;
+        return *guest_errno() = kEOVERFLOW, -1;
+    }
+    s[nwc] = 0;
+    return static_cast<int>(nwc);
+}
+
 // ---- sscanf ------------------------------------------------------------------
 //
 // Every scanf argument is a pointer, so they all come from the guest's integer
@@ -381,6 +416,9 @@ WINAPK_GUEST_ABI int h_snprintf(char* b, size_t n, const char* fmt, SysVVaList* 
     return g_vsnprintf(b, n, fmt, va);
 }
 WINAPK_GUEST_ABI int h_asprintf(char** o, const char* fmt, SysVVaList* va) { return g_vasprintf(o, fmt, va); }
+WINAPK_GUEST_ABI int h_swprintf(char32_t* s, size_t n, const char32_t* fmt, SysVVaList* va) {
+    return g_vswprintf(s, n, fmt, va);
+}
 WINAPK_GUEST_ABI int h_sprintf_chk(char* b, int fl, size_t dn, const char* fmt, SysVVaList* va) {
     return g_vsprintf_chk(b, fl, dn, fmt, va);
 }
@@ -424,6 +462,7 @@ ShimTable printf_symbols() {
             WINAPK_SHIM("vfprintf", g_vfprintf),
             WINAPK_SHIM("vprintf", g_vprintf),
             WINAPK_SHIM("vdprintf", g_vdprintf),
+            WINAPK_SHIM("vswprintf", g_vswprintf),
             WINAPK_SHIM("__vsprintf_chk", g_vsprintf_chk),
             WINAPK_SHIM("__vsnprintf_chk", g_vsnprintf_chk),
             WINAPK_SHIM("__android_log_vprint", g_android_log_vprint),
@@ -438,6 +477,7 @@ ShimTable printf_symbols() {
             {"dprintf", variadic(2, &h_dprintf)},
             {"sprintf", variadic(2, &h_sprintf)},
             {"snprintf", variadic(3, &h_snprintf)},
+            {"swprintf", variadic(3, &h_swprintf)},
             {"asprintf", variadic(2, &h_asprintf)},
             {"__sprintf_chk", variadic(4, &h_sprintf_chk)},
             {"__snprintf_chk", variadic(5, &h_snprintf_chk)},

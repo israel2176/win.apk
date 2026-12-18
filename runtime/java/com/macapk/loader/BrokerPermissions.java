@@ -169,7 +169,7 @@ public final class BrokerPermissions {
         for (String p : pkgs.all()) {
             Manifest m = pkgs.manifest(p);
             if (m == null) continue;
-            for (Manifest.PermissionEntry e : m.permissions) {
+            for (android.content.pm.PermissionInfo e : m.definedPermissionInfos(0)) {
                 if (permission.equals(e.name)) return new Object[] { p, e.protectionLevel };
             }
         }
@@ -177,24 +177,41 @@ public final class BrokerPermissions {
     }
 
     private static volatile Map<String, Integer> sPlatform;
+    private static volatile Manifest sPlatformManifest;
+    private static boolean sPlatformRead;
 
-    /** The platform's permissions and their protection levels, from framework-res-34.apk's
-     *  manifest (read once; 911 permissions, about 150 ms). Empty, with a log line, when the file is
-     *  not there: then no platform permission is granted to anyone. */
+    /** The platform's own manifest, framework-res-34.apk's (package "android": the platform's
+     *  permissions and permission groups), read once, about 150 ms. Null, with a log line, when
+     *  the file is not there. */
+    static Manifest platform() {
+        Manifest m = sPlatformManifest;
+        if (m != null) return m;
+        synchronized (BrokerPermissions.class) {
+            if (sPlatformRead) return sPlatformManifest;
+            sPlatformRead = true;
+            String apk = System.getProperty("winapk.aosp.res.framework");
+            try {
+                if (apk == null || !new File(apk).isFile()) throw new java.io.FileNotFoundException(String.valueOf(apk));
+                sPlatformManifest = Manifest.parse(new File(""), apk);
+            } catch (Throwable t) {
+                log("platform permissions unknown (" + t + "): none is granted to an app");
+            }
+            return sPlatformManifest;
+        }
+    }
+
+    /** The platform's permissions and their protection levels (911 permissions). Empty when the
+     *  platform's manifest is not there: then no platform permission is granted to anyone. */
     static Map<String, Integer> platformLevels() {
         Map<String, Integer> m = sPlatform;
         if (m != null) return m;
         synchronized (BrokerPermissions.class) {
             if (sPlatform != null) return sPlatform;
             Map<String, Integer> out = new java.util.HashMap<>();
-            String apk = System.getProperty("winapk.aosp.res.framework");
-            try {
-                if (apk == null || !new File(apk).isFile()) throw new java.io.FileNotFoundException(String.valueOf(apk));
-                Manifest fw = Manifest.parse(new File(""), apk);
-                for (Manifest.PermissionEntry e : fw.permissions) out.put(e.name, e.protectionLevel);
-                log("platform permissions: " + out.size() + " from " + apk);
-            } catch (Throwable t) {
-                log("platform permissions unknown (" + t + "): none is granted to an app");
+            Manifest fw = platform();
+            if (fw != null) {
+                for (android.content.pm.PermissionInfo e : fw.definedPermissionInfos(0)) out.put(e.name, e.protectionLevel);
+                log("platform permissions: " + out.size());
             }
             sPlatform = java.util.Collections.unmodifiableMap(out);
             return sPlatform;
