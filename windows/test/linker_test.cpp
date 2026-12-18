@@ -17,6 +17,7 @@
 //
 // Exit code: the number of failed checks.
 
+#include "winapk/art_stand_in.h"
 #include "winapk/elf_loader.h"
 #include "winapk/elf_tls.h"
 #include "winapk/guest_abi.h"
@@ -211,6 +212,21 @@ std::string deep_copy(const char* dir, const char* file) {
     const std::wstring from = (std::filesystem::u8path(dir) / std::filesystem::u8path(file)).wstring();
     if (!CopyFileW(from.c_str(), (L"\\\\?\\" + path).c_str(), FALSE)) return {};
     return std::filesystem::path(path).u8string();
+}
+
+// `file` from `dir`, copied under another name into a directory of its own.
+std::string named_copy(const char* dir, const char* file, const char* name) {
+    wchar_t temp[MAX_PATH];
+    const DWORD n = GetTempPathW(MAX_PATH, temp);
+    if (n == 0 || n >= MAX_PATH) return {};
+    const std::filesystem::path to = std::filesystem::path(std::wstring(temp, n)) /
+                                     (L"winapk-linker-named-" + std::to_wstring(GetCurrentProcessId())) /
+                                     std::filesystem::u8path(name);
+    std::error_code ec;
+    std::filesystem::create_directories(to.parent_path(), ec);
+    const std::filesystem::path from = std::filesystem::u8path(dir) / std::filesystem::u8path(file);
+    if (!CopyFileW(from.wstring().c_str(), to.wstring().c_str(), FALSE)) return {};
+    return to.u8string();
 }
 
 }  // namespace
@@ -533,6 +549,24 @@ int main(int argc, char** argv) {
             linker.close(distant, &error);
             check("closing it unloads it", !loaded(linker, deep.c_str()) && linker.images().size() == 3);
         }
+    }
+
+    // The libart.so stand-in is for ijiami, known by its x86_64 loaders: libexec.so / libexecmain.so from the
+    // APK's assets (soundcore 5.x), libexec_x86.so / libexecmain_x86.so in lib/ (soundcore 3.9.7).
+    check("no ijiami loader: no libart stand-in", !winapk::art_stand_in_wanted(linker));
+    for (const char* name : {"libexec_x86.so", "libexecmain.so"}) {
+        const std::string copy = named_copy(argv[1], "libwinapk_link_plain.so", name);
+        error.clear();
+        void* ijm = copy.empty() ? nullptr : linker.open(copy.c_str(), winapk::GuestLinker::kRtldNow, &error);
+        check((std::string("an x86_64 ") + name + " is ijiami's: the libart stand-in is wanted").c_str(),
+              ijm != nullptr && winapk::art_stand_in_wanted(linker), error);
+        if (ijm) linker.close(ijm, &error);
+    }
+    {
+        const std::string copy = named_copy(argv[1], "libwinapk_link_plain.so", "libexec_x86_helper.so");
+        void* other = copy.empty() ? nullptr : linker.open(copy.c_str(), winapk::GuestLinker::kRtldNow, &error);
+        check("a library only named like it is not", other != nullptr && !winapk::art_stand_in_wanted(linker), error);
+        if (other) linker.close(other, &error);
     }
 
     check("RTLD_NOLOAD does not load the plugin", !loaded(linker, kPlugin));
