@@ -229,6 +229,18 @@ decrypted code runs. Its payload then asks JNI for
 the stub as `MessageGuardException_<base64 of the field name and the
 fingerprint line>`). That is ART's memory layout, below.
 
+## AppGuard (`libAppGuard.so`)
+
+Seen in DJI Mimo (`dji.mimo` 2.4.8, arm64 only, issue #432). Its stub is an
+`AppComponentFactory` whose `instantiateClassLoader` loads the protector's
+library before any class of the app is made. Win.apk did not call that method,
+so the app's own `Application` was not found.
+
+Which library it loads goes by `e_machine` in `/proc/self/exe`: for `EM_X86_64`
+it takes `AppGuard-x86`, which this app does not ship. The process is x86_64,
+as on an x86_64 phone that translates arm64, so the app stops there with an
+`UnsatisfiedLinkError`.
+
 ## UPX-packed libraries
 
 Checked under Wine with a test library packed by UPX 4.2.2
