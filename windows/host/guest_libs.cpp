@@ -395,10 +395,11 @@ void throw_unsatisfied_link(JNIEnv* env, const std::string& message) {
 jboolean JNICALL load_library(JNIEnv* env, jclass cls, jobject impl, jstring name, jboolean builtin,
                               jboolean throw_if_fail) {
     const std::wstring path = builtin ? std::wstring() : java_wstring(env, name);
-    if (path.empty() || !g_linker || !is_elf_file(path)) {
+    const std::string so = utf8(path);
+    // The app's own name for a file it unpacked is an Android path ("/data/user/0/<package>/cache/x.so").
+    if (path.empty() || !g_linker || !is_elf_file(winapk::android_host_path(so.c_str()))) {
         return g_jdk_load(env, cls, impl, name, builtin, throw_if_fail);
     }
-    const std::string so = utf8(path);
     std::string error;
     winapk::GuestLibrary* lib = g_linker->open(so, winapk::GuestLinker::kRtldNow, &error);
     if (!lib) {
