@@ -25,6 +25,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1075,17 +1076,28 @@ bool current_guest_stack(uint64_t* lo, uint64_t* hi) {
 
 uint64_t guest_return_address() { return t_state && t_state->depth > 0 ? t_state->cpu.x[30] : 0; }
 
+namespace {
+std::mutex g_entries_lock;
+std::unordered_map<void*, void*> g_entries;   // guest function -> its host_callable entry
+std::unordered_set<const void*> g_entry_set;  // those entries
+}  // namespace
+
 void* host_callable(void* fn) {
     if (!is_guest_code(fn)) return fn;
-    static std::mutex lock;
-    static std::unordered_map<void*, void*> entries;
-    std::lock_guard<std::mutex> hold(lock);
-    auto it = entries.find(fn);
-    if (it != entries.end()) return it->second;
+    std::lock_guard<std::mutex> hold(g_entries_lock);
+    auto it = g_entries.find(fn);
+    if (it != g_entries.end()) return it->second;
     void* entry = make_r10_jump(reinterpret_cast<void*>(&winapk_arm64_sysv_entry), reinterpret_cast<uint64_t>(fn));
     if (!entry) return fn;  // the fault path still works
-    entries.emplace(fn, entry);
+    g_entries.emplace(fn, entry);
+    g_entry_set.insert(entry);
     return entry;
+}
+
+bool enters_guest_code(const void* fn) {
+    if (is_guest_code(fn)) return true;
+    std::lock_guard<std::mutex> hold(g_entries_lock);
+    return g_entry_set.count(fn) != 0;
 }
 
 void register_va_list_function(const void* host_fn, unsigned index) {

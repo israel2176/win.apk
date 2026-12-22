@@ -593,7 +593,7 @@ WINAPK_GUEST_ABI int g_create(Thread** out, const GuestAttr* attr, GuestStart st
     const size_t stack = attr && attr->stack_size ? attr->stack_size : kDefaultStack;
     t->stack_size = stack;
     // Made here, where running out of memory is an error the caller can take.
-    if (arm64::is_guest_code(reinterpret_cast<const void*>(start)) && !(t->arm64_stack = arm64::make_stack(stack))) {
+    if (arm64::enters_guest_code(reinterpret_cast<const void*>(start)) && !(t->arm64_stack = arm64::make_stack(stack))) {
         delete t;
         return kEAGAIN;
     }

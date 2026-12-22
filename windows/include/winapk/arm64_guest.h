@@ -73,6 +73,10 @@ uint64_t call(const void* fn, const uint64_t* args = nullptr, size_t nargs = 0);
 // or `fn` itself if it is not arm64 code.
 void* host_callable(void* fn);
 
+// Whether calling `fn` runs guest code: a guest function, or its host_callable
+// entry, which is what a function pointer guest code passed arrives as.
+bool enters_guest_code(const void* fn);
+
 // The stack size the calling thread's creator asked for (pthread_attr's), for
 // the guest stack it gets when it first enters guest code. Call it before
 // that; later calls change nothing. `stack` is the guest stack itself when
