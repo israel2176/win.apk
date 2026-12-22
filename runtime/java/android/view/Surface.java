@@ -242,13 +242,10 @@ public class Surface implements android.os.Parcelable {
             mDrawBitmap = com.macapk.loader.gfx.GfxBackend.get().createFrameBitmap(w, h);
             mDrawCanvas = new android.graphics.Canvas(mDrawBitmap);
         }
-        if (mLayerPost != null) {
-            // A window's layer gives a canvas in its initial state at every lock, as AOSP's native
-            // lockCanvas does (a canvas on the new buffer): ViewRootImpl translates by the surface
-            // insets after each lock and never undoes it.
-            mDrawCanvas.restoreToCount(1);
-            mDrawCanvas.setMatrix(null);
-        }
+        // A canvas in its initial state at every lock, as AOSP's native lockCanvas gives (a canvas on
+        // the new buffer): ViewRootImpl translates by the surface insets after each lock and never
+        // undoes it, and an app that draws its own surface may scale or clip once a frame.
+        mDrawCanvas.setBitmap(mDrawBitmap);
         mCanvasLocked = true;
         return mDrawCanvas;
     }

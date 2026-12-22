@@ -166,6 +166,43 @@ public final class FrameworkStubsTest {
         }
     }
 
+    /** A canvas as an app leaves it at the end of a frame: scaled, clipped and with a save open. */
+    private static void leaveState(Canvas canvas) {
+        canvas.scale(0.5f, 0.5f);
+        canvas.clipRect(0, 0, 10, 10);
+        canvas.save();
+        canvas.translate(7, 7);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean initialState(Canvas canvas) {
+        Rect clip = canvas.getClipBounds();
+        return canvas.getMatrix().isIdentity() && canvas.getSaveCount() == 1
+            && clip.width() == canvas.getWidth() && clip.height() == canvas.getHeight();
+    }
+
+    /** AOSP's lockCanvas gives a canvas on the next buffer: nothing of the last frame's matrix, clip or saves. */
+    static void lockCanvasInitialState() {
+        android.view.Surface surface = new android.view.Surface();
+        Canvas first = surface.lockCanvas(null);
+        leaveState(first);
+        surface.unlockCanvasAndPost(first);
+        check(initialState(surface.lockCanvas(null)), "Surface.lockCanvas gives a canvas in its initial state");
+        try {
+            Class<?> c = Class.forName("android.view.SurfaceView$SurfaceHolderImpl");
+            java.lang.reflect.Constructor<?> k = c.getDeclaredConstructor(android.view.SurfaceView.class);
+            k.setAccessible(true);
+            android.view.SurfaceHolder holder = (android.view.SurfaceHolder) k.newInstance((Object) null);
+            leaveState(holder.lockCanvas());
+            check(initialState(holder.lockCanvas()), "SurfaceHolder.lockCanvas gives a canvas in its initial state");
+            leaveState(holder.lockHardwareCanvas());
+            check(initialState(holder.lockHardwareCanvas()),
+                  "SurfaceHolder.lockHardwareCanvas gives a canvas in its initial state");
+        } catch (ReflectiveOperationException e) {
+            check(false, "SurfaceView's holder: " + e);
+        }
+    }
+
     public static void main(String[] args) {
         // The framework draws on AOSP's graphics (lib/aosp-graphics.jar, under winapk-runtime
         // --java-test): the system fonts, as Boot sets them up for an app, before any text.
@@ -176,6 +213,7 @@ public final class FrameworkStubsTest {
         processIdForName();
         expandableListPackedPositions();
         buildPropertyReaders();
+        lockCanvasInitialState();
         System.out.println(failures == 0 ? "all passed" : failures + " failed");
         System.exit(failures == 0 ? 0 : 1);
     }
