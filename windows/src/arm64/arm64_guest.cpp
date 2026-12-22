@@ -25,6 +25,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <windows.h>
@@ -253,6 +254,22 @@ void add(Stats& to, const Stats& s) {
 // The stack size the thread's creator asked for (set_stack_request), read
 // when the thread first enters guest code.
 thread_local size_t t_stack_request = 0;
+thread_local uint8_t* t_made_stack = nullptr;  // the stack its creator made (make_stack), until then
+
+size_t guest_stack_size(size_t request) {
+    return std::max(kGuestStack, std::min(kMaxGuestStack, (request + 0xffff) & ~size_t{0xffff}));
+}
+
+// The guard, then guest_stack_size(request) bytes of stack; null when there is no memory for it.
+uint8_t* new_guest_stack(size_t request) {
+    const size_t size = guest_stack_size(request);
+    auto* stack = static_cast<uint8_t*>(VirtualAlloc(nullptr, kStackGuard + size, MEM_RESERVE, PAGE_NOACCESS));
+    if (stack && !VirtualAlloc(stack + kStackGuard, size, MEM_COMMIT, PAGE_READWRITE)) {
+        VirtualFree(stack, 0, MEM_RELEASE);
+        stack = nullptr;
+    }
+    return stack;
+}
 
 struct ThreadState {
     Cpu cpu;
@@ -286,9 +303,9 @@ struct ThreadState {
     }
 
     ThreadState() {
-        stack_size = std::max(kGuestStack, std::min(kMaxGuestStack, (t_stack_request + 0xffff) & ~size_t{0xffff}));
-        stack = static_cast<uint8_t*>(VirtualAlloc(nullptr, kStackGuard + stack_size, MEM_RESERVE, PAGE_NOACCESS));
-        if (!stack || !VirtualAlloc(stack + kStackGuard, stack_size, MEM_COMMIT, PAGE_READWRITE)) {
+        stack_size = guest_stack_size(t_stack_request);
+        stack = t_made_stack ? std::exchange(t_made_stack, nullptr) : new_guest_stack(t_stack_request);
+        if (!stack) {
             std::fprintf(stderr, "[win.apk] arm64: cannot allocate a guest stack\n");
             std::abort();
         }
@@ -1040,7 +1057,12 @@ uint64_t call(const void* fn, const uint64_t* args, size_t nargs) {
     return x0;
 }
 
-void set_stack_request(size_t bytes) { t_stack_request = bytes; }
+void set_stack_request(size_t bytes, void* stack) {
+    t_stack_request = bytes;
+    t_made_stack = static_cast<uint8_t*>(stack);
+}
+void* make_stack(size_t bytes) { return new_guest_stack(bytes); }
+void free_stack(void* stack) { VirtualFree(stack, 0, MEM_RELEASE); }
 
 bool current_guest_stack(uint64_t* lo, uint64_t* hi) {
     // depth > 0: a guest run is under way on this thread, so the caller is

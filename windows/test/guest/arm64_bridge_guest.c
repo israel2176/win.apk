@@ -27,11 +27,14 @@ int __android_log_write(int prio, const char* tag, const char* text);
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
 int __cxa_atexit(void (*)(void*), void*, void*);
 typedef long pthread_t;
+typedef struct { long opaque[7]; } pthread_attr_t;
 typedef long jmp_buf[32];
 int setjmp(jmp_buf);
 void longjmp(jmp_buf, int) __attribute__((noreturn));
 int pthread_create(pthread_t*, const void*, void* (*)(void*), void*);
 int pthread_join(pthread_t, void**);
+int pthread_attr_init(pthread_attr_t*);
+int pthread_attr_setstacksize(pthread_attr_t*, unsigned long);
 long strtol(const char*, char**, int);
 double strtod(const char*, char**);
 int vasprintf(char**, const char*, va_list);
@@ -200,6 +203,17 @@ static void* thread_main(void* arg) {
     char buf[32];
     snprintf(buf, sizeof buf, "%ld", sum);  // the new thread calls the host too
     return (void*)strtol(buf, 0, 10);
+}
+
+// pthread_create's answer for a thread with a stack of `stack` bytes, joined when there is one.
+EXPORT int arm64_thread_error(long stack) {
+    pthread_attr_t attr;
+    pthread_t t;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (unsigned long)stack);
+    const int error = pthread_create(&t, &attr, thread_main, (void*)1);
+    if (!error) pthread_join(t, 0);
+    return error;
 }
 
 EXPORT long arm64_threads(void) {

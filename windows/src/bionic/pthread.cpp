@@ -448,6 +448,7 @@ struct Thread {
     std::atomic<bool> detached{false};
     bool guest_created = false;
     size_t stack_size = 0;  // what pthread_create was asked for
+    void* arm64_stack = nullptr;  // an arm64 start routine's guest stack, until the thread takes it
 };
 
 thread_local Thread* t_self = nullptr;
@@ -525,7 +526,7 @@ DWORD WINAPI thread_main(void* p) {
     t_self = t;
     commit_guest_stack_for_current_thread();  // the stack a Linux thread would have mapped
     signal_altstack_for_current_thread();     // and its alternate signal stack, as Bionic's
-    arm64::set_stack_request(t->stack_size);  // an arm64 start routine runs on a guest stack of its own
+    arm64::set_stack_request(t->stack_size, t->arm64_stack);  // an arm64 start routine runs on a guest stack of its own
     finish_thread(t, t->start(t->arg));
 }
 
@@ -591,9 +592,15 @@ WINAPK_GUEST_ABI int g_create(Thread** out, const GuestAttr* attr, GuestStart st
     t->detached = attr && (attr->flags & kAttrDetached);
     const size_t stack = attr && attr->stack_size ? attr->stack_size : kDefaultStack;
     t->stack_size = stack;
+    // Made here, where running out of memory is an error the caller can take.
+    if (arm64::is_guest_code(reinterpret_cast<const void*>(start)) && !(t->arm64_stack = arm64::make_stack(stack))) {
+        delete t;
+        return kEAGAIN;
+    }
     t->handle = CreateThread(nullptr, stack, thread_main, t, CREATE_SUSPENDED | STACK_SIZE_PARAM_IS_A_RESERVATION,
                              &t->tid);
     if (!t->handle) {
+        if (t->arm64_stack) arm64::free_stack(t->arm64_stack);
         delete t;
         return kEAGAIN;
     }
