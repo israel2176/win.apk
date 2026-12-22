@@ -1443,14 +1443,15 @@ public final class MacApkPackageManager extends PackageManager {
             // know them. Additive, null for a package without any.
             fillSplitFields(ai, info, apk);
         }
-        // Win.apk: another installed package's APKs by their Android names too, as
-        // this package's own (makeAppInfo).
+        // Win.apk: another installed package's APKs and library directory by their
+        // Android names too, as this package's own (makeAppInfo).
         ApplicationInfo pai = info != null ? info.applicationInfo : null;
         if (pai != null) {
             pai.sourceDir             = InstalledSplits.androidPath(pai.sourceDir);
             pai.publicSourceDir       = InstalledSplits.androidPath(pai.publicSourceDir);
             pai.splitSourceDirs       = InstalledSplits.androidPaths(pai.splitSourceDirs);
             pai.splitPublicSourceDirs = InstalledSplits.androidPaths(pai.splitPublicSourceDirs);
+            pai.nativeLibraryDir      = InstalledSplits.androidPath(pai.nativeLibraryDir);
         }
         return info;
     }
@@ -5105,8 +5106,10 @@ public final class MacApkPackageManager extends PackageManager {
     // there, and that is the device's own answer, not a degradation: the
     // golden AVD reads PM.aipath.nativeLibraryDir.{exists,isDirectory,canRead}
     // = 0/0/0 for the probe app.
+    //
+    // Win.apk: by its Android name, as sourceDir is and as /proc/self/maps names it.
     private String nativeLibraryPath() {
-        return nativeLibraryDir;
+        return InstalledSplits.androidPath(nativeLibraryDir);
     }
 
     /** AOSP reports installed paths absolutely; a relative apkPath resolves

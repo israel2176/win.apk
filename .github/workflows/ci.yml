@@ -1232,6 +1232,17 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/applinks-test)" \
             com.macapk.loader.AppLinksTest "$(cygpath -w "$RUNNER_TEMP/applinks")" | tee applinks-test.log
           grep -q "ALL PASSED" applinks-test.log
+      - name: Run the installed paths test
+        run: |
+          # ApplicationInfo.nativeLibraryDir as a /data/app/... name, as on a device, and
+          # back to the host's file for System.load (com.macapk.loader.InstalledSplits).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/installed-paths-test \
+            windows/test/java/com/macapk/loader/InstalledPathsTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/installed-paths-test)" \
+            com.macapk.loader.InstalledPathsTest | tee installed-paths-test.log
+          grep -q "ALL PASSED" installed-paths-test.log
       - name: Run the installer of record test
         run: |
           # com.macapk.loader.InstallerOfRecord: Google Play reported as the
