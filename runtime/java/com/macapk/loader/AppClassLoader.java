@@ -465,6 +465,112 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         return remapDefinedName(orig) != orig ? orig : null;
     }
 
+    /** Owner internal name -> is it an interface, as this loader sees it. */
+    private final java.util.concurrent.ConcurrentHashMap<String, Boolean> ifaceMemo =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * {@code raw} with each CONSTANT_Methodref whose owner is an INTERFACE
+     * retagged CONSTANT_InterfaceMethodref (both entries are a tag plus two u2,
+     * so the bytes are changed in place and nothing moves).
+     *
+     * The DEX converter picks the tag from its class-hierarchy oracle, which
+     * sees only the DEX files of its own session. A protector that writes the
+     * app's code out as several files and adds them one per conversion leaves
+     * each session blind to interfaces in the others, and the oracle answers
+     * "not an interface". An invokestatic of an interface's static method then
+     * carries a Methodref, which HotSpot rejects at resolution: measured on
+     * Govee (Virbox), androidx.compose EmptyMeasurePolicy in one file calls
+     * MeasureScope.layout$default in another -- "must be InterfaceMethodref
+     * constant". ART does not care about the tag. A Methodref naming an
+     * interface is never right on the JVM (JVMS 5.4.3.3), and an
+     * invoke-interface already carries the right tag, so retagging cannot break
+     * a call that worked.
+     */
+    private byte[] fixInterfaceMethodrefs(byte[] b, String className) {
+        try {
+            if (b == null || b.length < 10 || readU2(b, 0) != 0xCAFE) return b;
+            int count = readU2(b, 8);
+            int[] off = new int[count];
+            int[] classNameIdx = new int[count];
+            int[] utf8Off = new int[count];
+            int pos = 10;
+            for (int i = 1; i < count; i++) {
+                int tag = b[pos] & 0xff;
+                off[i] = pos;
+                switch (tag) {
+                    case 1: utf8Off[i] = pos; pos += 3 + readU2(b, pos + 1); break;
+                    case 7: classNameIdx[i] = readU2(b, pos + 1); pos += 3; break;
+                    case 8: case 16: case 19: case 20: pos += 3; break;
+                    case 15: pos += 4; break;
+                    case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18:
+                        pos += 5; break;
+                    case 5: case 6: pos += 9; i++; break;
+                    default: return b;
+                }
+            }
+            byte[] out = null;
+            for (int i = 1; i < count; i++) {
+                if (off[i] == 0 || (b[off[i]] & 0xff) != 10) continue;
+                int ci = readU2(b, off[i] + 1);
+                if (ci <= 0 || ci >= count || classNameIdx[ci] == 0) continue;
+                int u = utf8Off[classNameIdx[ci]];
+                if (u == 0) continue;
+                String owner = new String(b, u + 3, readU2(b, u + 1),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                if (owner.startsWith("[") || owner.startsWith("java/")) continue;
+                if (!ownerIsInterface(owner)) continue;
+                if (out == null) out = b.clone();
+                out[off[i]] = 11;
+                NativeLog.i(TAG, "findClass(" + className + "): " + owner
+                        + " is an interface; Methodref -> InterfaceMethodref");
+            }
+            return out != null ? out : b;
+        } catch (RuntimeException e) {
+            return b;
+        }
+    }
+
+    private boolean ownerIsInterface(String owner) {
+        Boolean known = ifaceMemo.get(owner);
+        if (known != null) return known;
+        boolean itf = false;
+        java.net.URL u = getResource(owner + ".class");
+        if (u != null) {
+            try (java.io.InputStream in = u.openStream()) {
+                itf = (classAccessFlags(in.readAllBytes()) & 0x0200) != 0;
+            } catch (Exception ignored) {
+                // Unreadable: leave the tag as the converter wrote it.
+            }
+        }
+        ifaceMemo.put(owner, itf);
+        return itf;
+    }
+
+    /** access_flags of a class file, or 0 if it does not parse. */
+    private static int classAccessFlags(byte[] b) {
+        if (b.length < 10 || readU2(b, 0) != 0xCAFE) return 0;
+        int count = readU2(b, 8);
+        int pos = 10;
+        for (int i = 1; i < count; i++) {
+            int tag = b[pos] & 0xff;
+            switch (tag) {
+                case 1: pos += 3 + readU2(b, pos + 1); break;
+                case 7: case 8: case 16: case 19: case 20: pos += 3; break;
+                case 15: pos += 4; break;
+                case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18:
+                    pos += 5; break;
+                case 5: case 6: pos += 9; i++; break;
+                default: return 0;
+            }
+        }
+        return readU2(b, pos);
+    }
+
+    private static int readU2(byte[] b, int p) {
+        return ((b[p] & 0xff) << 8) | (b[p + 1] & 0xff);
+    }
+
     /** {@code raw} with every reference to a prohibited package renamed, or
      *  {@code raw} itself when it has none (or does not parse). */
     private byte[] remapRewrite(byte[] raw) {
@@ -721,6 +827,11 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         if (direct != null || u != null) {
             try (java.io.InputStream in = direct != null ? null : u.openStream()) {
                 byte[] raw = remapRewrite(direct != null ? direct : in.readAllBytes());
+                // A jar that is not classes.jar was converted in a session of
+                // its own (addDexPath, DexClassLoader...), whose oracle could not
+                // see an interface defined in another file. See
+                // fixInterfaceMethodrefs.
+                if (direct == null) raw = fixInterfaceMethodrefs(raw, classDotted);
                 ClassFileRewriter.Result r =
                     ClassFileRewriter.maybeRewrite(raw, classDotted);
                 if (r.rewritten && !QUIET_CLASSLOAD) {

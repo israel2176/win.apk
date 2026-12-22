@@ -41,6 +41,12 @@ constexpr const char* kArtLibraryPath = "/apex/com.android.art/lib64/libart.so";
 // The ELF file's bytes (deterministic: the same every time).
 std::vector<uint8_t> art_stand_in_image();
 
+// The arm64 stand-in for Virbox Protector's arm64 library (soname libapk_android_a64.so): ClassLinker::
+// DefineClass, Runtime::GetRuntimeCallbacks, RuntimeCallbacks::Add/RemoveClassLoadCallback and
+// Runtime::instance_, empty arm64 functions and zeroed data. Loaded instead of the x86_64 one when that
+// library is, and also written to /system/lib64/libart.so, the file Virbox reads the symbols from.
+std::vector<uint8_t> art_stand_in_arm64_image();
+
 // Offsets of the stand-in's exported functions in the image (st_value), by
 // name; 0 for a name it does not export.
 uint64_t art_stand_in_symbol(const char* name);
