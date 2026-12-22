@@ -50,6 +50,7 @@
 #include "swap_pacing.h"
 #include "winapk/mini_bionic.h"
 #include "winapk/protector_compat.h"
+#include "winapk/url_schemes.h"
 
 namespace winapk::host {
 
@@ -749,9 +750,9 @@ jboolean JNICALL Cocoa_openHostUrl(JNIEnv* env, jclass, jstring url) {
 // (native_browser_tab.cpp) does not load because the app's own manifest takes
 // them. queue_host_url adds one and rings HostUrlIntake.macapkOnHostUrl, whose
 // drain (on the app's main thread) takes them all from here and delivers each
-// as the browser's ACTION_VIEW intent. Custom URL schemes are not registered
-// with Windows. From outside the runtime a URL arrives in two ways (an App Link
-// the browser extension handed to the launcher, launcher/app_links.h): at the
+// as the browser's ACTION_VIEW intent. From outside the runtime a URL arrives in
+// two ways (a URL of the app's own scheme, registered below, or an App Link the
+// browser extension handed to the launcher, launcher/app_links.h): at the
 // start, WINAPK_VIEW_URL (runtime_main.cpp queues it here before Boot), and
 // while the app runs, a file in the app's host-urls folder, after which the
 // launcher's start rings ring_host_url_intake.
@@ -775,8 +776,40 @@ jobjectArray JNICALL Cocoa_takeHostUrls(JNIEnv* env, jclass) {
     }
     return out;
 }
-jobjectArray JNICALL Cocoa_urlSchemeHandlers(JNIEnv*, jclass, jstring) { return nullptr; }
-jint JNICALL Cocoa_setUrlSchemeDefault(JNIEnv*, jclass, jstring, jstring) { return -1; }
+
+// The app's URL schemes with Windows (winapk/url_schemes.h): for an app of the library, whose launcher opens it
+// with the URL. A run of a file from anywhere else registers nothing.
+std::wstring g_library_apk;
+
+std::wstring scheme_text(JNIEnv* env, jstring s) {
+    if (!s) return {};
+    const jchar* c = env->GetStringChars(s, nullptr);
+    if (!c) return {};
+    std::wstring w(reinterpret_cast<const wchar_t*>(c), static_cast<size_t>(env->GetStringLength(s)));
+    env->ReleaseStringChars(s, c);
+    return w;
+}
+
+// Nobody: an empty array; an app of the library: its APK; another program: its command.
+jobjectArray JNICALL Cocoa_urlSchemeHandlers(JNIEnv* env, jclass, jstring scheme) {
+    const std::wstring name = scheme_text(env, scheme);
+    if (g_library_apk.empty() || !winapk::url_schemes::valid(name)) return nullptr;
+    std::wstring who;
+    const bool any = winapk::url_schemes::owner(name, &who) != winapk::url_schemes::Owner::kNobody;
+    jobjectArray out = env->NewObjectArray(any ? 1 : 0, env->FindClass("java/lang/String"), nullptr);
+    if (out && any) {
+        env->SetObjectArrayElement(
+            out, 0, env->NewString(reinterpret_cast<const jchar*>(who.data()), static_cast<jsize>(who.size())));
+    }
+    return out;
+}
+
+jint JNICALL Cocoa_setUrlSchemeDefault(JNIEnv* env, jclass, jstring, jstring scheme) {
+    wchar_t launcher[MAX_PATH * 4];
+    const DWORD n = GetEnvironmentVariableW(L"MACAPK_INSTALLHELPER", launcher, MAX_PATH * 4);
+    if (g_library_apk.empty() || n == 0 || n >= MAX_PATH * 4) return -1;
+    return winapk::url_schemes::give(scheme_text(env, scheme), launcher, g_library_apk);
+}
 
 // Upstream's overlay layer (its own dialogs over GL content): over the app's windows.
 void JNICALL Cocoa_presentOverlayBitmap(JNIEnv* env, jclass, jintArray argb, jint w, jint h) {
@@ -1751,6 +1784,8 @@ void prepare_host_url_queue(JNIEnv* env) {
         env->ExceptionClear();
     }
 }
+
+void set_library_apk(const std::wstring& apk) { g_library_apk = apk; }
 
 void queue_host_url(JNIEnv* env, const std::wstring& url) {
     jclass cls = nullptr;

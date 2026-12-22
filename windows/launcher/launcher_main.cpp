@@ -132,6 +132,7 @@
 #include "../host/wlan_port_windows.h"
 #include "../include/winapk/aot_stamp.h"
 #include "../include/winapk/package_events.h"
+#include "../include/winapk/url_schemes.h"
 
 namespace fs = std::filesystem;
 
@@ -5469,6 +5470,7 @@ bool remove_app(const App& app, bool ask, bool with_data = false) {
         if (!other && with_data) remove_app_data(pkg[0]);
     }
     remove_app_shortcuts(copy);
+    winapk::url_schemes::take_away(copy.apk.wstring());
     remove_app_files(copy.name);
     winapk::launcher::drop_taken_out(library_dir(), copy.name);  // what is left is deleted at the next start
     write_registry();
@@ -6821,6 +6823,7 @@ int remove_shortcuts_main() {
         ec.clear();
     }
     fs::remove(start_menu_apps(), ec);  // when empty
+    winapk::url_schemes::take_away(L"");  // the apps' URL schemes, for the same reason
     SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, known_folder(FOLDERID_Desktop).c_str(), nullptr);
     return 0;
 }
@@ -14552,7 +14555,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     // What this start is for: a shortcut's app (--run), files to install, or the library.
     fs::path run_apk;
-    std::wstring run_url;  // --run <app> --view <url>: an App Link opened outside the app (app_links.h)
+    // --run <app> --view <url>: an App Link opened outside the app (app_links.h), or a URL of its own scheme
+    std::wstring run_url;
     std::vector<fs::path> files;
     const bool permission = argc >= 2 && (wcscmp(argv[1], L"runtime-permission") == 0 ||
                                           wcscmp(argv[1], L"special-access") == 0 ||
@@ -14562,8 +14566,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                                           wcscmp(argv[1], L"camera-source") == 0);
     if (argc >= 3 && wcscmp(argv[1], L"--run") == 0) {
         run_apk = argv[2];
-        // Only a link Settings' "Open a link" would hand over too (handable_link); anything else opens the app alone.
-        if (argc >= 5 && wcscmp(argv[3], L"--view") == 0 && handable_link(argv[4])) run_url = argv[4];
+        // Only a link Settings' "Open a link" would hand over too (handable_link), or a URL of an app's own
+        // scheme; anything else opens the app alone.
+        if (argc >= 5 && wcscmp(argv[3], L"--view") == 0 &&
+            (handable_link(argv[4]) || winapk::url_schemes::app_url(argv[4])))
+            run_url = argv[4];
         // The library's process, when there is one, opens it (forward_to_running says why).
         if (forward_to_running(run_url.empty() ? L'R' : L'V', {run_apk}, run_url)) {
             LocalFree(argv);

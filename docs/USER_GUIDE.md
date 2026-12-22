@@ -586,6 +586,15 @@ the app's screens takes that address, and the site's
 answer is kept a week). Otherwise Win.apk says that no app you installed opens
 the link.
 
+### Signing in through the browser
+
+Some apps open your browser to sign in and get the answer back through an
+address of their own (`com.example.app:/...`). Win.apk registers those addresses
+with Windows when the app is first opened, so after you sign in the browser asks
+whether to open Win.apk; allow it, and the app gets the answer. An address
+another program on the PC already uses stays with that program. Removing the app
+removes its addresses.
+
 ### With Win.apk's Chrome extension
 
 With **Settings > Links > Open supported links in the app** on and Win.apk's

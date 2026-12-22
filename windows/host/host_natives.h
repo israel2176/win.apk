@@ -99,6 +99,9 @@ void queue_host_url(JNIEnv* env, const std::wstring& url);
 // start of the app (WINAPK_VIEW_URL): HostUrlIntake.macapkOnHostUrl drains it. Any thread; nothing before
 // the JVM exists (Boot reads the folder then). native_cocoa.cpp.
 void ring_host_url_intake();
+// This run is of the library's app `apk`: its URL schemes are registered with Windows for it
+// (winapk/url_schemes.h). Before the JVM. native_cocoa.cpp.
+void set_library_apk(const std::wstring& apk);
 
 // The App Link sign-in window (native_browser_tab.cpp): `url` in a WebView2
 // window whose navigation to `return_prefix` (AppLinks' redirect_uri without
