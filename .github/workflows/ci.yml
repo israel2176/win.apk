@@ -1389,7 +1389,7 @@ jobs:
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bt-audio-test windows/test/java/android/bluetooth/BluetoothAudioProfilesTest.java
-          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bt-audio-test)" android.bluetooth.BluetoothAudioProfilesTest | tee bt-audio-test.log
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bt-audio-test)" android.bluetooth.BluetoothAudioProfilesTest | tee bt-audio-test.log
           grep -q "ALL PASSED" bt-audio-test.log
       - name: Run the NFC test
         run: |
