@@ -167,6 +167,11 @@ public final class SystemClient {
     private static volatile int sBrokerPid = -1;
     /** Open once TX_REGISTER has returned (sBrokerPid is known, or never will be). */
     private static final CountDownLatch sRegistered = new CountDownLatch(1);
+    /** Open once the application is bound (its providers installed, Application.onCreate next):
+     *  attach runs before the app's providers, as ActivityThread.attach's attachApplication does,
+     *  and the broker's calls into this process wait for the binding, as ActivityManagerService's
+     *  wait for publishContentProviders and its scheduled work runs after handleBindApplication. */
+    private static final CountDownLatch sBound = new CountDownLatch(1);
     /** Win.apk: pid -> {process start time, uid}, the broker's answers. */
     private static final Map<Integer, long[]> sUidOfPid = new ConcurrentHashMap<>();
 
@@ -217,7 +222,13 @@ public final class SystemClient {
         return n != null && !n.isEmpty() ? n : SystemServer.DEFAULT_NAME;
     }
 
-    /** Attach this app to the broker (Boot, before Application.onCreate). */
+    /** The application is bound: its providers are installed and Application.onCreate is next
+     *  (Boot). The broker's calls into this process go ahead from here. */
+    static void bound() { sBound.countDown(); }
+
+    /** Attach this app to the broker (Boot, once the Application is attached and before its
+     *  providers are installed: they may already ask about other packages, which the package
+     *  manager answers through the broker, as PackageManagerService answers from the start). */
     static void attach(Application app, String pkg) {
         sLocalApp = app;
         sLocalPkg = pkg;
@@ -405,6 +416,14 @@ public final class SystemClient {
                         + android.os.Binder.getCallingPid() + ", not the broker");
                 throw new SecurityException("only the system broker may call the application thread");
             }
+            // Attached before the app's providers and Application.onCreate: a call that arrives
+            // meanwhile (another app's query to a provider of this one, a bind queued for it) waits
+            // for the binding, as AMS waits up to CONTENT_PROVIDER_PUBLISH_TIMEOUT for the publish.
+            try {
+                if (!sBound.await(10, TimeUnit.SECONDS)) {
+                    NativeLog.w(TAG, "application-thread call " + code + " before the app was bound (10 s)");
+                }
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             if (code == SystemServer.TX_ACQUIRE_PROVIDER) {
                 data.enforceInterface(SystemServer.THREAD_DESCRIPTOR);
                 String authority = data.readString();

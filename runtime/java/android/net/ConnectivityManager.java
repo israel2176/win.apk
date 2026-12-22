@@ -104,6 +104,8 @@ public class ConnectivityManager {
         if (offline()) return new NetworkInfo[0];
         return new NetworkInfo[] { getActiveNetworkInfo() };
     }
+    /** AOSP (@SystemApi): no tethering here (the PC shares its connection through Windows' own hotspot). */
+    public boolean isTetheringSupported() { return false; }
     /** AOSP ConnectivityService.isActiveNetworkMetered: the default network lacks
      *  NET_CAPABILITY_NOT_METERED; true when there is none ("default to safe value").
      *  Metered is the host's answer (Windows: the connection's cost, Settings'

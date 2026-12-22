@@ -779,6 +779,47 @@ public class LocationManager {
         if (locationRequest == null) throw new IllegalArgumentException("invalid null location request");
         register(provider, locationRequest, null, pendingIntent, looperExecutor(null));
     }
+    // The provider-less forms (@SystemApi, deprecated; Google Play services' fused provider calls the
+    // Looper one): AOSP 14 takes the provider from the request, which createFromDeprecatedProvider set,
+    // and a null request is a passive one.
+    public void requestLocationUpdates(LocationRequest locationRequest, LocationListener listener,
+            Looper looper) {
+        requestLocationUpdates(locationRequest,
+                looperExecutor(looper != null ? looper : Looper.myLooper()), listener);
+    }
+    public void requestLocationUpdates(LocationRequest locationRequest, Executor executor,
+            LocationListener listener) {
+        if (locationRequest == null) {
+            locationRequest = LocationRequest.createFromDeprecatedProvider(PASSIVE_PROVIDER, 0, 0, false);
+        }
+        if (locationRequest.getProvider() == null) throw new IllegalArgumentException("invalid location request");
+        requestLocationUpdates(locationRequest.getProvider(), locationRequest, executor, listener);
+    }
+    public void requestLocationUpdates(LocationRequest locationRequest, PendingIntent pendingIntent) {
+        if (locationRequest == null) {
+            locationRequest = LocationRequest.createFromDeprecatedProvider(PASSIVE_PROVIDER, 0, 0, false);
+        }
+        if (locationRequest.getProvider() == null) throw new IllegalArgumentException("invalid location request");
+        requestLocationUpdates(locationRequest.getProvider(), locationRequest, pendingIntent);
+    }
+    // System calls of the fused provider's host (@SystemApi). The extra location controller is the
+    // package (Play services) the platform lets control location beside the user; one is kept as
+    // LocationManagerService keeps it. No GNSS chip here, so no batching: AOSP answers 0 without one.
+    // Since Android 11 a provider cannot be turned on or off by itself, and AOSP answers false.
+    private static volatile String sExtraLocationControllerPackage;
+    private static volatile boolean sExtraLocationControllerPackageEnabled;
+    public String getExtraLocationControllerPackage() { return sExtraLocationControllerPackage; }
+    public void setExtraLocationControllerPackage(String packageName) {
+        sExtraLocationControllerPackage = packageName;
+    }
+    public void setExtraLocationControllerPackageEnabled(boolean enabled) {
+        sExtraLocationControllerPackageEnabled = enabled;
+    }
+    public boolean isExtraLocationControllerPackageEnabled() { return sExtraLocationControllerPackageEnabled; }
+    public int getGnssBatchSize() { return 0; }
+    public boolean setProviderEnabledForUser(String provider, boolean enabled, android.os.UserHandle userHandle) {
+        return false;
+    }
     // requestSingleUpdate: AOSP builds `new LocationRequest.Builder(0).setMaxUpdates(1)
     // .setDurationMillis(MAX_SINGLE_LOCATION_TIMEOUT_MS)` (LocationManager:1060-1064).
     public void requestSingleUpdate(String provider, LocationListener listener, Looper looper) {
