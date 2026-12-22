@@ -746,6 +746,37 @@ jobs:
           else
             echo "::warning::no lib/src.zip in $JAVA_HOME: the StackTraceElement overlay was not compared with the JDK's"
           fi
+      - name: Run the Runtime.loadLibrary0 test
+        run: |
+          # libcore's Runtime.loadLibrary0(ClassLoader, String), which Firebase Sessions calls by
+          # reflection, loads for the loader it is given (java_base_patch/java/lang/Runtime.java;
+          # ITSME's start, GitHub #359).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -d build/runtime-loadlibrary-test windows/test/java/RuntimeLoadLibraryTest.java
+          "$JAVA_HOME/bin/java" --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)" \
+            --add-opens java.base/java.lang=ALL-UNNAMED \
+            -cp "$(cygpath -w build/runtime-loadlibrary-test)" RuntimeLoadLibraryTest | tee runtime-loadlibrary-test.log
+          grep -q "ALL PASSED" runtime-loadlibrary-test.log
+          # Outside its "Win.apk begin/end" blocks the overlay must be this JDK's own file.
+          overlay=windows/java/java_base_patch/java/lang/Runtime.java
+          if [[ -f "$JAVA_HOME/lib/src.zip" ]]; then
+            mkdir -p build/jdk-src
+            ( cd build/jdk-src && "$JAVA_HOME/bin/jar" xf "$(cygpath -w "$JAVA_HOME/lib/src.zip")" \
+                java.base/java/lang/Runtime.java )
+            awk '{ sub(/\r$/, "") } /Win\.apk begin/ { skip = 1; next } /Win\.apk end/ { skip = 0; next }
+                 skip && /^[ \t]*\/\/ JDK: / { sub(/\/\/ JDK: /, ""); print; next } !skip { print }' \
+              "$overlay" > build/Runtime.unpatched.java
+            # awk, not diff: the runner's MSYS2 has no diffutils.
+            tr -d '\r' < build/jdk-src/java.base/java/lang/Runtime.java > build/Runtime.jdk.java
+            awk 'NR == FNR { jdk[FNR] = $0; n = FNR; next }
+                 jdk[FNR] != $0 { printf "line %d:\n- %s\n+ %s\n", FNR, jdk[FNR], $0; bad = 1; exit }
+                 { m = FNR }
+                 END { if (!bad && n != m) { printf "%d lines in the JDK, %d in the overlay\n", n, m; bad = 1 }
+                       exit bad }' build/Runtime.jdk.java build/Runtime.unpatched.java \
+              || { echo "::error file=$overlay::the overlay no longer matches this JDK's Runtime; redo the change on its file"; exit 1; }
+          else
+            echo "::warning::no lib/src.zip in $JAVA_HOME: the Runtime overlay was not compared with the JDK's"
+          fi
       - name: Reflection over the framework's classes
         run: |
           # An app's getMethod or getDeclaredField on a framework class (an analytics SDK's on

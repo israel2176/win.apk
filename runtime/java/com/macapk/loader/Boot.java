@@ -1204,6 +1204,7 @@ public final class Boot {
                                         stubLibrary, new File(appDir),
                                         translator, apkPath);
             Thread.currentThread().setContextClassLoader(appCl);
+            ActivityHost.appClassLoaderBuilt(appCl);
 
             // v1.0.173: eagerly create the HotSpot ClassLoaderData (and its
             // unnamed java.lang.Module) for the AppClassLoader and the system
