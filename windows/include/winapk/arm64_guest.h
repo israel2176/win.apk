@@ -125,7 +125,8 @@ void print_stats_if_enabled();
 
 // What an arm64 library's import of `name` binds to when no host function
 // can stand in for it, because it works on the caller's registers (setjmp,
-// longjmp and their variants); nullptr for every other name. The loader asks
+// longjmp and their variants; <fenv.h>'s functions, on its FPCR and FPSR);
+// nullptr for every other name. The loader asks
 // this before the linker's resolver.
 void* guest_intrinsic(const char* name);
 
