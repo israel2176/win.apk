@@ -2619,7 +2619,13 @@ every such change is listed here:
   WebView, the occluder rects sent to the engine add that window's bounds
   after the whole-view rect, so an engine that shows the page over the canvas
   (Windows) can keep the dialog visible. The union, which the Mac's hit test
-  uses, is unchanged. A JS bridge call is matched against the annotated
+  uses, is unchanged. The windows above are asked of `ViewHost.windowsAbove`
+  (AOSP's views: `AospWindows`, the compositor's order and the windows'
+  frames; the default, upstream's `WindowOverlayStack`), and asked again when
+  the WebView's window gains or loses focus, as it does when a dialog comes or
+  goes. The frame and the occluders are in screen pixels, the window's origin
+  added, so a WebView in a dialog's window is placed where that window is, not
+  at the activity window's origin. A JS bridge call is matched against the annotated
   methods themselves (`macapkBridgeExposes`), not their names, so an
   unannotated overload of an annotated method stays out of a page's reach, as
   in Chromium's `GinJavaBoundObject`. `EV_DOWNLOAD` (with

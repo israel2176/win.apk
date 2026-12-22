@@ -308,6 +308,37 @@ public final class AospWindows {
         return out;
     }
 
+    /** ViewHost.windowsAbove: the shown windows the compositor stacks above the window of `root`,
+     *  bottom to top, as flags and frame (display pixels). A WebView's page is a host child window
+     *  over the app's, so the windows over the WebView's own must cut it, as their layers cover the
+     *  page's on a device. Main thread. */
+    static int[] windowsAbove(android.view.View root) {
+        android.os.IBinder mineToken = root != null ? root.getWindowToken() : null;
+        Win mine = mineToken != null ? sWindows.get(mineToken) : null;
+        java.util.List<Win> shown = new java.util.ArrayList<>();
+        for (Win w : sWindows.values()) {
+            if (w.visible && w.attrs != null) shown.add(w);
+        }
+        java.util.Comparator<Win> order = java.util.Comparator.comparingInt((Win w) -> Compositor.band(w.attrs.type))
+                .thenComparingLong(w -> w.added);
+        shown.sort(order);
+        java.util.List<Win> above = new java.util.ArrayList<>();
+        for (Win w : shown) {
+            if (mine == null || (w != mine && order.compare(w, mine) > 0)) above.add(w);
+        }
+        if (mine == null) above.clear();  // a window this manager does not know: nothing is known above it
+        int[] out = new int[above.size() * 5];
+        for (int i = 0; i < above.size(); i++) {
+            Win w = above.get(i);
+            out[i * 5] = w.attrs.flags;
+            out[i * 5 + 1] = w.frame.left;
+            out[i * 5 + 2] = w.frame.top;
+            out[i * 5 + 3] = w.frame.right;
+            out[i * 5 + 4] = w.frame.bottom;
+        }
+        return out;
+    }
+
     /** IWindowSession: what WindowManagerService does for a window. */
     public static final class WindowSession {
         private final WindowLayout mLayout = new WindowLayout();
