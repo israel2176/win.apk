@@ -61,6 +61,7 @@
 //   Win.apk.exe app-not-responding --source android --json
 //   Win.apk.exe wifi-connect --ssid-hex <network> --source android --json
 //   Win.apk.exe camera-source [--webcam 0|1] --source android --json
+//   Win.apk.exe fingerprint --attempts <n> --title-hex <text> ... --source android --json
 //   Win.apk.exe wifi-guard ...        the watchdog that gives the PC its Wi-Fi back (host/wifi_guard.h)
 //   Win.apk.exe remove-shortcuts     the uninstaller's: the apps' shortcuts (remove_shortcuts_main)
 //
@@ -99,6 +100,7 @@
 #include <wintrust.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -127,6 +129,8 @@
 #include "third_party_stores.h"
 #include "update_signer.h"
 #include "updates.h"
+#include "../host/fingerprint.h"
+#include "../host/user_verification.h"
 #include "../host/window_fit.h"
 #include "../host/wifi_guard.h"
 #include "../host/wlan_port_windows.h"
@@ -679,6 +683,12 @@ const wchar_t* tr(const wchar_t* en) {
         // Android's own Hebrew (Settings, iw): network_connection_request_dialog_title, network_connection_connect.
         {L"Device to use with {0}", L"מכשיר לשימוש עם {0}"},
         {L"Connect", L"התחברות"},
+        // fingerprint_dialog_touch_sensor, fingerprint_not_recognized, fingerprint_acquired_insufficient,
+        // biometric_dialog_use_pin.
+        {L"Touch the fingerprint sensor", L"יש לגעת בחיישן טביעות האצבע"},
+        {L"Not recognized", L"לא זוהתה"},
+        {L"Can't process fingerprint. Try again.", L"לא ניתן לעבד את טביעת האצבע. אפשר לנסות שוב."},
+        {L"Use PIN", L"שימוש בקוד אימות"},
         {L"Wi-Fi network: {0}\nWhile the app uses the device, this PC's Wi-Fi is connected to it instead of your "
          L"network.",
          L"רשת Wi-Fi: {0}\nכל עוד האפליקציה משתמשת במכשיר, המחשב מחובר אליו ב-Wi-Fi במקום לרשת שלך."},
@@ -4216,6 +4226,8 @@ constexpr int kPromptLink2 = 0x7001;  // the second link's
 // the like, so switches numbered from 1 took a click on Remove for a click on the first switch.
 constexpr int kPromptSwitch = 0x7100;
 
+constexpr UINT kPromptEvent = WM_APP + 1;  // to a prompt's own window: Prompt::on_event
+
 struct Prompt {
     std::wstring app, question, note;
     std::wstring caption;  // the window's title; the app's name when empty
@@ -4235,6 +4247,8 @@ struct Prompt {
                            // not-responding dialogs), none of which is the one to take
     bool footer = false;   // the buttons in a footer at the end, else stacked full width
     bool timeout = false;  // closes itself after kAskTimeoutMs
+    std::function<void()> on_shown;        // the window is up
+    std::function<void(WPARAM)> on_event;  // a kPromptEvent another thread posted to `window`
     int default_id = 0;    // Enter
     // A one-line text field under the note (`input_hint` its placeholder, `input` its first text). When the dialog
     // ends `input` holds what it says. Enter in it answers `default_id`, Escape closes the dialog.
@@ -4502,6 +4516,9 @@ LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetTextColor(reinterpret_cast<HDC>(wp), colorref(g_t.text));
             SetBkColor(reinterpret_cast<HDC>(wp), colorref(g_t.card));
             return reinterpret_cast<LRESULT>(g_edit_brush);
+        case kPromptEvent:
+            if (p->on_event) p->on_event(wp);
+            return 0;
         case WM_CLOSE: close_prompt(*p); return 0;
         case WM_TIMER: close_prompt(*p); return 0;  // no answer in time: nothing changes
         case WM_DESTROY: p->window = nullptr; return 0;
@@ -4572,6 +4589,7 @@ int show_prompt(Prompt& p, const RECT& over) {
     ShowWindow(p.window, SW_SHOW);
     SetForegroundWindow(p.window);
     if (p.edit) SetFocus(p.edit);
+    if (p.on_shown) p.on_shown();
     MSG m;
     while (p.window) {
         const BOOL got = GetMessageW(&m, nullptr, 0, 0);
@@ -14009,6 +14027,129 @@ int not_responding() {
     return close ? 3 : 0;
 }
 
+// ---- fingerprint --------------------------------------------------------------------
+//
+// BiometricPrompt's fingerprint dialog, over the app's window (native_user_verification.cpp asks it): the finger
+// is checked here, by Windows Biometric Framework (host/fingerprint.h), which reads one only for the process whose
+// window has the focus. "Use PIN" is a button only where the app allows the device credential, and only ends this
+// prompt: the runtime then asks Windows Hello. A line "failed" for each finger that did not match; the exit code is
+// user_verification::Fingerprint.
+
+constexpr int kFingerButton = 112;
+
+DWORD parent_pid() {
+    const DWORD self = GetCurrentProcessId();
+    DWORD parent = 0;
+    if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{sizeof(pe)};
+        for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe))
+            if (pe.th32ProcessID == self) parent = pe.th32ParentProcessID;
+        CloseHandle(snap);
+    }
+    return parent;
+}
+
+// UTF-8 in hex, as text; false when it is not that.
+bool text_of_hex(const std::string& hex, std::wstring* out) {
+    if (hex.size() % 2 != 0 || hex.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+    std::string utf8;
+    for (size_t i = 0; i < hex.size(); i += 2)
+        utf8.push_back(static_cast<char>(std::strtoul(hex.substr(i, 2).c_str(), nullptr, 16)));
+    *out = utf8_to_wide(utf8);
+    return true;
+}
+
+int fingerprint(int attempts, const std::string& title_hex, const std::string& negative_hex, bool credential) {
+    using winapk::host::user_verification::Fingerprint;
+    namespace finger = winapk::host::fingerprint;
+    std::wstring title, negative;
+    if (attempts < 1 || title_hex.empty() || !text_of_hex(title_hex, &title) || !text_of_hex(negative_hex, &negative))
+        return usage("fingerprint takes --attempts and --title-hex");
+    finger::Session session;
+    if (FAILED(session.error())) {
+        char line[64];
+        std::snprintf(line, sizeof line, "the fingerprint reader did not open: 0x%08lx",
+                      static_cast<unsigned long>(session.error()));
+        helper_say(line);
+        return static_cast<int>(Fingerprint::kUnavailable);
+    }
+
+    Caller c;
+    std::string why;
+    const bool known = resolve(&c, &why);
+    Prompt p;
+    if (known) {
+        p.app = quoted(c.id);
+        p.icon = rounded_icon(app_dir(c.name) / L"icon.png", ipx(40));
+    } else {
+        p.caption = L"Win.apk";  // nothing is granted by the name: an app the library does not know is asked too
+    }
+    p.question = title;
+    p.note = tr(L"Touch the fingerprint sensor");
+    p.plain = true;
+    p.buttons = {{kFingerButton, credential ? tr(L"Use PIN") : negative.empty() ? tr(L"Cancel") : negative.c_str()}};
+    p.default_id = kFingerButton;
+
+    enum : WPARAM { kFailed, kNotRead, kEnded };
+    auto result = Fingerprint::kCanceled;
+    std::atomic<bool> stop{false}, done{false};
+    std::thread reader;
+    p.on_shown = [&] {
+        reader = std::thread([&, window = p.window] {
+            int left = attempts;
+            auto end = Fingerprint::kCanceled;
+            while (!stop.load()) {
+                const HRESULT hr = session.verify();
+                if (hr == finger::kBadCapture) {
+                    PostMessageW(window, kPromptEvent, kNotRead, 0);
+                } else if (hr == finger::kNoMatch) {
+                    helper_say("failed");
+                    if (--left == 0) {
+                        end = Fingerprint::kLockout;
+                        break;
+                    }
+                    PostMessageW(window, kPromptEvent, kFailed, 0);
+                } else {
+                    if (hr == S_OK) {
+                        end = Fingerprint::kVerified;
+                    } else if (hr != finger::kCanceled || !stop.load()) {
+                        char line[64];
+                        std::snprintf(line, sizeof line, "the fingerprint was not checked: 0x%08lx",
+                                      static_cast<unsigned long>(hr));
+                        helper_say(line);
+                        end = Fingerprint::kUnavailable;
+                    }
+                    break;
+                }
+            }
+            if (!stop.exchange(true)) {
+                result = end;  // read after join()
+                PostMessageW(window, kPromptEvent, kEnded, 0);
+            }
+            done = true;
+        });
+    };
+    p.on_event = [&](WPARAM what) {
+        if (what == kEnded) {
+            close_prompt(p);
+            return;
+        }
+        p.note = tr(what == kFailed ? L"Not recognized" : L"Can't process fingerprint. Try again.");
+        InvalidateRect(p.window, nullptr, FALSE);
+    };
+    const int pressed = run_prompt(p, known ? c.pid : parent_pid());
+    // The user's own way out came first, or the reader's end did (`result`).
+    const bool dismissed = !stop.exchange(true);
+    while (dismissed && reader.joinable() && !done.load()) {  // again, should the read start after the first
+        session.cancel();
+        Sleep(20);
+    }
+    if (reader.joinable()) reader.join();
+    if (dismissed && pressed == kFingerButton)
+        result = credential ? Fingerprint::kUsePin : negative.empty() ? Fingerprint::kCanceled : Fingerprint::kNegative;
+    return static_cast<int>(result);
+}
+
 // ---- wifi-connect -------------------------------------------------------------------
 //
 // The runtime asks it before the PC joins a Wi-Fi network for the app (com.macapk.loader.WifiConnections:
@@ -14112,18 +14253,6 @@ int wifi_connect(const std::string& ssid_hex) {
 
 constexpr int kAnswerCamera = 110, kAnswerPicture = 111;
 
-DWORD parent_pid() {
-    const DWORD self = GetCurrentProcessId();
-    DWORD parent = 0;
-    if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); snap != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W pe{sizeof(pe)};
-        for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe))
-            if (pe.th32ProcessID == self) parent = pe.th32ParentProcessID;
-        CloseHandle(snap);
-    }
-    return parent;
-}
-
 // A picture file, over `owner`; empty for a cancel.
 fs::path pick_picture(HWND owner) {
     IFileOpenDialog* dialog = nullptr;
@@ -14226,7 +14355,9 @@ std::vector<Row> permission_rows(const App& a) {
 
 int permission_main(int argc, wchar_t** argv) {
     const std::wstring verb = argv[1];
-    std::string source, prompt, ssid;
+    std::string source, prompt, ssid, title, negative;
+    int attempts = 0;
+    bool credential = false;
     std::vector<std::string> perms, members, partial, groups, ops;
     int level = 0;
     bool automatic = false;
@@ -14244,6 +14375,10 @@ int permission_main(int argc, wchar_t** argv) {
         else if (a == L"--op" && has) ops.push_back(next());
         else if (a == L"--level" && has) level = std::atoi(next().c_str());
         else if (a == L"--ssid-hex" && has) ssid = next();
+        else if (a == L"--attempts" && has) attempts = std::atoi(next().c_str());
+        else if (a == L"--title-hex" && has) title = next();
+        else if (a == L"--negative-hex" && has) negative = next();
+        else if (a == L"--credential") credential = true;
         else if (a == L"--webcam" && has) webcam = next() != "0";
         else if (a == L"--auto") automatic = true;
         else if (a == L"--json") {}
@@ -14257,6 +14392,7 @@ int permission_main(int argc, wchar_t** argv) {
         return appops::runtime_permission(level, prompt, automatic, perms, members, partial);
     if (verb == L"app-not-responding") return appops::not_responding();
     if (verb == L"wifi-connect") return appops::wifi_connect(ssid);
+    if (verb == L"fingerprint") return appops::fingerprint(attempts, title, negative, credential);
     if (verb == L"camera-source") return appops::camera_source(webcam);
     if (verb == L"special-access") {
         if (ops.size() != 1) return appops::usage("--op takes one op");
@@ -14559,6 +14695,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                                           wcscmp(argv[1], L"app-details") == 0 ||
                                           wcscmp(argv[1], L"app-not-responding") == 0 ||
                                           wcscmp(argv[1], L"wifi-connect") == 0 ||
+                                          wcscmp(argv[1], L"fingerprint") == 0 ||
                                           wcscmp(argv[1], L"camera-source") == 0);
     if (argc >= 3 && wcscmp(argv[1], L"--run") == 0) {
         run_apk = argv[2];

@@ -134,12 +134,15 @@ public class BiometricPrompt {
         if(mDescription!=null&&mDescription.length()!=0)reason+=": "+mDescription;
         com.macapk.loader.UserVerificationBridge.authenticate(mask,reason,operation,
             mNegativeButtonText==null?null:mNegativeButtonText.toString(),cancel,executor,
-            (success,type,error,message)->{
+            new com.macapk.loader.UserVerificationBridge.Callback(){
+              @Override public void failed(){callback.onAuthenticationFailed();}
+              @Override public void completed(boolean success,int type,int error,String message){
                 if(success)callback.onAuthenticationSucceeded(new AuthenticationResult(crypto,type));
                 else if(error==BIOMETRIC_ERROR_NEGATIVE_BUTTON&&mNegativeListener!=null){
                     Executor negative=mNegativeExecutor==null?executor:mNegativeExecutor;
                     negative.execute(()->mNegativeListener.onClick(null,DialogInterface.BUTTON_NEGATIVE));
                 }else callback.onAuthenticationError(error,message);
+              }
             });
     }
 

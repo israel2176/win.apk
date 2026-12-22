@@ -174,7 +174,7 @@ add_dependencies(winapk-aot-cache-test winapk-aot-test-dll)
 add_executable(winapk-aot-stamp-test test/aot_stamp_test.cpp)
 target_include_directories(winapk-aot-stamp-test PRIVATE include)
 
-# What Windows Hello's answers mean to BiometricManager and BiometricPrompt (host/user_verification.h). No
+# What the fingerprint's and Windows Hello's answers mean to BiometricPrompt (host/user_verification.h). No
 # Windows call in it. test/user_verification_test.cpp.
 add_executable(winapk-user-verification-test test/user_verification_test.cpp)
 target_include_directories(winapk-user-verification-test PRIVATE host)
