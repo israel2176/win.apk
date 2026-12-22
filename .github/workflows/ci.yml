@@ -536,6 +536,8 @@ jobs:
         run: |
           mkdir -p bionic-scratch
           ./build/winapk-bionic-test.exe guest/libwinapk_bionic_guest.so "$(cygpath -w "$PWD/bionic-scratch")"
+      - name: Run the ICU test (libicuuc.so for .NET apps on Windows' icu.dll)
+        run: ./build/winapk-icu-test.exe | tee icu-test.log && grep -q "ALL PASSED" icu-test.log
       - name: Run the Android path mapper test
         run: ./build/winapk-paths-test.exe
       - name: Run the audio backend test

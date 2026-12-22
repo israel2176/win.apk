@@ -521,7 +521,7 @@ const std::unordered_map<std::string, void*>& all_symbols() {
 void* mini_bionic_resolve(const char* name) {
     const auto& all = all_symbols();
     auto it = all.find(name);
-    return it == all.end() ? nullptr : it->second;
+    return it == all.end() ? bionic::icu_resolve(name) : it->second;
 }
 
 std::vector<std::string> mini_bionic_names_of(const void* addr) {
