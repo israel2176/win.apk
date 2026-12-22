@@ -1468,6 +1468,8 @@ static void test_misc(void) {
     for (char** e = environ; e && *e; ++e) found |= strcmp(*e, "WINAPK_TEST=yes") == 0;
     check("environ lists the guest environment", found, 0);
     check("sysconf(_SC_PAGESIZE)", sysconf(0x27) == 4096, 0);
+    check("sysconf(_SC_PAGE_SIZE), another name for it", sysconf(0x28) == 4096, 0);
+    check("sysconf: _SC_OPEN_MAX and _SC_IOV_MAX", sysconf(0x0b) == 8192 && sysconf(0x26) == 1024, 0);
 }
 
 // What the signal calls set must read back (crash reporters chain to the
