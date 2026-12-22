@@ -156,10 +156,17 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
     private java.util.zip.ZipFile[] apkZips;
     private boolean[] apkZipFailed;
 
+    /** The installed set as the app sees it, for the loader's DexPathList. */
+    private static java.util.List<String> codePaths(String apkPath) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (File f : InstalledSplits.of(apkPath)) out.add(InstalledSplits.androidPath(f.getPath()));
+        return out;
+    }
+
     public AppClassLoader(URL[] urls, ClassLoader parent,
                           String stubLibraryPath, File appDir,
                           File translatorBin, String apkPath) {
-        super(urls, parent);
+        super(urls, codePaths(apkPath), parent);
         UnverifiedClasses.init(urls);
         this.stubLibraryPath = stubLibraryPath;
         this.appDir          = appDir;
