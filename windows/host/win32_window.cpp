@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <condition_variable>
 #include <mutex>
@@ -1018,6 +1019,32 @@ void place_ime(HWND hwnd) {
 // window with no TSF document.
 
 constexpr UINT kMsgText = WM_APP + 5;  // the editor side queued something (g_text_queue)
+constexpr UINT kMsgCursor = WM_APP + 6;  // the app's pointer icon: wParam 1 with a cursor made for it, else a type
+
+// The app's cursor (window thread). A made one is destroyed when the next takes its place.
+HCURSOR g_cursor = nullptr;
+bool g_cursor_set = false;  // the app named one; until then the class's arrow
+bool g_cursor_made = false;
+
+void take_cursor(HWND hwnd, WPARAM made, LPARAM lp) {
+    const HCURSOR old = g_cursor_made ? g_cursor : nullptr;
+    g_cursor_made = made != 0;
+    if (g_cursor_made) {
+        g_cursor = reinterpret_cast<HCURSOR>(lp);
+    } else {
+        const int id = windows_cursor(static_cast<int>(lp));
+        g_cursor = id ? LoadCursorW(nullptr, MAKEINTRESOURCEW(id)) : nullptr;
+    }
+    g_cursor_set = true;
+    // Shown now when the pointer is on the app (not a border, nor a child window such as a WebView's page,
+    // which has a cursor of its own); WM_SETCURSOR shows it at the next move otherwise.
+    POINT p{};
+    if (GetCursorPos(&p) && WindowFromPoint(p) == hwnd &&
+        SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y)) == HTCLIENT) {
+        SetCursor(g_cursor);
+    }
+    if (old) DestroyCursor(old);
+}
 
 struct TextCommand {
     enum Kind { kFocus, kBlur, kSnapshot, kLayout, kSoftInput } kind = kFocus;
@@ -1336,6 +1363,14 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        // A child window's DefWindowProc asks its parent first: only this window's own.
+        case WM_SETCURSOR:
+            if (!g_cursor_set || LOWORD(lp) != HTCLIENT || reinterpret_cast<HWND>(wp) != hwnd) break;
+            SetCursor(g_cursor);
+            return TRUE;
+        case kMsgCursor:
+            take_cursor(hwnd, wp, lp);
+            return 0;
         case WM_MOUSELEAVE:
             g_tracking_leave = false;
             leave_hover();
@@ -2325,6 +2360,43 @@ void window_set_secure(bool secure) {
     if (g_hwnd && !SetWindowDisplayAffinity(g_hwnd, secure ? 0x11 : WDA_NONE) && secure) {
         SetWindowDisplayAffinity(g_hwnd, WDA_MONITOR);
     }
+}
+
+void window_set_cursor_type(int type) {
+    if (g_hwnd) PostMessageW(g_hwnd, kMsgCursor, 0, type);
+}
+
+void window_set_cursor_bitmap(const uint32_t* argb, int w, int h, int hot_x, int hot_y) {
+    if (!g_hwnd || !argb || w <= 0 || h <= 0) return;
+    BITMAPV5HEADER bi{};
+    bi.bV5Size = sizeof bi;
+    bi.bV5Width = w;
+    bi.bV5Height = -h;  // top row first
+    bi.bV5Planes = 1;
+    bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask = 0x00FF0000;
+    bi.bV5GreenMask = 0x0000FF00;
+    bi.bV5BlueMask = 0x000000FF;
+    bi.bV5AlphaMask = 0xFF000000;
+    void* bits = nullptr;
+    HDC dc = GetDC(nullptr);
+    HBITMAP color = CreateDIBSection(dc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, dc);
+    HBITMAP mask = CreateBitmap(w, h, 1, 1, nullptr);  // not read: the picture has alpha
+    if (color && mask) {
+        std::memcpy(bits, argb, static_cast<size_t>(w) * h * 4);
+        ICONINFO ii{};
+        ii.fIcon = FALSE;
+        ii.xHotspot = static_cast<DWORD>(std::clamp(hot_x, 0, w - 1));
+        ii.yHotspot = static_cast<DWORD>(std::clamp(hot_y, 0, h - 1));
+        ii.hbmMask = mask;
+        ii.hbmColor = color;
+        HICON cursor = CreateIconIndirect(&ii);
+        if (cursor && !PostMessageW(g_hwnd, kMsgCursor, 1, reinterpret_cast<LPARAM>(cursor))) DestroyCursor(cursor);
+    }
+    if (color) DeleteObject(color);
+    if (mask) DeleteObject(mask);
 }
 
 int android_key_code(unsigned vk, wchar_t ch) {
