@@ -990,6 +990,16 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/apache-http-test)" \
             com.macapk.loader.ApacheHttpLegacyTest | tee apache-http-test.log
           grep -q "ALL PASSED" apache-http-test.log
+      - name: Run the GMS device oracle test
+        run: |
+          # GooglePlayServicesUtilLight is Win.apk's unless the app's own copy has members ours lacks
+          # (R8 renamed them): Baseus died with NoSuchFieldError on its renamed version code field.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/gms-oracle-test windows/test/java/com/macapk/loader/GmsDeviceOracleTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/gms-oracle-test)" \
+            com.macapk.loader.GmsDeviceOracleTest | tee gms-oracle-test.log
+          grep -q "ALL PASSED" gms-oracle-test.log
       - name: Run the call screening test
         run: |
           # android.telecom's CallScreeningService, InCallService and Call link, and answer as
