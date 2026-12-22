@@ -584,11 +584,24 @@ bool headless_requested() {
 
 float device_density(JNIEnv* env);
 
+// The phone in the window when it is not maximized, in dp, while the app starts in a maximized one.
+int g_upright_w = 0, g_upright_h = 0;
+
 void choose_phone_size() {
     int w = 0, h = 0;
     launch_phone_size(&w, &h);
     set_phone_dp(w, h);
+    g_upright_w = w;
+    g_upright_h = h;
     g_launch_landscape = w > h;
+}
+
+// The app starts in a window that opens maximized: its display is that window's from the start.
+void start_on_maximized_display() {
+    WindowDisplay d;
+    if (window_maximized_display(g_upright_w, g_upright_h, &d)) {
+        g_java_input.resized(d.w_dp, d.h_dp, d.w_px, d.h_px, d.density_dpi);
+    }
 }
 
 // ---- the app icon -----------------------------------------------------------
@@ -621,6 +634,7 @@ jboolean JNICALL Cocoa_init(JNIEnv* env, jclass) {
     } else if (!window_start(g_phone_w, g_phone_h, g_density.load(), &g_java_input)) {
         std::fprintf(stderr, "[win.apk] no desktop to open a window on; running headless\n");
     }
+    start_on_maximized_display();
     apply_app_icon();
     return JNI_TRUE;
 }
@@ -668,13 +682,20 @@ jboolean JNICALL Cocoa_debugTrackpad(JNIEnv* env, jclass, jint kind, jfloatArray
 
 // Same rule as upstream: the short side stays the short side.
 void JNICALL Cocoa_applyRequestedOrientation(JNIEnv*, jclass, jboolean landscape) {
-    const int a = g_phone_w, b = g_phone_h;
+    WindowDisplay opening;
+    const bool upright = window_maximized_display(g_upright_w, g_upright_h, &opening);
+    const int a = upright ? g_upright_w : g_phone_w.load(), b = upright ? g_upright_h : g_phone_h.load();
     const int lo = a < b ? a : b, hi = a < b ? b : a;
     window_set_orientation_lock(landscape ? 2 : 1);
     set_phone_dp(landscape ? hi : lo, landscape ? lo : hi);
     // Also when the phone already has that shape: the lock alone changes the
     // box a maximized window gives the app.
     window_set_phone_size(g_phone_w, g_phone_h);
+    if (upright) {
+        g_upright_w = g_phone_w;
+        g_upright_h = g_phone_h;
+        start_on_maximized_display();
+    }
 }
 
 // ActivityInfo.screenOrientation: the landscape and portrait families turn
