@@ -108,6 +108,8 @@ ColorAspects frame_color(const Frame& f);
 const std::vector<std::string>& supported_mimes();
 // Whether Media Foundation itself has a decoder for the mime on this machine.
 bool media_foundation_decodes(const std::string& mime);
+// Whether that decoder decodes the mime on the graphics card here.
+bool decodes_on_gpu(const std::string& mime);
 
 class Decoder {
 public:

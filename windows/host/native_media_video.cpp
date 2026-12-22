@@ -107,8 +107,9 @@ jobjectArray JNICALL Vid_supportedMimes(JNIEnv* env, jclass) {
     }
     return out;
 }
-// The decoders used are the synchronous (software) MFTs; see video_decode.cpp.
-jboolean JNICALL Vid_isHardware(JNIEnv*, jclass, jstring) { return JNI_FALSE; }
+jboolean JNICALL Vid_isHardware(JNIEnv* env, jclass, jstring mime) {
+    return vd::decodes_on_gpu(utf8_of(env, mime)) ? JNI_TRUE : JNI_FALSE;
+}
 // A mime a built-in software decoder serves gets AOSP's table for that same
 // decoder (soft_codecs.h), so that ExoPlayer sees its profiles; when Media
 // Foundation decodes it as well, the sizes are its (MediaCodecList's 4096,
