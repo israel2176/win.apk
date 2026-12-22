@@ -12,7 +12,9 @@
 //     gets a stub of its own, and a non-ELF path is loaded as given;
 //   * System.loadLibrary from a class of a dex loader that has its own
 //     librarySearchPath ("<apk>!/lib/<abi>", a Play services module's) finds
-//     the library there, and it binds to that loader.
+//     the library there, and it binds to that loader;
+//   * findLibrary asked by native code on a thread of its own, with no Java
+//     frame under it, answers the .so, and asked by the host the stub.
 //
 // A plain JVM has no guest linker, so the stub here is OnDemandStubFixture.c:
 // a host JNI library the real translator copies as it copies
@@ -279,6 +281,19 @@ public final class OnDemandNativeLoadTest {
         check("null: the JDK's NullPointerException", thrown(g, "systemLoad", (Object) null).startsWith("NullPointerException"), true);
         check("no stub for those", logSince(mark, "on-demand native:").size(), 0);
 
+        // ---- findLibrary over JNI from a native thread: app code (Unity 6's GameActivity) ----
+        Path install = tmp.resolve("data/app/~~a==/test-b==");
+        File installedBaz = Files.createDirectories(install.resolve("lib/x86_64")).resolve("libbaz.so").toFile();
+        Files.write(installedBaz.toPath(), elf);
+        File installedApk = install.resolve("base.apk").toFile();
+        Files.copy(apk.toPath(), installedApk.toPath());
+        AppClassLoader installed = new AppClassLoader(new URL[] {guestDir.toUri().toURL()},
+                OnDemandNativeLoadTest.class.getClassLoader(), null, appDir, translator, installedApk.getPath());
+        String hosts = installed.findLibrary("baz");
+        check("the host's findLibrary: a stub", hosts != null && hosts.endsWith("libbaz.dylib"), true);
+        check("a native thread's: the library", findLibraryOnNativeThread(installed, "baz"),
+                installedBaz.getPath().replace(File.separatorChar, '/'));
+
         // ---- a module's dex loader with its own library path ----
         File moduleApk = tmp.resolve("module.apk").toFile();
         try (ZipOutputStream z = new ZipOutputStream(Files.newOutputStream(moduleApk.toPath()))) {
@@ -328,6 +343,9 @@ public final class OnDemandNativeLoadTest {
             }
         }
     }
+
+    /** loader.findLibrary(name), called over JNI by a thread the fixture starts. */
+    static native String findLibraryOnNativeThread(ClassLoader loader, String name);
 
     /** System.load from THIS class, i.e. for the test's own loader. */
     public static void hostLoad(String path) { System.load(path); }

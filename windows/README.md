@@ -2247,7 +2247,8 @@ every such change is listed here:
   walked every library's whole closure again (Microsoft Word: 1,647 loads for 63 libraries on the main
   thread, an ANR, issue #208).
 - `runtime/java/com/macapk/loader/AppClassLoader.java`: `findLibrary` asked by
-  app code (not by `System.loadLibrary` or the framework) answers as Android
+  app code (not by `System.loadLibrary` or the framework), its native code on a
+  thread with no Java frame included (Unity 6 with GameActivity), answers as Android
   does, `/data/app/.../lib/<isa>/lib<name>.so`, where upstream answers the
   translated library; `loadNativeOnDemand` loads that name through the same
   stub. Only where Pattern N is on. `preloadDependencies` walks a library's

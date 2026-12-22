@@ -401,7 +401,8 @@ and `System.load`s the result. On Windows (`host/guest_libs.cpp`,
    to the caller's class loader as on Android. Any other file is the JDK's.
 
 An app that calls `findLibrary` itself (through `BaseDexClassLoader`, as
-Gecko's loader and `GameActivity` do) gets Android's answer, not the stub:
+Gecko's loader and `GameActivity` do, or over JNI from a native thread, as
+Unity 6 does for `libil2cpp.so`) gets Android's answer, not the stub:
 `lib<name>.so` in its native library directory, by its Android name
 (`/data/app/.../lib/x86_64/lib<name>.so`). `System.load` of that name finds
 the same stub module, and the guest linker takes an Android path for
