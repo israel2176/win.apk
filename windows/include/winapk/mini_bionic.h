@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace winapk {
@@ -102,6 +103,10 @@ void set_app_code(const char* base_apk);
 // The host file an Android path names (host_path), for the runtime's own
 // natives (java.io, java.nio); a host path comes back as it is.
 std::wstring android_host_path(const char* path);
+
+// The network interfaces as getifaddrs names them to a guest (lo, eth0, wlan0), by Windows' interface
+// index, IPv4's and IPv6's: java.net.NetworkInterface takes the same names (src/bionic/socket.cpp).
+std::vector<std::pair<unsigned, std::string>> guest_interface_names();
 // The Android name of a file as a listing of its host directory names it: an
 // Android name's characters that Windows forbids (< > : " | ? *, control
 // characters, a final dot or space) are stored as U+F000 + the character
