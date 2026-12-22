@@ -52,7 +52,8 @@ bool art_stand_in_patched(const void* code, const char* name);
 class GuestLinker;
 
 // Whether the app's protector is one the stand-in serves, by the library it
-// loaded: ijiami's x86_64 libexec.so or libexecmain.so. Others are not shown a
+// loaded: ijiami's x86_64 libexec.so or libexecmain.so (libexec_x86.so and
+// libexecmain_x86.so when the APK ships them in lib/). Others are not shown a
 // libart.so: NetEase's libnesec, for one, hooks LoadClass too but restores the
 // code from ART's mirror::Class after the original has run, which the stand-in
 // does not have, and without a libart.so it writes the code into the buffers

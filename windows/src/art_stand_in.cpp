@@ -265,7 +265,10 @@ uint32_t le32(const uint8_t* p) {
 }  // namespace
 
 bool art_stand_in_wanted(const GuestLinker& linker) {
-    for (const char* name : {"libexec.so", "libexecmain.so"}) {  // ijiami
+    // ijiami: from the APK's assets, unpacked under files/ (soundcore 5.x), or
+    // shipped next to its arm64 loaders in lib/arm64-v8a with an _x86 suffix
+    // (soundcore 3.9.7).
+    for (const char* name : {"libexec.so", "libexecmain.so", "libexec_x86.so", "libexecmain_x86.so"}) {
         if (linker.has_library(name, elf::kEmX86_64)) return true;
     }
     return false;
