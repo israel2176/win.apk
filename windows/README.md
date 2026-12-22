@@ -4466,6 +4466,14 @@ every such change is listed here:
   without a card reader) the NFC answer took 5 s, measured in a clean Windows Sandbox, and every app's start waited
   for it; `host/native_nfc.cpp` also asks `SCardAccessStartedEvent` first and treats a stopped service as no reader.
 
+- `runtime/java/com/macapk/loader/HostWakeLocks.java` (new, over `windows/host/native_wake_locks.cpp`): wake locks and
+  `FLAG_KEEP_SCREEN_ON` reach Windows as the process's power request (`powercfg /requests`), #332.
+  `android/os/PowerManager.java`: a `WakeLock` keeps its level, tells the host when it is held, and is let go when it
+  is dropped while held (AOSP's `finalize`). `android/media/MediaPlayer.java`: `setWakeMode` and
+  `setScreenOnWhilePlaying` are AOSP's (both did nothing); `android/view/SurfaceView.java`: the holder's
+  `setKeepScreenOn` is the view's; `android/widget/VideoView.java` asks for the screen while it plays, as AOSP's.
+  `windows/test/java/com/macapk/loader/HostWakeLocksTest.java` (CI).
+
 ## License
 
 AGPL-3.0, like Mac.apk (see `LICENSE`). The Mac.apk name and logo belong to the

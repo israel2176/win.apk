@@ -40,7 +40,7 @@ public class PowerManager {
     public static final int RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY = 0x1;
     public static final int RELEASE_FLAG_TIMEOUT                = 0x10000;
     public PowerManager() {}
-    public WakeLock newWakeLock(int levelAndFlags, String tag) { return new WakeLock(tag); }
+    public WakeLock newWakeLock(int levelAndFlags, String tag) { return new WakeLock(levelAndFlags, tag); }
     public boolean isScreenOn() { return true; }
     public boolean isInteractive() { return true; }
     // Power-save mode: macOS doesn't expose Android's battery-saver
@@ -260,6 +260,7 @@ public class PowerManager {
         // otherwise a pending acquire(long) timeout racing the caller's
         // own release() would trip the under-lock RuntimeException below
         // for a caller that never over-released anything.
+        private final int mFlags;
         private final String mTag;
         private int mInternalCount;
         private int mExternalCount;
@@ -275,8 +276,25 @@ public class PowerManager {
         private final Handler mHandler = new Handler(Looper.getMainLooper());
         private final Runnable mReleaser = () -> release(PowerManager.RELEASE_FLAG_TIMEOUT);
 
-        public WakeLock() { this("WakeLock"); }
-        WakeLock(String tag) { mTag = (tag != null) ? tag : "WakeLock"; }
+        public WakeLock() { this(PARTIAL_WAKE_LOCK, "WakeLock"); }
+        WakeLock(int flags, String tag) {
+            mFlags = flags;
+            mTag = (tag != null) ? tag : "WakeLock";
+        }
+
+        /** AOSP: a lock dropped while held is let go. */
+        @Override protected void finalize() throws Throwable {
+            synchronized (mLock) {
+                setHeld(false);
+            }
+        }
+
+        /** What PowerManagerService is told on a device: the host keeps the PC or its display awake. */
+        private void setHeld(boolean held) {
+            if (held == mHeld) return;
+            mHeld = held;
+            com.macapk.loader.HostWakeLocks.wakeLock(mFlags, held);
+        }
 
         public void setReferenceCounted(boolean value) {
             synchronized (mLock) {
@@ -306,7 +324,7 @@ public class PowerManager {
                 // external force-release with no explicit release() call
                 // observed in between.
                 mHandler.removeCallbacks(mReleaser);
-                mHeld = true;
+                setHeld(true);
             }
         }
 
@@ -324,7 +342,7 @@ public class PowerManager {
                 }
                 if (!mRefCounted || mInternalCount == 0) {
                     mHandler.removeCallbacks(mReleaser);
-                    mHeld = false;
+                    setHeld(false);
                 }
                 if (mRefCounted && mExternalCount < 0) {
                     throw new RuntimeException("WakeLock under-locked " + mTag);

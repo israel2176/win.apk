@@ -2042,7 +2042,7 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
         @Override public void setFormat(int f) {
             mRequestedFormat = f == android.graphics.PixelFormat.OPAQUE ? android.graphics.PixelFormat.RGB_565 : f;
         }
-        @Override public void setKeepScreenOn(boolean s)  {}
+        @Override public void setKeepScreenOn(boolean s)  { macapkPostToUiThread(() -> owner.setKeepScreenOn(s)); }
         @Override public void setFixedSize(int w, int h)  { frame.set(0, 0, w, h); macapkFixedSize = true; }
         @Override public void setSizeFromLayout()         { macapkFixedSize = false; }
         /** 2026-09-26: this holder has served a lockCanvas, so its consumer
