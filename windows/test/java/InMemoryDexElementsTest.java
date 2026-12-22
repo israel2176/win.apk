@@ -194,6 +194,9 @@ public final class InMemoryDexElementsTest {
 
         // Yango's protector: the elements of an InMemoryDexClassLoader moved into the app loader's list.
         ClassLoader top = InMemoryDexElementsTest.class.getClassLoader();
+        // Where the loader keeps its converted classes, as Boot sets it.
+        dalvik.system.VMRuntime.setProcessDataDirectory(
+                java.nio.file.Files.createTempDirectory("inmemory-dex-test").toString());
         Object moved = dexElementsField.get(pathListField.get(new InMemoryDexClassLoader(
                 new ByteBuffer[] {direct(first, first.length), direct(second, second.length)}, top)));
         PathClassLoader app = new PathClassLoader("", top);
