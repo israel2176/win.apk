@@ -808,7 +808,7 @@ void register_shim_functions() {
         unsigned index;
     } kVaList[] = {
         {"vsnprintf", 3}, {"vsprintf", 2}, {"vasprintf", 2}, {"vfprintf", 2}, {"vprintf", 1},
-        {"vdprintf", 2}, {"__vsprintf_chk", 4}, {"__vsnprintf_chk", 5}, {"__android_log_vprint", 3},
+        {"vswprintf", 3}, {"vfwprintf", 2}, {"vwprintf", 1}, {"vdprintf", 2}, {"__vsprintf_chk", 4}, {"__vsnprintf_chk", 5}, {"__android_log_vprint", 3},
         {"vsscanf", 2}, {"vfscanf", 2}, {"vscanf", 1}, {"vsyslog", 2},
     };
     // The rewrite goes by address, so a shim function that also stands for
