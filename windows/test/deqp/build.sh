@@ -45,7 +45,9 @@ if [[ ! -f "$SRC/.ready" ]]; then
 fi
 cp "$SRC"/android/cts/main/{gles2,egl}-master.txt "$OUT/"
 
+# The policy minimum: CMake 4 refuses the version SPIRV-Tools asks for.
 cmake -Wno-dev -G Ninja -S "$SRC" -B "$W/build" -DCMAKE_BUILD_TYPE=Release -DDEQP_TARGET=android \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_TOOLCHAIN_FILE=targets/android/ndk-modern.cmake -DCMAKE_C_FLAGS=-w -DCMAKE_CXX_FLAGS=-w \
     -DANDROID_ABI=x86_64 -DDE_ANDROID_API=28 > "$W/cmake.log" 2>&1 || { tail -30 "$W/cmake.log"; exit 1; }
 ninja -C "$W/build" deqp deqp-gles2-data > "$W/ninja.log" 2>&1 || { tail -30 "$W/ninja.log"; exit 1; }
