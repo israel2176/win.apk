@@ -109,6 +109,30 @@ void throw_not_found(JNIEnv* env, const std::wstring& path, DWORD error) {
     if (auto* e = static_cast<jthrowable>(env->NewObject(cls, ctor, jmsg))) env->Throw(e);
 }
 
+// Windows does not truncate a file while a view of it is mapped; Linux does. java.nio unmaps a
+// MappedByteBuffer only when it is collected, so an app that reads a file through a mapping and then writes
+// the file anew (blankj's CacheDiskUtils) finds a buffer nobody holds any more in its way. The buffers no
+// longer in use are collected and the open tried again, as FileChannelImpl.map does when it runs out of
+// address space. A mapping still in use keeps the error.
+HANDLE open_after_unmapping(JNIEnv* env, const std::wstring& path, DWORD access, DWORD disposition, DWORD flags) {
+    jclass system = env->FindClass("java/lang/System");
+    jmethodID gc = system ? env->GetStaticMethodID(system, "gc", "()V") : nullptr;
+    if (gc) env->CallStaticVoidMethod(system, gc);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (system) env->DeleteLocalRef(system);
+    HANDLE h = INVALID_HANDLE_VALUE;
+    DWORD error = ERROR_USER_MAPPED_FILE;
+    // The collected buffers are unmapped by the reference handler's thread, just after.
+    for (DWORD wait = 1; wait <= 64 && error == ERROR_USER_MAPPED_FILE; wait *= 2) {
+        Sleep(wait);
+        h = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                        disposition, flags, nullptr);
+        error = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    }
+    SetLastError(error);
+    return h;
+}
+
 void open_file(JNIEnv* env, jobject self, jfieldID fd_field, jstring path, DWORD access, DWORD disposition,
                DWORD flags, bool append) {
     if (!path) {
@@ -117,9 +141,12 @@ void open_file(JNIEnv* env, jobject self, jfieldID fd_field, jstring path, DWORD
         return;
     }
     const std::wstring p = wide(env, path);
-    const HANDLE h = CreateFileW(win32_path(host_of(p)).c_str(), access,
-                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                 nullptr, disposition, flags, nullptr);
+    const std::wstring file = win32_path(host_of(p));
+    HANDLE h = CreateFileW(file.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           disposition, flags, nullptr);
+    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_USER_MAPPED_FILE) {
+        h = open_after_unmapping(env, file, access, disposition, flags);
+    }
     if (h == INVALID_HANDLE_VALUE) {
         throw_not_found(env, p, GetLastError());
         return;

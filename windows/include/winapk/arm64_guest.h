@@ -74,10 +74,22 @@ uint64_t call(const void* fn, const uint64_t* args = nullptr, size_t nargs = 0);
 // or `fn` itself if it is not arm64 code.
 void* host_callable(void* fn);
 
+// Whether calling `fn` runs guest code: a guest function, or its host_callable
+// entry, which is what a function pointer guest code passed arrives as.
+bool enters_guest_code(const void* fn);
+
 // The stack size the calling thread's creator asked for (pthread_attr's), for
 // the guest stack it gets when it first enters guest code. Call it before
-// that; later calls change nothing.
-void set_stack_request(size_t bytes);
+// that; later calls change nothing. `stack` is the guest stack itself when
+// the creator made it (make_stack, with the same size); the thread frees it.
+void set_stack_request(size_t bytes, void* stack = nullptr);
+
+// A guest stack for a thread about to be created whose creator asked for
+// `bytes`, or null when there is no memory for one: a pthread_create that can
+// then fail with EAGAIN, as the thread itself can only abort. free_stack is
+// for a thread that was not created after all.
+void* make_stack(size_t bytes);
+void free_stack(void* stack);
 
 // The calling thread's guest stack, [*lo, *hi) without its guard, when guest
 // code is running on the thread (the caller is guest code or a host function
