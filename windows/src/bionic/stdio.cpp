@@ -1239,7 +1239,42 @@ WINAPK_GUEST_ABI int g_remove(const char* path) {
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return g_rmdir(path);
     return g_unlink(path);
 }
-WINAPK_GUEST_ABI int g_chdir(const char* path) { return _wchdir(host_path(path).c_str()) < 0 ? fail_crt() : 0; }
+// The working directory by the Android path chdir was given, "." and ".." folded; empty while it is a
+// host directory (the process's first). getcwd answers it: Godot takes its data directory through
+// chdir and getcwd, and an app looks for its package's name in the answer (#413).
+std::mutex g_cwd_lock;
+std::string g_android_cwd;
+
+std::string folded(const std::string& path) {
+    std::vector<std::string> names;
+    for (size_t start = 0; start < path.size();) {
+        const size_t end = std::min(path.find('/', start), path.size());
+        const std::string name = path.substr(start, end - start);
+        if (name == "..") {
+            if (!names.empty()) names.pop_back();
+        } else if (!name.empty() && name != ".") {
+            names.push_back(name);
+        }
+        start = end + 1;
+    }
+    std::string out;
+    for (const std::string& name : names) out += "/" + name;
+    return out.empty() ? "/" : out;
+}
+
+WINAPK_GUEST_ABI int g_chdir(const char* path) {
+    std::lock_guard<std::mutex> hold(g_cwd_lock);
+    if (_wchdir(host_path(path).c_str()) < 0) return fail_crt();
+    const bool rooted = path[0] == '/' || path[0] == '\\' || path[1] == ':';
+    if (is_android_path(path)) {
+        g_android_cwd = folded(path);
+    } else if (!g_android_cwd.empty() && !rooted) {
+        g_android_cwd = folded(g_android_cwd + "/" + path);
+    } else {
+        g_android_cwd.clear();
+    }
+    return 0;
+}
 WINAPK_GUEST_ABI char* g_getcwd(char* buf, size_t n) {
     wchar_t w[MAX_PATH * 4];
     if (!_wgetcwd(w, MAX_PATH * 4)) {
@@ -1255,6 +1290,10 @@ WINAPK_GUEST_ABI char* g_getcwd(char* buf, size_t n) {
         if (c == '\\') c = '/';
     }
     if (s[0] != '/') s.insert(0, 1, '/');
+    {
+        std::lock_guard<std::mutex> hold(g_cwd_lock);
+        if (!g_android_cwd.empty()) s = g_android_cwd;
+    }
     if (!buf) return _strdup(s.c_str());
     if (s.size() + 1 > n) {
         *guest_errno() = kERANGE;

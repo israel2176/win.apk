@@ -1124,6 +1124,18 @@ static void test_files(const char* dir) {
     if (f) fclose(f);
     check("a path under getcwd's answer opens", f != 0 && stat(path, &st) == 0, path);
     unlink(path);
+    // An Android path stays one: Godot reads its data directory back this way.
+    char back[1024];
+    mkdir("/data", 0700);
+    mkdir("/data/cwd", 0700);
+    check("chdir to an Android path", chdir("/data/./cwd/") == 0, 0);
+    check_str("getcwd is the Android path", getcwd(back, sizeof back), "/data/cwd");
+    check("chdir to ..", chdir("..") == 0, 0);
+    check_str("getcwd follows a relative chdir", getcwd(back, sizeof back), "/data");
+    check("chdir to the first directory", chdir(cwd) == 0, 0);
+    check_str("getcwd is the first directory again", getcwd(back, sizeof back), cwd);
+    rmdir("/data/cwd");
+    rmdir("/data");
 }
 
 // ---- zlib (libz.so) ---------------------------------------------------------------

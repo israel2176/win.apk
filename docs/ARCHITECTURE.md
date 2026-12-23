@@ -321,6 +321,7 @@ functions, every one declared with the System V calling convention
 | `cpuinfo.cpp` | `/proc/cpuinfo` (a block per logical processor, the flags under Linux's names for what CPUID reports, the topology Windows reports) and `/sys/devices/system/cpu/{possible,present,online}`, as an x86_64 device's kernel shows them: files under the Android root, written when a path names one |
 | `cacerts.cpp` | Android's `/system/etc/security/cacerts` built from the roots Windows trusts plus the JDK's |
 | `zlib.cpp` | `libz.so` on a statically linked zlib, with the guest's `z_stream` layout converted on every call |
+| `icu.cpp` | `libicuuc.so` and `libicui18n.so`, the 108 ICU functions .NET looks up, on Windows' own `icu.dll` (Windows 10 1903 and later), loaded when an app first asks |
 
 `errno` values are Linux numbers, translated from the CRT's and Win32's.
 `libjnigraphics` (`AndroidBitmap_*`) is upstream's code, extracted at build

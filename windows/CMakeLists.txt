@@ -46,6 +46,7 @@ add_library(winapk_loader STATIC
   src/bionic/fd_transfer.cpp
   src/bionic/looper.cpp
   src/bionic/zlib.cpp
+  src/bionic/icu.cpp
   src/bionic/setjmp.cpp
   src/bionic/process.cpp
   src/bionic/guest_heap.cpp
@@ -134,6 +135,10 @@ target_link_libraries(winapk-art-stand-in-test PRIVATE winapk_loader)
 
 add_executable(winapk-bionic-test test/bionic_test.cpp)
 target_link_libraries(winapk-bionic-test PRIVATE winapk_loader)
+
+# ICU for .NET apps on Windows' icu.dll (src/bionic/icu.cpp).
+add_executable(winapk-icu-test test/icu_test.cpp)
+target_link_libraries(winapk-icu-test PRIVATE winapk_loader)
 
 # Raw system calls in x86_64 guest code (src/x86_syscall.cpp): the instruction
 # decoder, then test/guest/syscall_guest.c as built and packed with UPX.

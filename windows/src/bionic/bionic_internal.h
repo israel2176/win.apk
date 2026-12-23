@@ -61,6 +61,7 @@ ShimTable looper_symbols();   // looper.cpp: the NDK's ALooper
 ShimTable process_symbols();  // process.cpp: posix_spawn, the exec family, waitpid on child processes
 ShimTable locale_symbols();   // locale.cpp: <locale.h>, UTF-8 conversion, <wctype.h>, more <wchar.h>
 ShimTable zlib_symbols();     // zlib.cpp: libz.so, on the host's zlib
+void* icu_resolve(const char* name);  // icu.cpp: libicuuc.so and libicui18n.so, on Windows' icu.dll, loaded when asked
 
 // ---- errno ------------------------------------------------------------------
 
