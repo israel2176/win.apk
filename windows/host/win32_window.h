@@ -205,6 +205,10 @@ bool window_frame_wanted();
 void window_frame_pixels(const uint32_t* argb, int w, int h);
 // Keeps the window out of screenshots and screen sharing (FLAG_SECURE).
 void window_set_secure(bool secure);
+// The cursor over the app: a PointerIcon type (pointer_input.h, windows_cursor), or a picture
+// (0xAARRGGBB, not premultiplied, top row first) with its hot spot. Any thread.
+void window_set_cursor_type(int type);
+void window_set_cursor_bitmap(const uint32_t* argb, int w, int h, int hot_x, int hot_y);
 
 // The launcher's launch handshake. Win.apk.exe shows a splash while an app
 // starts and passes WINAPK_READY_EVENT, an inherited event handle written as a

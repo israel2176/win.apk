@@ -730,6 +730,15 @@ void JNICALL Cocoa_closeWindow(JNIEnv*, jclass, jlong) {}
 // FLAG_SECURE: kept out of screenshots, recording and screen sharing.
 void JNICALL Cocoa_setSecureContent(JNIEnv*, jclass, jboolean secure) { window_set_secure(secure == JNI_TRUE); }
 
+// The app's PointerIcon as the window's cursor.
+void JNICALL Cocoa_setPointerIconType(JNIEnv*, jclass, jint type) { window_set_cursor_type(type); }
+void JNICALL Cocoa_setPointerIconBitmap(JNIEnv* env, jclass, jintArray argb, jint w, jint h, jint hot_x, jint hot_y) {
+    if (!argb || w <= 0 || h <= 0 || static_cast<int64_t>(w) * h != env->GetArrayLength(argb)) return;
+    std::vector<uint32_t> px(static_cast<size_t>(w) * h);
+    env->GetIntArrayRegion(argb, 0, w * h, reinterpret_cast<jint*>(px.data()));
+    window_set_cursor_bitmap(px.data(), w, h, hot_x, hot_y);
+}
+
 // An implicit ACTION_VIEW/SENDTO/DIAL intent nobody in the app handles: the
 // system opens the URL (browser, mail, ...). Only the schemes the Java side has
 // a host action for (host_url.h): ShellExecute would start any protocol
@@ -1671,6 +1680,8 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "setContentView", "(JJ)V", Cocoa_setContentView),
     WINAPK_HOST_NATIVE(kCls, "closeWindow", "(J)V", Cocoa_closeWindow),
     WINAPK_HOST_NATIVE(kCls, "setSecureContent", "(Z)V", Cocoa_setSecureContent),
+    WINAPK_HOST_NATIVE(kCls, "setPointerIconType", "(I)V", Cocoa_setPointerIconType),
+    WINAPK_HOST_NATIVE(kCls, "setPointerIconBitmap", "([IIIII)V", Cocoa_setPointerIconBitmap),
     WINAPK_HOST_NATIVE(kCls, "openHostUrl", "(Ljava/lang/String;)Z", Cocoa_openHostUrl),
     WINAPK_HOST_NATIVE(kCls, "takeHostUrls", "()[Ljava/lang/String;", Cocoa_takeHostUrls),
     WINAPK_HOST_NATIVE(kCls, "urlSchemeHandlers", "(Ljava/lang/String;)[Ljava/lang/String;", Cocoa_urlSchemeHandlers),

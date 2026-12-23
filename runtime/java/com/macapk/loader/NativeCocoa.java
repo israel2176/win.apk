@@ -86,6 +86,11 @@ public final class NativeCocoa {
      *  UnsatisfiedLinkError. Gate MACAPK_SECURE_WINDOW_SHARING (native). */
     public static native void setSecureContent(boolean secure);
 
+    /** Win.apk: the window's cursor over the app, as a PointerIcon type (TYPE_NULL hides it), or a
+     *  custom icon's pixels (0xAARRGGBB, not premultiplied, top row first) and hot spot. Any thread. */
+    public static native void setPointerIconType(int type);
+    public static native void setPointerIconBitmap(int[] argb, int width, int height, int hotX, int hotY);
+
     /** Window policy phase 3 (ActivityHost "every activity gets its own box";
      *  winpolicy::ApplyActivityTransition). An activity STARTS (event 0; 1 =
      *  as the first activity of a NEW task) or is REVEALED as the box owner
