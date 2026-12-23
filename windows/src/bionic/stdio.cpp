@@ -1239,7 +1239,42 @@ WINAPK_GUEST_ABI int g_remove(const char* path) {
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return g_rmdir(path);
     return g_unlink(path);
 }
-WINAPK_GUEST_ABI int g_chdir(const char* path) { return _wchdir(host_path(path).c_str()) < 0 ? fail_crt() : 0; }
+// The working directory by the Android path chdir was given, "." and ".." folded; empty while it is a
+// host directory (the process's first). getcwd answers it: Godot takes its data directory through
+// chdir and getcwd, and an app looks for its package's name in the answer (#413).
+std::mutex g_cwd_lock;
+std::string g_android_cwd;
+
+std::string folded(const std::string& path) {
+    std::vector<std::string> names;
+    for (size_t start = 0; start < path.size();) {
+        const size_t end = std::min(path.find('/', start), path.size());
+        const std::string name = path.substr(start, end - start);
+        if (name == "..") {
+            if (!names.empty()) names.pop_back();
+        } else if (!name.empty() && name != ".") {
+            names.push_back(name);
+        }
+        start = end + 1;
+    }
+    std::string out;
+    for (const std::string& name : names) out += "/" + name;
+    return out.empty() ? "/" : out;
+}
+
+WINAPK_GUEST_ABI int g_chdir(const char* path) {
+    std::lock_guard<std::mutex> hold(g_cwd_lock);
+    if (_wchdir(host_path(path).c_str()) < 0) return fail_crt();
+    const bool rooted = path[0] == '/' || path[0] == '\\' || path[1] == ':';
+    if (is_android_path(path)) {
+        g_android_cwd = folded(path);
+    } else if (!g_android_cwd.empty() && !rooted) {
+        g_android_cwd = folded(g_android_cwd + "/" + path);
+    } else {
+        g_android_cwd.clear();
+    }
+    return 0;
+}
 WINAPK_GUEST_ABI char* g_getcwd(char* buf, size_t n) {
     wchar_t w[MAX_PATH * 4];
     if (!_wgetcwd(w, MAX_PATH * 4)) {
@@ -1255,6 +1290,10 @@ WINAPK_GUEST_ABI char* g_getcwd(char* buf, size_t n) {
         if (c == '\\') c = '/';
     }
     if (s[0] != '/') s.insert(0, 1, '/');
+    {
+        std::lock_guard<std::mutex> hold(g_cwd_lock);
+        if (!g_android_cwd.empty()) s = g_android_cwd;
+    }
     if (!buf) return _strdup(s.c_str());
     if (s.size() + 1 > n) {
         *guest_errno() = kERANGE;
@@ -1275,7 +1314,18 @@ WINAPK_GUEST_ABI char* g_realpath(const char* path, char* out) {
         set_errno_from_win32(GetLastError());
         return nullptr;
     }
-    const std::string s = narrow(full);
+    std::string s = narrow(full);
+    if (is_android_path(path)) {
+        // An Android path's answer is one too: an app compares it with the names it knows (360's
+        // packer looks for its data directory in the APK's). /data/user/0 and /data/data are the
+        // same directories, each its own name; a file not under the android root keeps the name asked.
+        const std::string android = android_path_of(full);
+        constexpr char kUser[] = "/data/user/0/", kData[] = "/data/data/";
+        if (android.empty()) s = path;
+        else if (std::strncmp(path, kUser, sizeof kUser - 1) == 0 && android.compare(0, sizeof kData - 1, kData) == 0)
+            s = kUser + android.substr(sizeof kData - 1);
+        else s = android;
+    }
     if (!out) return _strdup(s.c_str());
     std::strncpy(out, s.c_str(), 4095);
     out[4095] = '\0';
@@ -1672,10 +1722,14 @@ std::wstring final_path_of_handle(HANDLE h) {
     // four characters gone a file on a share read back as "UNC\server\...", a relative path.
     return plain_path(std::wstring(buf, n));
 }
-// The link target as a host path (/proc/self/exe's as the Android path it is), or empty
-// with errno set.
-std::wstring link_target(const char* path) {
-    if (is_proc_self_exe(path)) return std::wstring(kAppProcessPath, kAppProcessPath + std::strlen(kAppProcessPath));
+// The link's target, as the app is shown a file: by its Android path, or the host's for a file
+// outside the android root. Empty with errno set when `path` is no link.
+std::string link_target(const char* path) {
+    const auto shown = [](const std::wstring& file) {
+        const std::string android = android_path_of(file);
+        return android.empty() ? narrow(file.c_str()) : android;
+    };
+    if (is_proc_self_exe(path)) return kAppProcessPath;
     if (const int fd = proc_self_fd(path); fd >= 0) {
         HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
         if (h == INVALID_HANDLE_VALUE) {
@@ -1684,8 +1738,8 @@ std::wstring link_target(const char* path) {
         }
         std::wstring file = final_path_of_handle(h);
         // A synthesized /proc file is named as the kernel names it (open_temp_with).
-        if (const std::string proc = proc_link_of(file); !proc.empty()) return std::wstring(proc.begin(), proc.end());
-        return file;
+        if (const std::string proc = proc_link_of(file); !proc.empty()) return proc;
+        return shown(file);
     }
     const std::wstring w = file_path(path);
     const DWORD a = GetFileAttributesW(w.c_str());
@@ -1706,16 +1760,15 @@ std::wstring link_target(const char* path) {
     std::wstring target = final_path_of_handle(h);
     CloseHandle(h);
     if (target.empty()) *guest_errno() = kEINVAL;
-    return target;
+    return shown(target);
 }
 WINAPK_GUEST_ABI int64_t g_readlink(const char* path, char* buf, size_t size) {
     if (!path || !buf) {
         *guest_errno() = 14;  // EFAULT
         return -1;
     }
-    const std::wstring target = link_target(path);
-    if (target.empty()) return -1;
-    const std::string s = narrow(target.c_str());
+    const std::string s = link_target(path);
+    if (s.empty()) return -1;
     const size_t n = std::min(size, s.size());
     std::memcpy(buf, s.data(), n);  // no terminator, as readlink(2) has none
     return static_cast<int64_t>(n);
@@ -1731,12 +1784,12 @@ WINAPK_GUEST_ABI int64_t g_readlinkat(int dirfd, const char* path, char* buf, si
 // file of their own, so they get a link's mode and the target's length.
 WINAPK_GUEST_ABI int g_lstat(const char* path, GuestStat* g) {
     if (is_proc_self_exe(path) || proc_self_fd(path) >= 0) {
-        const std::wstring target = link_target(path);
+        const std::string target = link_target(path);
         if (target.empty()) return -1;
         std::memset(g, 0, sizeof(*g));
         g->st_mode = 0120777;  // S_IFLNK | 0777
         g->st_nlink = 1;
-        g->st_size = static_cast<int64_t>(narrow(target.c_str()).size());
+        g->st_size = static_cast<int64_t>(target.size());
         g->st_blksize = 4096;
         return 0;
     }

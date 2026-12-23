@@ -37,10 +37,11 @@ public final class DexPathList {
     private NativeLibraryPath nativeLibraries = new NativeLibraryPath(null);
 
     /** AOSP's Element: a code path, and the DexFile opened from it. The
-     *  elements the loader was created with (path only) are what its URL class
-     *  path already holds; an element with a DexFile -- one that
-     *  makeInMemoryDexElements made, or a DexClassLoader's that a protector or
-     *  hot-fix moved into this list -- is searched by {@link #findClass}. */
+     *  elements the loader was created with are what its URL class path already
+     *  holds, their DexFile only the name and cookie ({@link #makeElement}); an
+     *  element whose DexFile defines classes -- one that makeInMemoryDexElements
+     *  made, or that a protector or hot-fix put into this list -- is searched by
+     *  {@link #findClass}. */
     static class Element {
         final File path;
         final DexFile dexFile;
@@ -89,14 +90,14 @@ public final class DexPathList {
         return out;
     }
 
-    /** AOSP: the first element's class of this name. Only the elements that
-     *  carry a DexFile are asked: the others are this loader's own URL class
+    /** AOSP: the first element's class of this name. Only the elements whose
+     *  DexFile defines classes are asked: the others are this loader's own URL class
      *  path, which BaseDexClassLoader searched before calling here. */
     public Class<?> findClass(String name, List<Throwable> suppressed) {
         Element[] els = dexElements;
         java.util.Set<DexFile> asked = null;
         for (Element e : els) {
-            if (e == null || e.dexFile == null) continue;
+            if (e == null || e.dexFile == null || !e.dexFile.definesClasses()) continue;
             if (els.length > 1) {
                 if (asked == null) asked = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
                 if (!asked.add(e.dexFile)) continue;
@@ -107,10 +108,10 @@ public final class DexPathList {
         return null;
     }
 
-    /** Whether any element carries a DexFile (else findClass has nothing to ask). */
+    /** Whether any element's DexFile defines classes (else findClass has nothing to ask). */
     boolean hasDexFiles() {
         for (Element e : dexElements) {
-            if (e != null && e.dexFile != null) return true;
+            if (e != null && e.dexFile != null && e.dexFile.definesClasses()) return true;
         }
         return false;
     }
@@ -128,16 +129,53 @@ public final class DexPathList {
         if (dexPath != null && !dexPath.isEmpty()) {
             List<Element> els = new ArrayList<>();
             for (String p : NativeLibraryPath.splitPathList(dexPath)) {
-                if (!p.isEmpty()) els.add(new Element(new File(p)));
+                if (!p.isEmpty()) els.add(makeElement(new File(p)));
             }
             dexElements = els.toArray(new Element[0]);
         }
     }
 
+    /** AOSP's makeDexElements for one code path: a file with DEX code gets a
+     *  DexFile, which native code reads the cookie of with no null check
+     *  (SecNeo's libDexHelper, through JNI); one without (a resource-only
+     *  split) or that is missing has none. */
+    private static Element makeElement(File path) {
+        return new Element(hasDexCode(path) ? DexFile.ofCodePath(path) : null, path);
+    }
+
+    private static boolean hasDexCode(File path) {
+        if (path.getName().endsWith(".dex")) return path.isFile();
+        if (!path.isFile()) return false;
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(path)) {
+            return z.getEntry("classes.dex") != null;
+        } catch (java.io.IOException notAZip) {
+            return false;
+        }
+    }
+
+    /** AOSP: every element of a list has its DexFile, so elements moved into
+     *  another loader's list bring their classes along (Yango's protector: the
+     *  elements of an InMemoryDexClassLoader put into the app loader's). For a
+     *  loader whose code paths were converted: {@code urls} are its jars. */
+    void openDexFiles(java.net.URL[] urls) {
+        List<Element> els = new ArrayList<>();
+        for (java.net.URL u : urls) {
+            if (u == null || !"file".equals(u.getProtocol())) continue;
+            File jar;
+            try {
+                jar = new File(u.toURI());
+            } catch (java.net.URISyntaxException | IllegalArgumentException e) {
+                jar = new File(u.getPath());
+            }
+            els.add(new Element(DexFile.ofConvertedJar(jar, u), jar));
+        }
+        dexElements = els.toArray(new Element[0]);
+    }
+
     /** AOSP DexPathList.addDexPath: append one element. */
     synchronized void addDexPath(String p) {
         Element[] n = java.util.Arrays.copyOf(dexElements, dexElements.length + 1);
-        n[dexElements.length] = new Element(new File(p));
+        n[dexElements.length] = makeElement(new File(p));
         dexElements = n;
     }
 

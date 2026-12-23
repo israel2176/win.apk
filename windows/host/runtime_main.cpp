@@ -2808,6 +2808,9 @@ int wmain(int argc, wchar_t** argv) {
         // second start leaves in host-urls ring here.
         if (!view_url.empty()) winapk::host::queue_host_url(nullptr, view_url);
         serve_url_doorbell(instance);
+        const fs::path library_apk = b.options.data / L"library" / (b.app_dir.filename().wstring() + L".apk");
+        std::error_code ec1;
+        if (fs::is_regular_file(library_apk, ec1)) winapk::host::set_library_apk(library_apk.wstring());
     }
     // The installed APK, for the Java side's first moments: PresentedSdk reads
     // the app's targetSdkVersion and minSdkVersion from it when Build.VERSION

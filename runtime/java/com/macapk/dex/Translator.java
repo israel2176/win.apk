@@ -2795,6 +2795,9 @@ public final class Translator {
             // matching how invoke leaves its result.
         }
 
+        /** Elements from which a fill-array-data payload is copied in bulk (emitBulkFill). */
+        private static final int BULK_FILL_MIN = 256;
+
         void emitFillArrayData(TypeInference.Insn insn, TypeInference.InsnTypes it) {
             int payloadOffset = (int) insn.args[1];
             Instruction payload = findPayload(payloadOffset);
@@ -2809,11 +2812,69 @@ public final class Translator {
             int width = elementWidth(elem);
             int storeOp = arrayStoreOpForDesc(elem);
             int count = width == 0 ? 0 : data.length / width;
+            if (count >= BULK_FILL_MIN && !elem.equals("Z") && arr.arrayElementDescriptor() != null) {
+                emitBulkFill(it, data, count, width, elem);
+                return;
+            }
             for (int i = 0; i < count; i++) {
                 pushUse(it, 0);
                 out.pushInt(i);
                 pushArrayElement(data, i, width, elem);
                 out.op(storeOp);
+            }
+        }
+
+        /**
+         * A long payload from string constants, one char per byte, instead of a store per element.
+         * An element costs 5 to 8 bytes of code stored one by one, so a payload of some 8,000 of them
+         * is over the JVM's 65535 (JVMS 4.9.1) by itself, and neither MethodOutliner nor MethodSplitter
+         * can cut inside one instruction: Yango keeps 28 KB of bytes in a method of four instructions.
+         *
+         *   byte[]:  "...".getBytes(0, n, array, at)                         (each char's low byte)
+         *   others:  ByteBuffer.wrap("...".getBytes("ISO-8859-1")).order(LITTLE_ENDIAN)
+         *                .asIntBuffer().get(array, at, n)
+         *
+         * A boolean[] has no such call and keeps its stores.
+         */
+        void emitBulkFill(TypeInference.InsnTypes it, byte[] data, int count, int width, String elem) {
+            // A constant is at most 65535 bytes of modified UTF-8, two a char here at worst.
+            final int step = 32760 / width;
+            for (int at = 0; at < count; at += step) {
+                int n = Math.min(step, count - at);
+                String bytes = new String(data, at * width, n * width, java.nio.charset.StandardCharsets.ISO_8859_1);
+                out.ldcString(bytes);
+                if (elem.equals("B")) {
+                    out.pushInt(0);
+                    out.pushInt(n);
+                    pushUse(it, 0);
+                    out.pushInt(at);
+                    out.methodOp(CodeWriter.INVOKEVIRTUAL, "java/lang/String", "getBytes", "(II[BI)V", false);
+                    continue;
+                }
+                String view;
+                switch (elem) {
+                    case "S": view = "Short"; break;
+                    case "C": view = "Char"; break;
+                    case "I": view = "Int"; break;
+                    case "F": view = "Float"; break;
+                    case "J": view = "Long"; break;
+                    case "D": view = "Double"; break;
+                    default: throw new TranslationException("fill-array-data element " + elem);
+                }
+                String buffer = "java/nio/" + view + "Buffer";
+                out.ldcString("ISO-8859-1");
+                out.methodOp(CodeWriter.INVOKEVIRTUAL, "java/lang/String", "getBytes", "(Ljava/lang/String;)[B", false);
+                out.methodOp(CodeWriter.INVOKESTATIC, "java/nio/ByteBuffer", "wrap", "([B)Ljava/nio/ByteBuffer;", false);
+                out.fieldOp(CodeWriter.GETSTATIC, "java/nio/ByteOrder", "LITTLE_ENDIAN", "Ljava/nio/ByteOrder;");
+                out.methodOp(CodeWriter.INVOKEVIRTUAL, "java/nio/ByteBuffer", "order",
+                    "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;", false);
+                out.methodOp(CodeWriter.INVOKEVIRTUAL, "java/nio/ByteBuffer", "as" + view + "Buffer",
+                    "()L" + buffer + ";", false);
+                pushUse(it, 0);
+                out.pushInt(at);
+                out.pushInt(n);
+                out.methodOp(CodeWriter.INVOKEVIRTUAL, buffer, "get", "([" + elem + "II)L" + buffer + ";", false);
+                out.op(CodeWriter.POP);
             }
         }
 

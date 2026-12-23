@@ -21,6 +21,7 @@
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
@@ -558,29 +559,60 @@ public class AospAppRewrite {
             if (cls.equals("android/app/LoadedApk") && name.equals("createOrUpdateClassLoaderLocked")
                     && desc.equals("(Ljava/util/List;)V")) {
                 // LoadedApk makes the app's PathClassLoader over its APK (ApplicationLoaders); Win.apk's
-                // app classes are the host's, converted from DEX (Boot's AppClassLoader). The loader is
-                // the host's, and the app's AppComponentFactory is made with it, as the method does at
-                // its end on Android.
+                // app classes are the host's, converted from DEX (Boot's AppClassLoader). The default
+                // loader is the host's; the rest is the method's end on Android: the app's
+                // AppComponentFactory is made with it, and gives the loader the app runs on
+                // (instantiateClassLoader, where AppGuard's protector loads its library).
+                //   if (mDefaultClassLoader == null) {
+                //       mDefaultClassLoader = Compat.appClassLoader(this);
+                //       mAppComponentFactory = createAppFactory(mApplicationInfo, mDefaultClassLoader);
+                //   }
+                //   if (mClassLoader == null) {
+                //       mClassLoader = mAppComponentFactory.instantiateClassLoader(mDefaultClassLoader,
+                //               new ApplicationInfo(mApplicationInfo));
+                //   }
                 String cl = "Ljava/lang/ClassLoader;";
+                String info = "android/content/pm/ApplicationInfo";
+                String factory = "android/app/AppComponentFactory";
                 MethodVisitor mv = super.visitMethod(acc, name, desc, sig, exc);
                 mv.visitCode();
+                Label made = new Label(), done = new Label();
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitFieldInsn(Opcodes.GETFIELD, cls, "mDefaultClassLoader", cl);
+                mv.visitJumpInsn(Opcodes.IFNONNULL, made);
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitMethodInsn(Opcodes.INVOKESTATIC, COMPAT, "appClassLoader", "(L" + cls + ";)" + cl, false);
-                mv.visitFieldInsn(Opcodes.PUTFIELD, cls, "mClassLoader", cl);
-                mv.visitVarInsn(Opcodes.ALOAD, 0);
-                mv.visitVarInsn(Opcodes.ALOAD, 0);
-                mv.visitFieldInsn(Opcodes.GETFIELD, cls, "mClassLoader", cl);
                 mv.visitFieldInsn(Opcodes.PUTFIELD, cls, "mDefaultClassLoader", cl);
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
-                mv.visitFieldInsn(Opcodes.GETFIELD, cls, "mApplicationInfo", "Landroid/content/pm/ApplicationInfo;");
+                mv.visitFieldInsn(Opcodes.GETFIELD, cls, "mApplicationInfo", "L" + info + ";");
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitFieldInsn(Opcodes.GETFIELD, cls, "mDefaultClassLoader", cl);
+                mv.visitMethodInsn(Opcodes.INVOKESPECIAL, cls, "createAppFactory",
+                        "(L" + info + ";" + cl + ")L" + factory + ";", false);
+                mv.visitFieldInsn(Opcodes.PUTFIELD, cls, "mAppComponentFactory", "L" + factory + ";");
+                mv.visitLabel(made);
+                mv.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
                 mv.visitVarInsn(Opcodes.ALOAD, 0);
                 mv.visitFieldInsn(Opcodes.GETFIELD, cls, "mClassLoader", cl);
-                mv.visitMethodInsn(Opcodes.INVOKESPECIAL, cls, "createAppFactory",
-                        "(Landroid/content/pm/ApplicationInfo;" + cl + ")Landroid/app/AppComponentFactory;", false);
-                mv.visitFieldInsn(Opcodes.PUTFIELD, cls, "mAppComponentFactory", "Landroid/app/AppComponentFactory;");
+                mv.visitJumpInsn(Opcodes.IFNONNULL, done);
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitFieldInsn(Opcodes.GETFIELD, cls, "mAppComponentFactory", "L" + factory + ";");
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitFieldInsn(Opcodes.GETFIELD, cls, "mDefaultClassLoader", cl);
+                mv.visitTypeInsn(Opcodes.NEW, info);
+                mv.visitInsn(Opcodes.DUP);
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitFieldInsn(Opcodes.GETFIELD, cls, "mApplicationInfo", "L" + info + ";");
+                mv.visitMethodInsn(Opcodes.INVOKESPECIAL, info, "<init>", "(L" + info + ";)V", false);
+                mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, factory, "instantiateClassLoader",
+                        "(" + cl + "L" + info + ";)" + cl, false);
+                mv.visitFieldInsn(Opcodes.PUTFIELD, cls, "mClassLoader", cl);
+                mv.visitLabel(done);
+                mv.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
                 mv.visitInsn(Opcodes.RETURN);
                 mv.visitMaxs(0, 0);
                 mv.visitEnd();

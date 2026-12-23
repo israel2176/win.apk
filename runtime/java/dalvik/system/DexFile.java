@@ -93,6 +93,31 @@ public final class DexFile {
         this.mCookie = this.mInternalCookie = newCookie(this);
     }
 
+    /** The DexFile of an element its loader was created with (DexPathList.makeElement):
+     *  ART's name and cookie for the code path. Its classes are on the loader's own
+     *  URL class path, so it defines none itself ({@link #definesClasses}). */
+    static DexFile ofCodePath(File file) {
+        return new DexFile(file.getPath(), (URL) null);
+    }
+
+    /** Whether there is anything here to define a class from. */
+    boolean definesClasses() {
+        return convertedJarUrl != null || buffers != null;
+    }
+
+    /** The DexFile of a loader's own element (DexPathList.openDexFiles), over the
+     *  jar its code path was converted to. The jar is opened now: an ephemeral one
+     *  is unlinked as soon as the loader has opened it too. */
+    static DexFile ofConvertedJar(File jar, URL url) {
+        DexFile d = new DexFile(jar.getPath(), url);
+        try {
+            d.zip = new ZipFile(jar);
+        } catch (IOException e) {
+            System.err.println("[macapk] DexFile " + jar + ": " + e);
+        }
+        return d;
+    }
+
     /** AOSP (API 27+): a DexFile over DEX images in memory, as
      *  DexPathList.makeInMemoryDexElements opens them (ART: openInMemoryDexFiles).
      *  The buffers are kept, not copied: see {@link #lazy}. Classes are defined
@@ -579,7 +604,9 @@ public final class DexFile {
         } catch (Exception e) {
             return Collections.enumeration(names);
         }
-        try (ZipFile zf = new ZipFile(jar)) {
+        ZipFile held = zip;
+        try (ZipFile own = held == null ? new ZipFile(jar) : null) {
+            ZipFile zf = held == null ? own : held;
             Enumeration<? extends ZipEntry> e = zf.entries();
             while (e.hasMoreElements()) {
                 String n = e.nextElement().getName();

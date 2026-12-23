@@ -60,6 +60,7 @@ HostMethods native_audio_input_methods(); // native_audio_input.cpp
 HostMethods native_nsd_methods();       // native_nsd.cpp
 HostMethods native_printing_methods();  // native_printing.cpp
 HostMethods native_volume_methods();    // native_volume.cpp
+HostMethods native_wake_locks_methods();     // native_wake_locks.cpp
 HostMethods native_photos_methods();    // native_photos.cpp
 HostMethods native_gl_methods();        // gl/gl_bridges.cpp
 HostMethods native_egl10_methods();     // gl/egl10_window.cpp
@@ -107,6 +108,9 @@ void queue_host_url(JNIEnv* env, const std::wstring& url);
 // start of the app (WINAPK_VIEW_URL): HostUrlIntake.macapkOnHostUrl drains it. Any thread; nothing before
 // the JVM exists (Boot reads the folder then). native_cocoa.cpp.
 void ring_host_url_intake();
+// This run is of the library's app `apk`: its URL schemes are registered with Windows for it
+// (winapk/url_schemes.h). Before the JVM. native_cocoa.cpp.
+void set_library_apk(const std::wstring& apk);
 
 // The App Link sign-in window (native_browser_tab.cpp): `url` in a WebView2
 // window whose navigation to `return_prefix` (AppLinks' redirect_uri without

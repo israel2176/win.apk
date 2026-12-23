@@ -597,6 +597,19 @@ const ShimSymbol kSymbols[] = {
 
 }  // namespace
 
+bool utf8_to_wide(const std::string& utf8, std::u32string* out) {
+    MbState st{};
+    for (size_t at = 0; at < utf8.size();) {
+        wchar32 c = 0;
+        const size_t used = decode(&c, utf8.data() + at, utf8.size() - at, &st);
+        if (used == kIncomplete) *guest_errno() = 84;  // EILSEQ: cut off inside a character
+        if (used == kIllegal || used == kIncomplete) return false;
+        out->push_back(c);
+        at += used ? used : 1;  // 0: a NUL
+    }
+    return true;
+}
+
 ShimTable locale_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 
 }  // namespace winapk::bionic

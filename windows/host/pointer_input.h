@@ -7,6 +7,7 @@
 //   PinchSynth     Ctrl+wheel, which is also what Windows makes of a pinch on a precision touchpad, as two
 //                  fingers moving apart or together around the cursor
 //   window_app_point  a client position as a position in the box the app draws in
+//   windows_cursor    Windows' own cursor for an app's PointerIcon type
 //   Utf16Joiner, plan_key_down, HeldKeys  which of a key press's characters go out with the key event,
 //                  which as text, and what its release sends
 
@@ -48,6 +49,37 @@ inline AppPoint window_app_point(int x, int y, int client_w, bool mirrored, int 
     p.y = static_cast<float>(y - box_y);
     p.inside = ux >= box_x && ux < box_x + box_w && y >= box_y && y < box_y + box_h;
     return p;
+}
+
+// ---- the app's pointer icon ------------------------------------------------------
+//
+// android.view.PointerIcon's type as the id of Windows' own cursor of that meaning (IDC_*), 0 for
+// TYPE_NULL, which hides it. Where Windows has none (a cell, a copy, an alias, a zoom, vertical text), the
+// nearest it has, else the arrow, as an icon theme with no picture for a type shows its default.
+inline int windows_cursor(int type) {
+    constexpr int kArrow = 32512, kIBeam = 32513, kWait = 32514, kCross = 32515, kPen = 32631, kSizeNwse = 32642,
+                  kSizeNesw = 32643, kSizeWe = 32644, kSizeNs = 32645, kSizeAll = 32646, kNo = 32648, kHand = 32649,
+                  kHelp = 32651;
+    switch (type) {
+        case 0: return 0;                 // TYPE_NULL
+        case 1002: return kHand;          // TYPE_HAND
+        case 1003: return kHelp;          // TYPE_HELP
+        case 1004: return kWait;          // TYPE_WAIT
+        case 1006:                        // TYPE_CELL
+        case 1007: return kCross;         // TYPE_CROSSHAIR
+        case 1008:                        // TYPE_TEXT
+        case 1009: return kIBeam;         // TYPE_VERTICAL_TEXT
+        case 1012: return kNo;            // TYPE_NO_DROP
+        case 1013:                        // TYPE_ALL_SCROLL
+        case 1020:                        // TYPE_GRAB
+        case 1021: return kSizeAll;       // TYPE_GRABBING
+        case 1014: return kSizeWe;        // TYPE_HORIZONTAL_DOUBLE_ARROW
+        case 1015: return kSizeNs;        // TYPE_VERTICAL_DOUBLE_ARROW
+        case 1016: return kSizeNesw;      // TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW
+        case 1017: return kSizeNwse;      // TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW
+        case 1022: return kPen;           // TYPE_HANDWRITING
+        default: return kArrow;           // TYPE_ARROW and the rest
+    }
 }
 
 // ---- touch contacts as Android pointers ------------------------------------------

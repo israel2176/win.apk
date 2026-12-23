@@ -35,6 +35,9 @@
 //
 // Exit code: the number of failed checks.
 
+#include <windows.h>
+#include <psapi.h>
+
 #include "winapk/abi_thunk.h"
 #include "winapk/aot_files.h"
 #include "winapk/arm64_aot.h"
@@ -208,6 +211,30 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     const int64_t threads = static_cast<int64_t>(winapk::arm64::call(fn("arm64_threads")));
     check("pthread_create with a guest start routine, four threads", threads == want_threads,
           std::to_string(threads));
+    // No memory for the thread's guest stack: pthread_create says EAGAIN, the process goes on. The
+    // memory runs out by a job's limit, 32 MB above what the process has now.
+    const uint64_t stack = 64 << 20;
+    check("a thread with a 64 MB stack starts", winapk::arm64::call(fn("arm64_thread_error"), &stack, 1) == 0);
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    memory.cb = sizeof memory;
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof memory);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limit.ProcessMemoryLimit = memory.PrivateUsage + (32 << 20);
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    void* probe = nullptr;
+    if (job && AssignProcessToJobObject(job, GetCurrentProcess()) &&
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit) &&
+        !(probe = VirtualAlloc(nullptr, stack, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) {
+        const auto error = static_cast<int>(winapk::arm64::call(fn("arm64_thread_error"), &stack, 1));
+        check("with no memory for its stack, pthread_create answers EAGAIN", error == 11, std::to_string(error));
+    } else {
+        std::printf("  (no job memory limit here: pthread_create's EAGAIN not checked)\n");  // Wine
+    }
+    if (probe) VirtualFree(probe, 0, MEM_RELEASE);
+    limit.BasicLimitInformation.LimitFlags = 0;
+    if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
+    if (job) CloseHandle(job);
 
     using ManyFn = int64_t(WINAPK_GUEST_ABI*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
                                                int64_t, int64_t, double, double);

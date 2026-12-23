@@ -68,6 +68,7 @@ bool is_system_library(const std::string& file_name) {
         "libjnigraphics.so", "libvulkan.so", "libaaudio.so", "libamidi.so",
         "libnativewindow.so", "libstdc++.so", "libcamera2ndk.so",
         "libneuralnetworks.so", "libsync.so", "libbinder_ndk.so", "libicu.so",
+        "libicuuc.so", "libicui18n.so",
     };
     return k.count(file_name) != 0;
 }

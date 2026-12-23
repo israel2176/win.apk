@@ -27,11 +27,14 @@ int __android_log_write(int prio, const char* tag, const char* text);
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
 int __cxa_atexit(void (*)(void*), void*, void*);
 typedef long pthread_t;
+typedef struct { long opaque[7]; } pthread_attr_t;
 typedef long jmp_buf[32];
 int setjmp(jmp_buf);
 void longjmp(jmp_buf, int) __attribute__((noreturn));
 int pthread_create(pthread_t*, const void*, void* (*)(void*), void*);
 int pthread_join(pthread_t, void**);
+int pthread_attr_init(pthread_attr_t*);
+int pthread_attr_setstacksize(pthread_attr_t*, unsigned long);
 long strtol(const char*, char**, int);
 double strtod(const char*, char**);
 int vasprintf(char**, const char*, va_list);
@@ -313,6 +316,17 @@ static void* thread_main(void* arg) {
     return (void*)strtol(buf, 0, 10);
 }
 
+// pthread_create's answer for a thread with a stack of `stack` bytes, joined when there is one.
+EXPORT int arm64_thread_error(long stack) {
+    pthread_attr_t attr;
+    pthread_t t;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (unsigned long)stack);
+    const int error = pthread_create(&t, &attr, thread_main, (void*)1);
+    if (!error) pthread_join(t, 0);
+    return error;
+}
+
 EXPORT long arm64_threads(void) {
     pthread_t t[4];
     for (long i = 0; i < 4; ++i) {
@@ -473,8 +487,9 @@ EXPORT int arm64_fdsan(void) {
 }
 
 // WebRTC's interface listing on Android (rtc::getifaddrs, ifaddrs_android.cc), as Provision Home's
-// libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent with send() over a
-// NETLINK_ROUTE socket and read with recv() in 4096-byte reads, then if_indextoname and SIOCGIFFLAGS
+// libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent over a
+// NETLINK_ROUTE socket and read in 4096-byte reads (with sendto() and recvfrom(), what Bionic's fortified
+// send() and recv() are, #431; the second request uses the plain calls), then if_indextoname and SIOCGIFFLAGS
 // for each address. Returns the number of addresses when every step worked, each name resolved, each
 // interface is up and running and the count is libc getifaddrs' count; a negative step number
 // otherwise. *unsupported is 1 when another request got NLMSG_ERROR EOPNOTSUPP.
@@ -482,6 +497,8 @@ typedef long ssize_t;
 int socket(int, int, int);
 ssize_t send(int, const void*, size_t, int);
 ssize_t recv(int, void*, size_t, int);
+ssize_t sendto(int, const void*, size_t, int, const void*, unsigned);
+ssize_t recvfrom(int, void*, size_t, int, void*, unsigned*);
 int ioctl(int, int, ...);
 int close(int);
 char* if_indextoname(unsigned, char*);
@@ -530,11 +547,11 @@ EXPORT int arm64_netlink_ifaddrs(int* unsupported) {
     req.h.type = 22;      // RTM_GETADDR
     req.h.flags = 0x301;  // NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH, as WebRTC asks
     req.h.seq = 1;
-    if (send(fd, &req, req.h.len, 0) != (ssize_t)req.h.len) return -2;
+    if (sendto(fd, &req, req.h.len, 0, 0, 0) != (ssize_t)req.h.len) return -2;
     static char buf[4096];
     int addresses = 0, done = 0;
     while (!done) {
-        const ssize_t n = recv(fd, buf, sizeof buf, 0);
+        const ssize_t n = recvfrom(fd, buf, sizeof buf, 0, 0, 0);
         if (n <= 0) return -3;
         for (ssize_t at = 0; at + (ssize_t)sizeof(struct nl_hdr) <= n && !done;) {
             const struct nl_hdr* h = (const struct nl_hdr*)(buf + at);

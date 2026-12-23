@@ -10,12 +10,15 @@
 // registered with the guest class's own loader. The test also loads this DLL
 // itself, for com.macapk.loader.NativeLog.print, which winapk-runtime.exe
 // provides in a real run: it prints each line and keeps the loader's
-// stub-making lines in another property for the test to check.
+// stub-making lines in another property for the test to check, and for a
+// thread that calls findLibrary with no Java frame under it.
 //
 //   clang -shared -O2 -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/win32" \
 //         -o winapk-guest-stub.dll windows/test/java/OnDemandStubFixture.c
 
 #include <jni.h>
+#include <windows.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,4 +77,39 @@ JNIEXPORT jint JNICALL Java_OnDemandGuest_ping(JNIEnv* env, jclass cls) {
     (void)env;
     (void)cls;
     return 73;
+}
+
+typedef struct {
+    JavaVM* vm;
+    jobject loader, name, answer;  // global references
+} FindLibraryCall;
+
+static DWORD WINAPI find_library_thread(void* arg) {
+    FindLibraryCall* call = arg;
+    JNIEnv* env;
+    if ((*call->vm)->AttachCurrentThread(call->vm, (void**)&env, NULL) != JNI_OK) return 1;
+    jmethodID find = (*env)->GetMethodID(env, (*env)->GetObjectClass(env, call->loader), "findLibrary",
+                                         "(Ljava/lang/String;)Ljava/lang/String;");
+    jobject answer = find ? (*env)->CallObjectMethod(env, call->loader, find, call->name) : NULL;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+    } else if (answer) {
+        call->answer = (*env)->NewGlobalRef(env, answer);
+    }
+    (*call->vm)->DetachCurrentThread(call->vm);
+    return 0;
+}
+
+JNIEXPORT jstring JNICALL Java_OnDemandNativeLoadTest_findLibraryOnNativeThread(JNIEnv* env, jclass cls,
+                                                                              jobject loader, jstring name) {
+    (void)cls;
+    FindLibraryCall call = {0};
+    (*env)->GetJavaVM(env, &call.vm);
+    call.loader = (*env)->NewGlobalRef(env, loader);
+    call.name = (*env)->NewGlobalRef(env, name);
+    HANDLE thread = CreateThread(NULL, 0, find_library_thread, &call, 0, NULL);
+    if (!thread) return NULL;
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    return (jstring)call.answer;
 }

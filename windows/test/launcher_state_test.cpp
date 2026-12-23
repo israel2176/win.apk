@@ -1336,6 +1336,31 @@ void test_app_links() {
                                                    !al::is_extension_origin("C:\\x\\chrome-extension://"));
 }
 
+// What a store's interrupted session left in staging\, and what is still being written there.
+void test_leftovers() {
+    using namespace winapk::launcher;
+    namespace fs = std::filesystem;
+    std::printf("leftovers\n");
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path() / "winapk-leftovers-test";
+    fs::remove_all(dir, ec);
+    const auto now = fs::file_time_type::clock::now();
+    const auto old = now - std::chrono::hours(4 * 24);
+    fs::create_directories(dir / "session-1-ab");
+    fs::create_directories(dir / "session-2-cd");
+    for (const char* f : {"session-1-ab/base.apk", "session-2-cd/base.apk", "helper-x.log", "new.apk"})
+        std::ofstream(dir / f) << "x";
+    for (const char* f : {"session-1-ab/base.apk", "session-1-ab", "session-2-cd", "helper-x.log"})
+        fs::last_write_time(dir / f, old);
+    remove_older_than(dir, kSessionMaxAge);
+    check("an old session and an old log are removed",
+          !fs::exists(dir / "session-1-ab") && !fs::exists(dir / "helper-x.log"));
+    check("a session written to since stays, and a new file",
+          fs::exists(dir / "session-2-cd/base.apk") && fs::exists(dir / "new.apk"));
+    remove_older_than(dir / "none", kSessionMaxAge);  // no folder: nothing to do
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     test_runs();
     test_settings();
@@ -1348,6 +1373,7 @@ int main() {
     test_store_setup();
     test_debug_threads();
     test_library_files();
+    test_leftovers();
     test_maintenance();
     test_update_signer();
     test_third_party_stores();

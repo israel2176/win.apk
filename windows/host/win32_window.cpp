@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <condition_variable>
 #include <mutex>
@@ -91,6 +92,7 @@ HWND start_window_requested() {
 
 HANDLE g_ready_event = nullptr;  // the launcher's (take_launcher_ready_event)
 std::atomic<bool> g_ready_signalled{false};
+std::atomic<bool> g_presented{false};  // a frame reached the window, shown or not yet
 WindowInput* g_input = nullptr;
 int g_phone_w = 360, g_phone_h = 640;  // the phone, in dp: the app's display size
 SIZE g_surface{};                      // the size, in pixels, the app is asked to draw at (its surface)
@@ -157,6 +159,7 @@ struct Plan {
     // when it is taken out of it (the scale of a start that is not maximized).
     bool maximized = false;
     float normal = 1.0f;
+    SIZE client{};  // that window's client area, in pixels
 };
 Plan g_plan;
 // px per dp the window shows the phone at on the launch monitor: the frames'
@@ -202,7 +205,7 @@ int g_normal_w = 0, g_normal_h = 0;  // the phone, in dp, in the window when it 
 bool g_start_maximized = false;
 // The window opens maximized and has not been yet: the sizes it passes through
 // on the way are not the app's.
-bool g_awaiting_maximize = false;
+std::atomic<bool> g_awaiting_maximize{false};
 
 // px per dp a maximized window shows the phone at in a box of bw by bh pixels.
 float zoomed_scale(int bw, int bh, float normal) {
@@ -429,6 +432,28 @@ constexpr int kMinDp = 220;
 // app's re-layout (paint); 0 when the app has drawn at the current size.
 ULONGLONG g_followed_at = 0;
 
+// The app's display in a box of bw by bh pixels that shows the phone at `shown` px per dp, its
+// surface at `surface_scale` px per dp.
+WindowDisplay display_in_box(int bw, int bh, float shown, float surface_scale) {
+    const float per_dp = g_live_density ? surface_scale : shown;
+    const double ratio = static_cast<double>(surface_scale) / static_cast<double>(per_dp);
+    WindowDisplay d;
+    d.w_px = static_cast<int>(std::lround(bw * ratio));
+    d.h_px = static_cast<int>(std::lround(bh * ratio));
+    d.w_dp = static_cast<int>(std::lround(bw / per_dp));
+    d.h_dp = static_cast<int>(std::lround(bh / per_dp));
+    if (d.w_dp < kMinDp) {
+        d.w_dp = kMinDp;
+        d.w_px = client_px(kMinDp, surface_scale);
+    }
+    if (d.h_dp < kMinDp) {
+        d.h_dp = kMinDp;
+        d.h_px = client_px(kMinDp, surface_scale);
+    }
+    d.density_dpi = static_cast<int>(std::lround(surface_scale * 160.0f));
+    return d;
+}
+
 // The app follows the box the client area gives it. True when the size
 // changed.
 bool follow_client(HWND hwnd) {
@@ -448,19 +473,7 @@ bool follow_client(HWND hwnd) {
     const bool turned = IsZoomed(hwnd) && !g_embed_parent;
     const float shown = turned ? zoomed_scale(bw, bh, g_shown_scale) : g_shown_scale;
     if (g_live_density) g_surface_scale = static_cast<float>(window_density_dpi(shown)) / 160.0f;
-    const float per_dp = g_live_density ? g_surface_scale : shown;
-    const double ratio = static_cast<double>(g_surface_scale) / static_cast<double>(per_dp);
-    int pw = static_cast<int>(std::lround(bw * ratio)), ph = static_cast<int>(std::lround(bh * ratio));
-    int w = static_cast<int>(std::lround(bw / per_dp)), h = static_cast<int>(std::lround(bh / per_dp));
-    if (w < kMinDp) {
-        w = kMinDp;
-        pw = client_px(kMinDp, g_surface_scale);
-    }
-    if (h < kMinDp) {
-        h = kMinDp;
-        ph = client_px(kMinDp, g_surface_scale);
-    }
-    const int dpi = static_cast<int>(std::lround(g_surface_scale * 160.0f));
+    const auto [w, h, pw, ph, dpi] = display_in_box(bw, bh, shown, g_surface_scale);
     if (pw == g_surface.cx && ph == g_surface.cy && w == g_phone_w && h == g_phone_h && dpi == g_density_dpi) {
         return false;
     }
@@ -1018,6 +1031,32 @@ void place_ime(HWND hwnd) {
 // window with no TSF document.
 
 constexpr UINT kMsgText = WM_APP + 5;  // the editor side queued something (g_text_queue)
+constexpr UINT kMsgCursor = WM_APP + 6;  // the app's pointer icon: wParam 1 with a cursor made for it, else a type
+
+// The app's cursor (window thread). A made one is destroyed when the next takes its place.
+HCURSOR g_cursor = nullptr;
+bool g_cursor_set = false;  // the app named one; until then the class's arrow
+bool g_cursor_made = false;
+
+void take_cursor(HWND hwnd, WPARAM made, LPARAM lp) {
+    const HCURSOR old = g_cursor_made ? g_cursor : nullptr;
+    g_cursor_made = made != 0;
+    if (g_cursor_made) {
+        g_cursor = reinterpret_cast<HCURSOR>(lp);
+    } else {
+        const int id = windows_cursor(static_cast<int>(lp));
+        g_cursor = id ? LoadCursorW(nullptr, MAKEINTRESOURCEW(id)) : nullptr;
+    }
+    g_cursor_set = true;
+    // Shown now when the pointer is on the app (not a border, nor a child window such as a WebView's page,
+    // which has a cursor of its own); WM_SETCURSOR shows it at the next move otherwise.
+    POINT p{};
+    if (GetCursorPos(&p) && WindowFromPoint(p) == hwnd &&
+        SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y)) == HTCLIENT) {
+        SetCursor(g_cursor);
+    }
+    if (old) DestroyCursor(old);
+}
 
 struct TextCommand {
     enum Kind { kFocus, kBlur, kSnapshot, kLayout, kSoftInput } kind = kFocus;
@@ -1336,6 +1375,14 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        // A child window's DefWindowProc asks its parent first: only this window's own.
+        case WM_SETCURSOR:
+            if (!g_cursor_set || LOWORD(lp) != HTCLIENT || reinterpret_cast<HWND>(wp) != hwnd) break;
+            SetCursor(g_cursor);
+            return TRUE;
+        case kMsgCursor:
+            take_cursor(hwnd, wp, lp);
+            return 0;
         case WM_MOUSELEAVE:
             g_tracking_leave = false;
             leave_hover();
@@ -1537,6 +1584,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (!IsWindowVisible(hwnd)) {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
+            if (g_presented) signal_launcher_ready();
             return 0;
         }
         case kMsgShowState:
@@ -1556,6 +1604,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // front stays maximized.
             ShowWindow(hwnd, wp == SW_RESTORE && IsZoomed(hwnd) ? SW_SHOW : static_cast<int>(wp));
             if (wp == SW_RESTORE) SetForegroundWindow(hwnd);
+            // The app's first activity ended before it drew (a redirect's receiver): the launcher's starting
+            // window has no first frame to wait for.
+            if (wp == SW_MINIMIZE) signal_launcher_ready();
             return 0;
         case kMsgResize:
             // The app turned the phone or set its size. A maximized window
@@ -1783,6 +1834,7 @@ float window_plan(int phone_w, int phone_h) {
         if (cw > 0 && ch > 0) {
             g_plan.normal = g_plan.scale;
             g_plan.maximized = true;
+            g_plan.client = SIZE{cw, ch};
             g_plan.scale = static_cast<float>(std::min(cw, ch)) / static_cast<float>(std::min(phone_w, phone_h));
         }
     }
@@ -2120,6 +2172,14 @@ void window_set_phone_size(int phone_w, int phone_h) {
 
 void window_set_orientation_lock(int lock) { g_orientation_lock = lock; }
 
+bool window_maximized_display(int phone_w, int phone_h, WindowDisplay* display) {
+    if (!g_hwnd || !g_awaiting_maximize || !g_live_density) return false;
+    const AppBox box = window_app_box(g_plan.client.cx, g_plan.client.cy, phone_w, phone_h, g_orientation_lock);
+    const float shown = zoomed_scale(box.w, box.h, g_plan.normal);
+    *display = display_in_box(box.w, box.h, shown, static_cast<float>(window_density_dpi(shown)) / 160.0f);
+    return true;
+}
+
 void window_text_client(TextInputClient* client) { g_text_client.store(client); }
 
 void window_text_focus(const WindowTextField& field, const textinput::Snapshot& snapshot) {
@@ -2314,6 +2374,10 @@ void window_gpu_presented(bool first) {
     HWND hwnd = g_hwnd;
     if (!hwnd) return;
     uia::note_frame();
+    // Marked before the window is asked for, and the window shown before the mark is asked for
+    // (kMsgShow): whichever comes second tells the launcher. An app that draws once and then rests
+    // may have drawn before its window was shown.
+    g_presented = true;
     if (IsWindowVisible(hwnd)) signal_launcher_ready();
     if (first && GetEnvironmentVariableW(L"WINAPK_TEST_RESIZE", nullptr, 0) > 0) {
         PostMessageW(hwnd, kMsgTestResize, 0, 0);
@@ -2325,6 +2389,43 @@ void window_set_secure(bool secure) {
     if (g_hwnd && !SetWindowDisplayAffinity(g_hwnd, secure ? 0x11 : WDA_NONE) && secure) {
         SetWindowDisplayAffinity(g_hwnd, WDA_MONITOR);
     }
+}
+
+void window_set_cursor_type(int type) {
+    if (g_hwnd) PostMessageW(g_hwnd, kMsgCursor, 0, type);
+}
+
+void window_set_cursor_bitmap(const uint32_t* argb, int w, int h, int hot_x, int hot_y) {
+    if (!g_hwnd || !argb || w <= 0 || h <= 0) return;
+    BITMAPV5HEADER bi{};
+    bi.bV5Size = sizeof bi;
+    bi.bV5Width = w;
+    bi.bV5Height = -h;  // top row first
+    bi.bV5Planes = 1;
+    bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask = 0x00FF0000;
+    bi.bV5GreenMask = 0x0000FF00;
+    bi.bV5BlueMask = 0x000000FF;
+    bi.bV5AlphaMask = 0xFF000000;
+    void* bits = nullptr;
+    HDC dc = GetDC(nullptr);
+    HBITMAP color = CreateDIBSection(dc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, dc);
+    HBITMAP mask = CreateBitmap(w, h, 1, 1, nullptr);  // not read: the picture has alpha
+    if (color && mask) {
+        std::memcpy(bits, argb, static_cast<size_t>(w) * h * 4);
+        ICONINFO ii{};
+        ii.fIcon = FALSE;
+        ii.xHotspot = static_cast<DWORD>(std::clamp(hot_x, 0, w - 1));
+        ii.yHotspot = static_cast<DWORD>(std::clamp(hot_y, 0, h - 1));
+        ii.hbmMask = mask;
+        ii.hbmColor = color;
+        HICON cursor = CreateIconIndirect(&ii);
+        if (cursor && !PostMessageW(g_hwnd, kMsgCursor, 1, reinterpret_cast<LPARAM>(cursor))) DestroyCursor(cursor);
+    }
+    if (color) DeleteObject(color);
+    if (mask) DeleteObject(mask);
 }
 
 int android_key_code(unsigned vk, wchar_t ch) {

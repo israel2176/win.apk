@@ -289,6 +289,20 @@ public final class AospWindows {
             System.err.println(TAG + "FLAG_SECURE not mirrored on the host window: " + t);
         }
     }
+
+    /** FLAG_KEEP_SCREEN_ON (RootWindowContainer's mHoldScreenWindow): while a shown window of the app has it,
+     *  the PC's display stays on. ViewRootImpl sets the flag for a view's setKeepScreenOn too. */
+    static synchronized void keepScreenOnChanged() {
+        boolean on = false;
+        for (Win w : sWindows.values()) {
+            if (w.visible && w.attrs != null
+                    && (w.attrs.flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) {
+                on = true;
+                break;
+            }
+        }
+        com.macapk.loader.HostWakeLocks.windowKeepsScreenOn(on);
+    }
     static final Map<android.os.IBinder, Win> sWindows = new ConcurrentHashMap<>();
 
     /** The windows a screen reader reads (com.macapk.loader.HostAccessibility), bottom to top as
@@ -403,6 +417,7 @@ public final class AospWindows {
             System.err.println(TAG + "window removed: " + w.attrs.getTitle());
             if (w.surface != null) { Compositor.detach(w); w.surface.release(); }
             secureChanged();
+            keepScreenOnChanged();
             // What was under it shows again.
             main().post(() -> { insetsChanged(); Compositor.compose(); });
         }
@@ -466,6 +481,7 @@ public final class AospWindows {
             boolean wasVisible = w.visible;
             w.visible = viewVisibility == android.view.View.VISIBLE;
             secureChanged();
+            keepScreenOnChanged();
             if (w.visible && (outSurfaceControl != null || w.surface != null)) {
                 // The layer's size: WindowLayout.computeSurfaceSize, the frame and the surface insets
                 // (a floating window's room for its shadow).

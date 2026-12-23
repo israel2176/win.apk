@@ -163,10 +163,22 @@ public class AospAppLifecycleTest {
         System.out.println("  " + s);
     }
 
+    /** android:appComponentFactory: gives the loader the app runs on, before anything of the app is made. */
+    public static class Factory extends android.app.AppComponentFactory {
+        static ClassLoader given;
+        static int calls;
+
+        @Override public ClassLoader instantiateClassLoader(ClassLoader cl, ApplicationInfo info) {
+            calls++;
+            return given = new ClassLoader(cl) {};
+        }
+    }
+
     public static class App extends Application {
         @Override public void onCreate() {
             super.onCreate();
             note("App.onCreate");
+            note("the app's class loader is its factory's: " + (Factory.calls == 1 && getClassLoader() == Factory.given));
             prov.add("App.onCreate");
             slices.add("App.onCreate");
             // ActivityThread's mH and its Handler.mCallback, set by reflection as apps do (AliExpress
@@ -444,7 +456,7 @@ public class AospAppLifecycleTest {
     }
 
     static final List<String> EXPECTED = List.of(
-            "App.onCreate",
+            "App.onCreate", "the app's class loader is its factory's: true",
             "First.onCreate", "First.onStart", "First.onResume",
             "First: getApplication() is App: true",
             "First.onPause",
@@ -471,6 +483,7 @@ public class AospAppLifecycleTest {
 
     public static void main(String[] args) throws Exception {
         ApplicationInfo ai = setUp(MANIFEST, App.class.getName());
+        ai.appComponentFactory = Factory.class.getName();
         String apk = ai.sourceDir;
 
         Map<String, ActivityInfo> activities = Map.of(

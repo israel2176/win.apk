@@ -23,6 +23,8 @@
 //
 // Prints ALL PASSED and exits 0 when every check passes.
 
+import dalvik.system.DexFile;
+import dalvik.system.InMemoryDexClassLoader;
 import dalvik.system.PathClassLoader;
 
 import java.lang.reflect.Array;
@@ -190,7 +192,62 @@ public final class InMemoryDexElementsTest {
             check("a class no element has is not found", true, null);
         }
 
+        // Yango's protector: the elements of an InMemoryDexClassLoader moved into the app loader's list.
+        ClassLoader top = InMemoryDexElementsTest.class.getClassLoader();
+        // Where the loader keeps its converted classes, as Boot sets it.
+        dalvik.system.VMRuntime.setProcessDataDirectory(
+                java.nio.file.Files.createTempDirectory("inmemory-dex-test").toString());
+        Object moved = dexElementsField.get(pathListField.get(new InMemoryDexClassLoader(
+                new ByteBuffer[] {direct(first, first.length), direct(second, second.length)}, top)));
+        PathClassLoader app = new PathClassLoader("", top);
+        dexElementsField.set(pathListField.get(app), moved);
+        for (String name : new String[] {"winapk.test.Injected", "winapk.test.Restored"}) {
+            Class<?> c = null;
+            try {
+                c = app.loadClass(name);
+            } catch (ClassNotFoundException missing) {
+                // reported below
+            }
+            check("an InMemoryDexClassLoader's element gives " + name + " to the loader it is moved to",
+                  c != null && c.getClassLoader() == app, c);
+        }
+        dexFile = Array.getLength(moved) == 0 ? null : dexFileField.get(Array.get(moved, 0));
+        listed = dexFile == null ? List.of() : java.util.Collections.list(((DexFile) dexFile).entries());
+        check("its DexFile lists the classes", listed.contains("winapk.test.Injected")
+              && listed.contains("winapk.test.Restored"), listed);
+
+        // Every element of a file with DEX code has a DexFile with a cookie, which SecNeo's packer reads
+        // through JNI with no null check; a file without (a resource-only split) has none.
+        java.io.File apk = java.io.File.createTempFile("winapk-elements", ".apk");
+        java.io.File split = java.io.File.createTempFile("winapk-elements", "-split.apk");
+        zip(apk, "classes.dex", first);
+        zip(split, "resources.arsc", new byte[4]);
+        PathClassLoader own = new AppLike(java.util.Arrays.asList(apk.getPath(), split.getPath()), top);
+        Object els = dexElementsField.get(pathListField.get(own));
+        check("the app loader's elements are its APKs", Array.getLength(els) == 2, Array.getLength(els));
+        DexFile base = (DexFile) dexFileField.get(Array.get(els, 0));
+        java.lang.reflect.Field mCookie = DexFile.class.getDeclaredField("mCookie");
+        mCookie.setAccessible(true);
+        check("base.apk's element has a DexFile named after it, with a cookie", base != null
+              && apk.getPath().equals(base.getName()) && mCookie.get(base) != null, base);
+        check("a split without code has no DexFile", dexFileField.get(Array.get(els, 1)) == null, null);
+        apk.delete();
+        split.delete();
+
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    /** A loader made as the app's own is: code paths, its classes elsewhere (AppClassLoader). */
+    private static final class AppLike extends PathClassLoader {
+        AppLike(List<String> codePaths, ClassLoader parent) { super(new java.net.URL[0], codePaths, parent); }
+    }
+
+    private static void zip(java.io.File f, String entry, byte[] bytes) throws java.io.IOException {
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(f))) {
+            z.putNextEntry(new java.util.zip.ZipEntry(entry));
+            z.write(bytes);
+            z.closeEntry();
+        }
     }
 }
