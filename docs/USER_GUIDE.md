@@ -263,10 +263,11 @@ Win.apk is in Hebrew):
   **Wiz isn't responding** appears over its window, with **Close app**, which
   ends it, and **Wait** (also Enter and Esc), which leaves it running; if it
   still does not respond, the next input asks again five seconds on. The same
-  question comes over the starting window when you click it or press a key
-  and the app has not drawn five seconds later (not while Win.apk converts
-  the app's code, which a phone does when it installs the app). An app that never draws and
-  is given no input keeps its starting window, with **Still starting**,
+  question comes over the starting window when you press a key and the app
+  has not drawn five seconds later (not while Win.apk converts the app's
+  code, which a phone does when it installs the app); a click on the starting
+  window does nothing, as on a phone. An app that never draws and is given no
+  key keeps its starting window, with **Still starting**,
   until you close it.
 
 Win.apk keeps the Java classes every app loads (the JDK's and the Android

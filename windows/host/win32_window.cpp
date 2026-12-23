@@ -92,6 +92,7 @@ HWND start_window_requested() {
 
 HANDLE g_ready_event = nullptr;  // the launcher's (take_launcher_ready_event)
 std::atomic<bool> g_ready_signalled{false};
+std::atomic<bool> g_presented{false};  // a frame reached the window, shown or not yet
 WindowInput* g_input = nullptr;
 int g_phone_w = 360, g_phone_h = 640;  // the phone, in dp: the app's display size
 SIZE g_surface{};                      // the size, in pixels, the app is asked to draw at (its surface)
@@ -1583,6 +1584,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (!IsWindowVisible(hwnd)) {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
+            if (g_presented) signal_launcher_ready();
             return 0;
         }
         case kMsgShowState:
@@ -2369,6 +2371,10 @@ void window_gpu_presented(bool first) {
     HWND hwnd = g_hwnd;
     if (!hwnd) return;
     uia::note_frame();
+    // Marked before the window is asked for, and the window shown before the mark is asked for
+    // (kMsgShow): whichever comes second tells the launcher. An app that draws once and then rests
+    // may have drawn before its window was shown.
+    g_presented = true;
     if (IsWindowVisible(hwnd)) signal_launcher_ready();
     if (first && GetEnvironmentVariableW(L"WINAPK_TEST_RESIZE", nullptr, 0) > 0) {
         PostMessageW(hwnd, kMsgTestResize, 0, 0);

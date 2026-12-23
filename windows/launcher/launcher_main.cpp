@@ -10712,9 +10712,10 @@ struct Splash {
     Targets targets;
     int hot = 0;
     bool tracking = false;
-    // Input given to the app while it has no window (a key, a click on its starting window): when, and
-    // whether its "isn't responding" question is on show. InputDispatcher holds such input for the app
-    // that is starting and, five seconds on, reports it not responding ("does not have a focused window").
+    // A key given to the app while it has no window: when, and whether its "isn't responding" question
+    // is on show. InputDispatcher holds a key for the app that is starting and, five seconds on, reports
+    // it not responding ("does not have a focused window"). A click is not held: Android's starting
+    // window is FLAG_NOT_TOUCHABLE, and a touch with no window under it to take it is dropped.
     ULONGLONG input_at = 0;
     bool asking = false;
 };
@@ -10929,9 +10930,6 @@ LRESULT CALLBACK splash_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             break;
-        case WM_LBUTTONDOWN:  // a click on the app's starting window is input for the app
-            if (!s->failed && !s->phase && !s->input_at) s->input_at = GetTickCount64();
-            return 0;
         case WM_LBUTTONUP: splash_action(*s, find_target(s->targets, lp)); return 0;
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) splash_action(*s, s->failed ? kSplashClose : kSplashCancel);

@@ -1389,7 +1389,7 @@ with its protection).
    a native fault, `abort()`) gets Android's crash dialog instead, before or
    after the window came up (`show_crash_dialog`: "has stopped", or "keeps
    stopping" within a minute of the last, App info, Close app, those two
-   links). Input given to the starting window (a click, a key) that the app
+   links). A key given to the starting window that the app
    has not shown a window for five seconds on asks "isn't responding", Close
    app or Wait (InputDispatcher's no-focused-window ANR).
 2. The runtime takes a named mutex keyed on the app's data folder. If another
