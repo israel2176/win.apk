@@ -45,6 +45,11 @@ public class PathClassLoader extends BaseDexClassLoader {
         super(urls, parent);
     }
 
+    /** The app's own loader: see BaseDexClassLoader's. */
+    protected PathClassLoader(java.net.URL[] urls, java.util.List<String> codePaths, ClassLoader parent) {
+        super(urls, codePaths, parent);
+    }
+
     /** AOSP: dexPath is a colon-separated list of .jar/.apk/.dex code paths;
      *  parent is the delegation parent. Real .dex/.apk entries are converted to
      *  JVM bytecode via BaseDexClassLoader's buildUrls path; class-file jars are

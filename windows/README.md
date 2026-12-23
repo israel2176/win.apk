@@ -2289,7 +2289,11 @@ every such change is listed here:
 - `runtime/java/dalvik/system/DexPathList.java`, `DexFile.java`,
   `BaseDexClassLoader.java`, `LazyDexSource.java`: AOSP's
   `DexPathList.makeInMemoryDexElements`, `Element` with its `DexFile`,
-  `dexElements` as AOSP's `Element[]`, and a loader's `findClass` asking the
+  `dexElements` as AOSP's `Element[]`, each element of a file with DEX code with
+  its `DexFile` and cookie (the app loader's are its installed APKs, by their
+  Android names, through `PathClassLoader.java` and `AppClassLoader.java`:
+  SecNeo's packer reads `base.apk`'s cookie through JNI, NIIMBOT, issue #433),
+  and a loader's `findClass` asking the
   elements put into it, as ART's `pathList.findClass`; a `DexFile` over
   `ByteBuffer`s reads them at its first class and converts class by class;
   `DexFile`'s `mCookie`, `mInternalCookie`, `mFileName`, `getClassNameList`
