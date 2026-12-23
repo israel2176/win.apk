@@ -259,4 +259,33 @@ inline void remove_older_than(const lib_fs::path& dir, std::chrono::hours age) {
     for (const lib_fs::path& p : old) lib_fs::remove_all(p, ec);
 }
 
+// A name as one folder's name: nothing in it may lead elsewhere.
+inline bool is_folder_name(const lib_fs::path& name) {
+    return !name.empty() && name == name.filename() && name != "." && name != "..";
+}
+
+// Where the app `name` of the library, the package `pkg`, keeps what it saves, under the Android filesystem
+// `android`: its data folder, which the runtime names after the library's name (runtime_main.cpp, winapk.data.dir)
+// and the app sees as /data/user/0/<package>, its device-protected one, and its folders in shared storage. The obb
+// folder only for an uninstall: installd's clear_app_data leaves it ("those are only removed on app uninstall").
+inline std::vector<lib_fs::path> data_folders(const lib_fs::path& android, const lib_fs::path& name,
+                                              const lib_fs::path& pkg, bool uninstall) {
+    if (!is_folder_name(name) || !is_folder_name(pkg)) return {};
+    const lib_fs::path shared = android / "sdcard" / "Android";
+    std::vector<lib_fs::path> out = {android / "data" / "data" / name, android / "data" / "user_de" / "0" / pkg,
+                                     shared / "data" / pkg, shared / "media" / pkg};
+    if (uninstall) out.push_back(shared / "obb" / pkg);
+    return out;
+}
+
+// The caches in them, which "Clear cache" empties (PackageManagerService.deleteApplicationCacheFilesAsUser:
+// cache and code_cache of both data folders, cache in shared storage).
+inline std::vector<lib_fs::path> cache_folders(const lib_fs::path& android, const lib_fs::path& name,
+                                               const lib_fs::path& pkg) {
+    if (!is_folder_name(name) || !is_folder_name(pkg)) return {};
+    const lib_fs::path ce = android / "data" / "data" / name, de = android / "data" / "user_de" / "0" / pkg;
+    return {ce / "cache", ce / "code_cache", de / "cache", de / "code_cache",
+            android / "sdcard" / "Android" / "data" / pkg / "cache"};
+}
+
 }  // namespace winapk::launcher

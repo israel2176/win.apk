@@ -426,6 +426,23 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Settings", L"הגדרות"},
         {L"Installed", L"הותקנה"},
         {L"Storage", L"אחסון"},
+        {L"User data  ·  {0}", L"נתוני משתמש  ·  {0}"},
+        {L"What the app saved: accounts, files and settings.", L"מה שהאפליקציה שמרה: חשבונות, קבצים והגדרות."},
+        {L"Close {0} first, then try again.", L"סגרו את {0}, ואז נסו שוב."},
+        {L"Clear storage…", L"ניקוי נתונים…"},
+        {L"Clear storage", L"ניקוי נתונים"},
+        {L"Cache  ·  {0}", L"מטמון  ·  {0}"},
+        {L"Temporary files. The app makes them again when it needs them.",
+         L"קבצים זמניים. האפליקציה יוצרת אותם מחדש כשהיא צריכה."},
+        {L"Clear cache", L"ניקוי מטמון"},
+        {L"The cache of {0} was cleared.", L"המטמון של {0} נוקה."},
+        {L"Clear the storage of {0}?", L"לנקות את הנתונים של {0}?"},
+        {L"Everything the app saved, including accounts, files and settings, is deleted for good.",
+         L"כל מה שהאפליקציה שמרה, כולל חשבונות, קבצים והגדרות, יימחק לצמיתות."},
+        {L"Not everything {0} saved could be deleted: a file of it is in use. Try again in a moment.",
+         L"לא היה אפשר למחוק את כל מה ש-{0} שמרה: קובץ שלה נמצא בשימוש. נסו שוב בעוד רגע."},
+        {L"The storage of {0} was cleared. It opens as if it was just installed.",
+         L"הנתונים של {0} נוקו. היא תיפתח כאילו הותקנה עכשיו."},
         {L"Show", L"הצגה"},
         {L"Open", L"פתיחה"},
         {L"Desktop shortcut", L"קיצור דרך בשולחן העבודה"},
@@ -5502,6 +5519,7 @@ void open_shortcut_app(const fs::path& apk, const std::wstring& url = L"") {
 }
 
 void appops_forget(const std::string& pkg);
+void appops_reset_runtime(const std::string& pkg);
 std::vector<std::string> package_of(const std::wstring& name);
 namespace appops {
 bool stop_runtime_of(const fs::path& apk, DWORD wait_ms = 0);
@@ -5571,22 +5589,79 @@ void remove_app_files(const std::wstring& name) {
     }
 }
 
-// What the app saved, as Android's "Clear storage" and uninstall take it: its data folder
-// (android\data\data\<package>, and the <package>_<version> folders older runs made), its
-// device-protected storage (android\data\user_de\0\<package>) and its folders in shared storage
-// (Android\data and Android\obb).
-void remove_app_data(const std::string& pkg) {
-    if (pkg.empty() || pkg.find_first_of("/\\:") != std::string::npos || pkg == "." || pkg == "..") return;
-    const std::wstring p = utf8_to_wide(pkg);
+// What the app saved, as Android's uninstall takes it (library_files.h, data_folders), and the
+// <package> and <package>_<version> data folders older runs made.
+void remove_app_data(const std::wstring& name, const std::string& pkg) {
     const fs::path android = data_dir() / L"android";
-    remove_tree(android / L"data" / L"data" / p);
-    remove_tree(android / L"data" / L"user_de" / L"0" / p);
+    const std::vector<fs::path> dirs = winapk::launcher::data_folders(android, name, pkg, true);
+    if (dirs.empty()) return;
+    for (const fs::path& d : dirs) remove_tree(d);
+    remove_tree(android / L"data" / L"data" / utf8_to_wide(pkg));
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(android / L"data" / L"data", ec)) {
-        if (e.path().filename().wstring().rfind(p + L"_", 0) == 0) remove_tree(e.path());
+        if (e.path().filename().wstring().rfind(utf8_to_wide(pkg) + L"_", 0) == 0) remove_tree(e.path());
     }
-    remove_tree(android / L"sdcard" / L"Android" / L"data" / p);
-    remove_tree(android / L"sdcard" / L"Android" / L"obb" / p);
+}
+
+// App details > Storage: what the app saved and its caches, in bytes (the caches are not in `data`, as in
+// Android's "User data" and "Cache").
+struct SavedSizes {
+    uintmax_t data = 0, cache = 0;
+    bool running = false;  // whether the app ran when they were taken
+};
+
+SavedSizes saved_sizes(const std::wstring& name, const std::string& pkg) {
+    const fs::path android = data_dir() / L"android";
+    SavedSizes s;
+    s.running = app_is_running(name);
+    for (const fs::path& d : winapk::launcher::cache_folders(android, name, pkg)) s.cache += folder_size(d);
+    for (const fs::path& d : winapk::launcher::data_folders(android, name, pkg, false)) s.data += folder_size(d);
+    s.data -= (std::min)(s.data, s.cache);
+    return s;
+}
+
+// Empties folders and leaves them, as installd does; a file in use stays.
+void empty_folders(const std::vector<fs::path>& dirs) {
+    for (const fs::path& d : dirs) {
+        std::error_code ec;
+        std::vector<fs::path> inside;
+        for (const auto& e : fs::directory_iterator(d, ec)) inside.push_back(e.path());
+        for (const fs::path& p : inside) remove_tree(p);
+    }
+}
+
+// Android's "Clear cache": the app may be running, and nothing is asked.
+void clear_cache(const App& a, const std::string& pkg) {
+    empty_folders(winapk::launcher::cache_folders(data_dir() / L"android", a.name, pkg));
+    info(fmt(L"The cache of {0} was cleared.", {a.label}), kSuccess);
+}
+
+// Android's "Clear storage" (ActivityManagerService.clearApplicationUserData): the app is stopped, what it saved is
+// deleted, and it asks for its permissions again. False when the user said no.
+bool clear_storage(const App& a, const std::string& pkg) {
+    if (!confirm(fmt(L"Clear the storage of {0}?", {a.label}),
+                 tr(L"Everything the app saved, including accounts, files and settings, is deleted for good."),
+                 tr(L"Clear storage"))) {
+        return false;
+    }
+    for (const App& other : library()) {  // every copy of the package shares its folders in shared storage
+        const std::vector<std::string> p = package_of(other.name);
+        if (p.empty() || p[0] != pkg) continue;
+        force_stop(other);
+        if (app_running(other.name)) {  // its files would come back, or be left half there
+            info(fmt(L"Close {0} first, then try again.", {other.label}), kError);
+            return false;
+        }
+    }
+    empty_folders(winapk::launcher::data_folders(data_dir() / L"android", a.name, pkg, false));
+    appops_reset_runtime(pkg);
+    if (saved_sizes(a.name, pkg).data > 0) {
+        info(fmt(L"Not everything {0} saved could be deleted: a file of it is in use. Try again in a moment.",
+                 {a.label}), kError);
+    } else {
+        info(fmt(L"The storage of {0} was cleared. It opens as if it was just installed.", {a.label}), kSuccess);
+    }
+    return true;
 }
 
 // Asks before removing: Remove, with a box for what the app saved (off: it stays, so
@@ -5633,7 +5708,7 @@ bool remove_app(const App& app, bool ask, bool with_data = false) {
             other = other || (!p.empty() && p[0] == pkg[0]);
         }
         if (!other) appops_forget(pkg[0]);
-        if (!other && with_data) remove_app_data(pkg[0]);
+        if (!other && with_data) remove_app_data(copy.name, pkg[0]);
     }
     remove_app_shortcuts(copy);
     winapk::url_schemes::take_away(copy.apk.wstring());
@@ -8748,6 +8823,7 @@ void show_info(const App& app) {
     const std::wstring apk_size = format_bytes(fs::file_size(a.apk, ec) + (has_splits ? folder_size(splits) : 0));
     const std::wstring files_size = format_bytes(folder_size(app_dir(a.name)));
     const std::vector<std::string> pkg = package_of(a.name);
+    const auto saved = std::make_shared<SavedSizes>(pkg.empty() ? SavedSizes{} : saved_sizes(a.name, pkg[0]));
     Page p;
     p.app = a.name;
     p.title = a.label;
@@ -8755,7 +8831,7 @@ void show_info(const App& app) {
     p.sub += pkg.empty() ? a.name : utf8_to_wide(pkg[0]);
     p.back = true;
     p.from = kLibraryView;
-    p.build = [a, apk_size, has_splits, files_size] {
+    p.build = [a, apk_size, has_splits, files_size, pkg, saved] {
         std::vector<Section> out;
         // The orientation the app opens in: what its manifest fixes, or the user's choice for it over the settings'.
         std::vector<Row> window;
@@ -8868,8 +8944,8 @@ void show_info(const App& app) {
             }
             out.push_back({tr(L"Troubleshooting"), std::move(trouble), L""});
         }
-        out.push_back({tr(L"Storage"),
-                       {button_row(fmt(has_splits ? L"The app's files  ·  {0}" : L"The app's file  ·  {0}",
+        std::vector<Row> storage = {
+                        button_row(fmt(has_splits ? L"The app's files  ·  {0}" : L"The app's file  ·  {0}",
                                        {apk_size}),
                                    a.apk.wstring(), tr(L"Show"),
                                    [a] { show_in_explorer(a.apk); }),
@@ -8877,8 +8953,31 @@ void show_info(const App& app) {
                                    fmt(L"What Win.apk prepared to run the app: {0}",  // a path reads left to right
                                        {g_rtl ? L"\x200E" + app_dir(a.name).wstring() + L"\x200E"
                                               : app_dir(a.name).wstring()}),
-                                   tr(L"Open"), [a] { open_path(app_dir(a.name)); })},
-                       L""});
+                                   tr(L"Open"), [a] { open_path(app_dir(a.name)); })};
+        if (!pkg.empty()) {
+            // The page is built again when the app starts or stops (refresh_running): what it saved has changed.
+            if (app_is_running(a.name) != saved->running) *saved = saved_sizes(a.name, pkg[0]);
+            Row data = button_row(fmt(L"User data  ·  {0}", {format_bytes(saved->data)}),
+                                  tr(L"What the app saved: accounts, files and settings."), tr(L"Clear storage…"),
+                                  [a, pkg, saved] {
+                                      if (!clear_storage(a, pkg[0])) return;
+                                      *saved = saved_sizes(a.name, pkg[0]);
+                                      rebuild_page();
+                                  }, true);
+            Row cache = button_row(fmt(L"Cache  ·  {0}", {format_bytes(saved->cache)}),
+                                   tr(L"Temporary files. The app makes them again when it needs them."),
+                                   tr(L"Clear cache"), [a, pkg, saved] {
+                                       clear_cache(a, pkg[0]);
+                                       *saved = saved_sizes(a.name, pkg[0]);
+                                       rebuild_page();
+                                   });
+            // Nothing to clear; a running app may have saved something since.
+            data.disabled = !saved->running && saved->data + saved->cache == 0;
+            cache.disabled = !saved->running && saved->cache == 0;
+            storage.push_back(data);
+            storage.push_back(cache);
+        }
+        out.push_back({tr(L"Storage"), std::move(storage), L""});
         std::vector<Row> manage;
         if (app_is_running(a.name)) {  // the page is built again when that changes (refresh_running)
             manage.push_back(button_row(tr(L"Stop"), tr(L"If you force stop the app, it may misbehave."),
@@ -13370,6 +13469,23 @@ bool record(const Identity& id, const std::map<std::string, std::string>& perms,
 
 // Removes every grant of `pkg` (the app left the library: a reinstall starts
 // with none, as AOSP clears app-ops on uninstall).
+// The package's runtime permissions are asked again (PermissionManagerService.resetRuntimePermissions, which
+// clearing an app's data does); its special access stays.
+void reset_runtime(const std::string& pkg) {
+    std::error_code ec;
+    if (pkg.empty() || !fs::exists(store_file(), ec)) return;
+    Lock lock(2000);
+    if (!lock.held) return;
+    Store s = read_store();
+    bool changed = false;
+    for (auto& [key, e] : s) {
+        if (e.package != pkg || e.perms.empty()) continue;
+        e.perms.clear();
+        changed = true;
+    }
+    if (changed) write_store(s);
+}
+
 void forget(const std::string& pkg) {
     std::error_code ec;
     if (pkg.empty() || !fs::exists(store_file(), ec)) return;
@@ -14371,6 +14487,7 @@ int camera_source(bool webcam) {
 }  // namespace appops
 
 void appops_forget(const std::string& pkg) { appops::forget(pkg); }
+void appops_reset_runtime(const std::string& pkg) { appops::reset_runtime(pkg); }
 
 // The Get Info sheet's permissions: each grant as a switch, and a reset that
 // forgets them all, so the app asks again.
