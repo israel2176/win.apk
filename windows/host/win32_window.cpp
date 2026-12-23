@@ -158,6 +158,7 @@ struct Plan {
     // when it is taken out of it (the scale of a start that is not maximized).
     bool maximized = false;
     float normal = 1.0f;
+    SIZE client{};  // that window's client area, in pixels
 };
 Plan g_plan;
 // px per dp the window shows the phone at on the launch monitor: the frames'
@@ -203,7 +204,7 @@ int g_normal_w = 0, g_normal_h = 0;  // the phone, in dp, in the window when it 
 bool g_start_maximized = false;
 // The window opens maximized and has not been yet: the sizes it passes through
 // on the way are not the app's.
-bool g_awaiting_maximize = false;
+std::atomic<bool> g_awaiting_maximize{false};
 
 // px per dp a maximized window shows the phone at in a box of bw by bh pixels.
 float zoomed_scale(int bw, int bh, float normal) {
@@ -430,6 +431,28 @@ constexpr int kMinDp = 220;
 // app's re-layout (paint); 0 when the app has drawn at the current size.
 ULONGLONG g_followed_at = 0;
 
+// The app's display in a box of bw by bh pixels that shows the phone at `shown` px per dp, its
+// surface at `surface_scale` px per dp.
+WindowDisplay display_in_box(int bw, int bh, float shown, float surface_scale) {
+    const float per_dp = g_live_density ? surface_scale : shown;
+    const double ratio = static_cast<double>(surface_scale) / static_cast<double>(per_dp);
+    WindowDisplay d;
+    d.w_px = static_cast<int>(std::lround(bw * ratio));
+    d.h_px = static_cast<int>(std::lround(bh * ratio));
+    d.w_dp = static_cast<int>(std::lround(bw / per_dp));
+    d.h_dp = static_cast<int>(std::lround(bh / per_dp));
+    if (d.w_dp < kMinDp) {
+        d.w_dp = kMinDp;
+        d.w_px = client_px(kMinDp, surface_scale);
+    }
+    if (d.h_dp < kMinDp) {
+        d.h_dp = kMinDp;
+        d.h_px = client_px(kMinDp, surface_scale);
+    }
+    d.density_dpi = static_cast<int>(std::lround(surface_scale * 160.0f));
+    return d;
+}
+
 // The app follows the box the client area gives it. True when the size
 // changed.
 bool follow_client(HWND hwnd) {
@@ -449,19 +472,7 @@ bool follow_client(HWND hwnd) {
     const bool turned = IsZoomed(hwnd) && !g_embed_parent;
     const float shown = turned ? zoomed_scale(bw, bh, g_shown_scale) : g_shown_scale;
     if (g_live_density) g_surface_scale = static_cast<float>(window_density_dpi(shown)) / 160.0f;
-    const float per_dp = g_live_density ? g_surface_scale : shown;
-    const double ratio = static_cast<double>(g_surface_scale) / static_cast<double>(per_dp);
-    int pw = static_cast<int>(std::lround(bw * ratio)), ph = static_cast<int>(std::lround(bh * ratio));
-    int w = static_cast<int>(std::lround(bw / per_dp)), h = static_cast<int>(std::lround(bh / per_dp));
-    if (w < kMinDp) {
-        w = kMinDp;
-        pw = client_px(kMinDp, g_surface_scale);
-    }
-    if (h < kMinDp) {
-        h = kMinDp;
-        ph = client_px(kMinDp, g_surface_scale);
-    }
-    const int dpi = static_cast<int>(std::lround(g_surface_scale * 160.0f));
+    const auto [w, h, pw, ph, dpi] = display_in_box(bw, bh, shown, g_surface_scale);
     if (pw == g_surface.cx && ph == g_surface.cy && w == g_phone_w && h == g_phone_h && dpi == g_density_dpi) {
         return false;
     }
@@ -1818,6 +1829,7 @@ float window_plan(int phone_w, int phone_h) {
         if (cw > 0 && ch > 0) {
             g_plan.normal = g_plan.scale;
             g_plan.maximized = true;
+            g_plan.client = SIZE{cw, ch};
             g_plan.scale = static_cast<float>(std::min(cw, ch)) / static_cast<float>(std::min(phone_w, phone_h));
         }
     }
@@ -2154,6 +2166,14 @@ void window_set_phone_size(int phone_w, int phone_h) {
 }
 
 void window_set_orientation_lock(int lock) { g_orientation_lock = lock; }
+
+bool window_maximized_display(int phone_w, int phone_h, WindowDisplay* display) {
+    if (!g_hwnd || !g_awaiting_maximize || !g_live_density) return false;
+    const AppBox box = window_app_box(g_plan.client.cx, g_plan.client.cy, phone_w, phone_h, g_orientation_lock);
+    const float shown = zoomed_scale(box.w, box.h, g_plan.normal);
+    *display = display_in_box(box.w, box.h, shown, static_cast<float>(window_density_dpi(shown)) / 160.0f);
+    return true;
+}
 
 void window_text_client(TextInputClient* client) { g_text_client.store(client); }
 
