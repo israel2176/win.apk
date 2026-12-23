@@ -3163,6 +3163,12 @@ every such change is listed here:
   `android.graphics.pdf.PdfRenderer` exists and refuses a document with an
   `IOException` (there is no PDF engine yet), where 27 of the apps met a
   missing class.
+- `runtime/java/com/macapk/dex/Translator.java` (`emitBulkFill`): a
+  fill-array-data payload of 256 elements or more is copied from string
+  constants, not stored element by element. One long payload was over the JVM's
+  65535 bytes of code by itself, which neither `MethodOutliner` nor
+  `MethodSplitter` can cut (Yango's 28 KB `byte[]`, #440).
+  `windows/test/java/com/macapk/dex/LargeArrayDataTest.java` (CI).
 - `runtime/java/com/macapk/dex/Translator.java` (`F_NEW_INSTANCE`): the label
   of an eagerly emitted `new` is recorded as owned by the writer it is marked
   in, as `labelFor`'s labels are. Without that `ownerOf()` answered the main

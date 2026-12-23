@@ -298,6 +298,18 @@ Not yet: the elements of a new `DexClassLoader`, or of
 `PathClassLoader` (a hot-fix framework's way): those elements name a path but
 carry no `DexFile` here, so their classes are not found.
 
+## Yandex protector (`libpacker.so`)
+
+Yango (#440). A content provider's `attachInfo`, before the app's own code,
+builds the packer from a 28 KB `byte[]` constant (one fill-array-data payload:
+the converter copies a long one from string constants, `emitBulkFill` in
+`runtime/java/com/macapk/dex/Translator.java`), writes it to
+`/data/user/0/<package>/cache/<random>.so` and hands that path to
+`Runtime.load` through a class of its own, so the ELF reaches the JDK's own
+loader: `load_library` (`windows/host/guest_libs.cpp`) opens the host file the
+Android path names. The library then gives 7 DEX buffers to an
+`InMemoryDexClassLoader`.
+
 ## NetEase (Yidun) `libnesec`
 
 Dreamehome 2.6.7.0 (`com.dreame.smartlife`, issue #182) is wrapped by it: the

@@ -969,6 +969,15 @@ jobs:
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bad-debug-info-test)" com.macapk.dex.BadDebugInfoTest \
             2>&1 | tee bad-debug-info-test.log
           grep -q "ALL PASSED" bad-debug-info-test.log
+      - name: Run the DEX converter's large array data test
+        run: |
+          # An array whose stores alone are over the JVM's 65535 bytes of code: Yango's 28 KB of bytes (#440).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/large-array-test windows/test/java/com/macapk/dex/LargeArrayDataTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/large-array-test)" com.macapk.dex.LargeArrayDataTest \
+            2>&1 | tee large-array-test.log
+          grep -q "ALL PASSED" large-array-test.log
       - name: Run the isolated splits DEX test
         run: |
           # An app with android:isolatedSplits="true" (Chrome): its feature splits' DEX stays out of the
