@@ -4578,14 +4578,15 @@ every such change is listed here:
 - `runtime/java/com/macapk/loader/UserVerificationBridge.java`: `available()` asks the host (`nativeBound`)
   instead of answering false, so `BiometricManager`, `BiometricPrompt`, `KeyguardManager.isDeviceSecure`, the
   confirm-credential screen (`DeviceCredentialHandler.java`, its comment) and the Keystore's keys that need the
-  user reach Windows Hello (`windows/host/native_user_verification.cpp`; what its answers mean,
-  `windows/host/user_verification.h`, `winapk-user-verification-test`). Every prompt used to end in
+  user reach the PC's fingerprint reader (`windows/host/fingerprint.h`, asked by `Win.apk.exe fingerprint`) and
+  Windows Hello, the screen lock (`windows/host/native_user_verification.cpp`; what their answers mean,
+  `windows/host/user_verification.h`, `winapk-user-verification-test`). `onNativeFailed` tells the app of each
+  finger that did not match (`BiometricPrompt.java`: `onAuthenticationFailed`). Every prompt used to end in
   "Host user verification is not enabled in this runtime". `android/hardware/biometrics/BiometricManager.java`:
   `Strings`' labels are Android's ("Use biometrics", "Use screen lock") instead of upstream's Touch ID and Mac
   password. `android/security/keystore/AndroidKeyStoreAuthPolicy.java`: a key with
   `setInvalidatedByBiometricEnrollment` (Android's default) is made and the flag kept for `KeyInfo`, instead of
-  refused, which refused nearly every biometric key; no enrollment change invalidates it (the Hello PIN, needed
-  to enroll, passes the prompt anyway).
+  refused, which refused nearly every biometric key; no enrollment change invalidates it.
 - `runtime/java/android/bluetooth/BluetoothGatt.java`: one callback per read, notification and descriptor read,
   the API 33 one, as Android 13+ calls it (its default in `BluetoothGattCallback` reaches the deprecated one): an
   app that overrides only `onCharacteristicRead(gatt, c, status)` or `onCharacteristicChanged(gatt, c)` used to get

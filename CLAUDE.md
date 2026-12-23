@@ -77,7 +77,7 @@ the content layer by `paint_page`, `open_page`; Settings > Updates is
 installed-apps registry, the install helper (`install`/`uninstall` verbs),
 permissions (`namespace appops`: the signed app-ops store and the
 `runtime-permission`, `special-access`, `app-details` questions the runtime asks
-through, and `wifi-connect`, Android's "Device to use with <app>" before the PC joins
+through, `fingerprint`, BiometricPrompt's dialog, which checks the finger itself (`host/fingerprint.h`), and `wifi-connect`, Android's "Device to use with <app>" before the PC joins
 a network for an app, upstream's macapk-installhelper verbs, drawn by `run_prompt`, for every
 dangerous group: `kGroupRows` must match
 `runtime/java/com/macapk/loader/RuntimePermissionGroups.java`; the details
