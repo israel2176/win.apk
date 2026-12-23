@@ -423,6 +423,45 @@ void proc_fd_links() {
     DeleteFileW(file.c_str());
 }
 
+// realpath, and readlink of a descriptor, answer with Android paths: the app's data by its package
+// whatever the folder's name, shared storage as /storage/emulated/0.
+void shown_paths() {
+    using Readlink = int64_t(WINAPK_GUEST_ABI*)(const char*, char*, size_t);
+    const auto g_open = shim<int (WINAPK_GUEST_ABI*)(const char*, int, unsigned)>("open");
+    const auto g_close = shim<int (WINAPK_GUEST_ABI*)(int)>("close");
+    const auto g_realpath = shim<char*(WINAPK_GUEST_ABI*)(const char*, char*)>("realpath");
+    const auto g_readlink = shim<Readlink>("readlink");
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring scratch = std::wstring(temp) + L"winapk-shown-paths-" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring dirs[] = {scratch, scratch + L"\\data", scratch + L"\\data\\data", scratch + L"\\data\\data\\My app",
+                                 scratch + L"\\data\\app", scratch + L"\\sdcard"};
+    for (const std::wstring& d : dirs) CreateDirectoryW(d.c_str(), nullptr);
+    char root[MAX_PATH * 3], data[MAX_PATH * 3];
+    WideCharToMultiByte(CP_UTF8, 0, scratch.c_str(), -1, root, sizeof root, nullptr, nullptr);
+    WideCharToMultiByte(CP_UTF8, 0, dirs[3].c_str(), -1, data, sizeof data, nullptr, nullptr);
+    winapk::set_android_root(root);
+    winapk::set_app_data("com.example.app", data);
+    const struct { const char *path, *real, *link; } cases[] = {
+        {"/data/user/0/com.example.app/a.db", "/data/user/0/com.example.app/a.db", "/data/data/com.example.app/a.db"},
+        {"/data/data/com.example.app/./b.db", "/data/data/com.example.app/b.db", "/data/data/com.example.app/b.db"},
+        {"/data/app/../app/base.apk", "/data/app/base.apk", "/data/app/base.apk"},
+        {"/sdcard/c.txt", "/storage/emulated/0/c.txt", "/storage/emulated/0/c.txt"},
+    };
+    for (const auto& c : cases) {
+        const int fd = g_open(c.path, 0101 /* O_WRONLY | O_CREAT */, 0600);
+        char real[4096] = "(null)", link[512] = {};
+        if (!g_realpath(c.path, real)) std::strcpy(real, "(null)");
+        const int64_t n = g_readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), link, sizeof link - 1);
+        if (fd >= 0) g_close(fd);
+        if (std::strcmp(real, c.real) != 0 || n < 0 || std::strcmp(link, c.link) != 0) {
+            ++g_failed;
+            std::fprintf(stderr, "FAIL %s: realpath %s, its descriptor's link %s\n", c.path, real, link);
+        }
+        DeleteFileW(host(c.path).c_str());
+    }
+    for (size_t i = std::size(dirs); i-- > 0;) RemoveDirectoryW(dirs[i].c_str());
+}
 
 // The process's program and linker (process_image.h): /proc/self/maps names them for Java code
 // too, at memory that holds their ELF header, and their files are there with the same bytes,
@@ -686,6 +725,7 @@ int main() {
     cpu_files();
     app_code_maps();
     proc_fd_links();
+    shown_paths();
     process_files();
 
     if (g_failed == 0) std::fprintf(stderr, "paths_test: all checks passed\n");

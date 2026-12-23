@@ -80,7 +80,7 @@ constexpr int kEPERM = 1, kENOENT = 2, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN
               kEACCES = 13, kEFAULT = 14, kEBUSY = 16, kEEXIST = 17, kENOTDIR = 20, kEISDIR = 21,
               kEINVAL = 22, kEMFILE = 24, kENOSPC = 28, kESPIPE = 29, kERANGE = 34, kEDEADLK = 35,
               kENAMETOOLONG = 36, kENOSYS = 38, kENOTEMPTY = 39, kETIMEDOUT = 110, kENOTSUP = 95, kESRCH = 3,
-              kECHILD = 10, kEXDEV = 18, kEMLINK = 31;
+              kECHILD = 10, kEXDEV = 18, kEMLINK = 31, kEOVERFLOW = 75;
 
 // ---- guest_heap.cpp: WINAPK_GUEST_HEAP=guard ---------------------------------------
 
@@ -148,6 +148,9 @@ void* signal_wait_event();
 
 // pthread.cpp: the Windows thread id behind a guest pthread_t (0 if null).
 uint32_t thread_id_of(const void* pthread);
+
+// UTF-8 as Bionic's 32-bit wchar_t text (locale.cpp); false with errno EILSEQ when it is not UTF-8.
+bool utf8_to_wide(const std::string& utf8, std::u32string* out);
 
 // strerror's text for a Linux errno value (string.cpp).
 const char* errno_text(int linux_errno);

@@ -34,6 +34,7 @@ struct Sink {
     char* buf = nullptr;     // bounded output, or nullptr
     size_t cap = 0;          // its size, including the terminator
     std::string* str = nullptr;
+    bool wide = false;       // the wide functions: `str` is UTF-8, counts and widths are in characters
     size_t total = 0;        // characters produced, written or not
 
     void put(const char* s, size_t n) {
@@ -42,7 +43,12 @@ struct Sink {
             const size_t room = cap - 1 - total;
             std::memcpy(buf + total, s, n < room ? n : room);
         }
-        total += n;
+        total += wide ? characters(s, n) : n;
+    }
+    static size_t characters(const char* utf8, size_t n) {
+        size_t c = 0;
+        for (size_t i = 0; i < n; ++i) c += (utf8[i] & 0xc0) != 0x80;
+        return c;
     }
     void finish() {
         if (buf && cap) buf[total < cap ? total : cap - 1] = '\0';
@@ -90,6 +96,27 @@ void emit(Sink& out, const std::string& spec, T value) {
     std::string big(static_cast<size_t>(n) + 1, '\0');
     std::snprintf(&big[0], big.size(), spec.c_str(), value);
     out.put(big.data(), static_cast<size_t>(n));
+}
+
+// Text (%s, %c, %m) in its field. The CRT pads by bytes, the wide functions by characters.
+void emit_text(Sink& out, const std::string& flags, const std::string& width, const std::string& text) {
+    if (!out.wide) return emit(out, "%" + flags + width + "s", text.c_str());
+    const size_t field = width.empty() ? 0 : std::strtoull(width.c_str(), nullptr, 10);
+    const size_t n = Sink::characters(text.data(), text.size());
+    const std::string pad(field > n ? field - n : 0, ' ');
+    const bool left = flags.find('-') != std::string::npos;
+    if (!left) out.put(pad.data(), pad.size());
+    out.put(text.data(), text.size());
+    if (left) out.put(pad.data(), pad.size());
+}
+
+// The first `n` characters of a string that need not end after them.
+std::string first_characters(const char* utf8, size_t n) {
+    const char* p = utf8;
+    for (; *p; ++p) {
+        if ((*p & 0xc0) != 0x80 && n-- == 0) break;
+    }
+    return std::string(utf8, p);
 }
 
 int format(Sink& out, const char* fmt, SysVVaList* va) {
@@ -182,7 +209,7 @@ int format(Sink& out, const char* fmt, SysVVaList* va) {
                 std::string s;
                 if (len == 3) put_utf8(&s, c);  // %lc: a 32-bit wint_t
                 else s.push_back(static_cast<char>(c));
-                emit(out, "%" + flags + width + "s", s.c_str());
+                emit_text(out, flags, width, s);
                 break;
             }
             case 's': {
@@ -197,7 +224,11 @@ int format(Sink& out, const char* fmt, SysVVaList* va) {
                         const size_t limit = has_precision ? std::strtoull(precision.c_str(), nullptr, 10) : SIZE_MAX;
                         for (size_t i = 0; i < limit && w[i]; ++i) put_utf8(&s, static_cast<uint32_t>(w[i]));
                     }
-                    emit(out, "%" + flags + width + "s", s.c_str());
+                    emit_text(out, flags, width, s);
+                } else if (out.wide) {
+                    // A multibyte string; the precision counts characters here too.
+                    const size_t limit = has_precision ? std::strtoull(precision.c_str(), nullptr, 10) : SIZE_MAX;
+                    emit_text(out, flags, width, first_characters(arg ? static_cast<const char*>(arg) : "(null)", limit));
                 } else {
                     emit(out, head + "s", arg ? static_cast<const char*>(arg) : "(null)");
                 }
@@ -229,7 +260,7 @@ int format(Sink& out, const char* fmt, SysVVaList* va) {
                 break;
             }
             case 'm': {
-                emit(out, "%" + flags + width + "s", errno_text(*guest_errno()));
+                emit_text(out, flags, width, errno_text(*guest_errno()));
                 break;
             }
             default:
@@ -258,6 +289,17 @@ std::string format_string(const char* fmt, SysVVaList* va) {
     return str;
 }
 
+// The wide functions: the same engine on the format in UTF-8. Returns the characters produced.
+int format_wide(std::string* utf8, const char32_t* fmt, SysVVaList* va) {
+    if (!fmt) return -1;
+    std::string narrow;
+    for (; *fmt; ++fmt) put_utf8(&narrow, static_cast<uint32_t>(*fmt));
+    Sink s;
+    s.str = utf8;
+    s.wide = true;
+    return format(s, narrow.c_str(), va);
+}
+
 [[noreturn]] void fortify_fail(const char* what) {
     std::fprintf(stderr, "[win.apk] guest FORTIFY: %s: prevented buffer overflow\n", what);
     std::fflush(stderr);
@@ -283,6 +325,34 @@ WINAPK_GUEST_ABI int g_vfprintf(void* file, const char* fmt, SysVVaList* va) {
     return file_write(file, s.data(), s.size()) == s.size() ? static_cast<int>(s.size()) : -1;
 }
 WINAPK_GUEST_ABI int g_vprintf(const char* fmt, SysVVaList* va) { return g_vfprintf(guest_stdout(), fmt, va); }
+// Bionic's vswprintf: unlike vsnprintf, a buffer too small is an error (EOVERFLOW), its
+// contents cut and terminated.
+WINAPK_GUEST_ABI int g_vswprintf(char32_t* buf, size_t n, const char32_t* fmt, SysVVaList* va) {
+    if (n == 0) {
+        *guest_errno() = kEINVAL;
+        return -1;
+    }
+    std::string utf8;
+    std::u32string text;
+    if (format_wide(&utf8, fmt, va) < 0 || !utf8_to_wide(utf8, &text)) {
+        buf[0] = 0;
+        return -1;
+    }
+    const size_t copied = text.size() < n ? text.size() : n - 1;
+    std::memcpy(buf, text.data(), copied * sizeof(char32_t));
+    buf[copied] = 0;
+    if (copied < text.size()) {
+        *guest_errno() = kEOVERFLOW;
+        return -1;
+    }
+    return static_cast<int>(copied);
+}
+WINAPK_GUEST_ABI int g_vfwprintf(void* file, const char32_t* fmt, SysVVaList* va) {
+    std::string utf8;
+    const int n = format_wide(&utf8, fmt, va);
+    return n >= 0 && file_write(file, utf8.data(), utf8.size()) == utf8.size() ? n : -1;
+}
+WINAPK_GUEST_ABI int g_vwprintf(const char32_t* fmt, SysVVaList* va) { return g_vfwprintf(guest_stdout(), fmt, va); }
 WINAPK_GUEST_ABI int g_vdprintf(int fd, const char* fmt, SysVVaList* va) {
     const std::string s = format_string(fmt, va);
     return fd_write(fd, s.data(), s.size()) < 0 ? -1 : static_cast<int>(s.size());
@@ -380,6 +450,11 @@ WINAPK_GUEST_ABI int h_sprintf(char* b, const char* fmt, SysVVaList* va) { retur
 WINAPK_GUEST_ABI int h_snprintf(char* b, size_t n, const char* fmt, SysVVaList* va) {
     return g_vsnprintf(b, n, fmt, va);
 }
+WINAPK_GUEST_ABI int h_swprintf(char32_t* b, size_t n, const char32_t* fmt, SysVVaList* va) {
+    return g_vswprintf(b, n, fmt, va);
+}
+WINAPK_GUEST_ABI int h_fwprintf(void* f, const char32_t* fmt, SysVVaList* va) { return g_vfwprintf(f, fmt, va); }
+WINAPK_GUEST_ABI int h_wprintf(const char32_t* fmt, SysVVaList* va) { return g_vwprintf(fmt, va); }
 WINAPK_GUEST_ABI int h_asprintf(char** o, const char* fmt, SysVVaList* va) { return g_vasprintf(o, fmt, va); }
 WINAPK_GUEST_ABI int h_sprintf_chk(char* b, int fl, size_t dn, const char* fmt, SysVVaList* va) {
     return g_vsprintf_chk(b, fl, dn, fmt, va);
@@ -424,6 +499,9 @@ ShimTable printf_symbols() {
             WINAPK_SHIM("vfprintf", g_vfprintf),
             WINAPK_SHIM("vprintf", g_vprintf),
             WINAPK_SHIM("vdprintf", g_vdprintf),
+            WINAPK_SHIM("vswprintf", g_vswprintf),
+            WINAPK_SHIM("vfwprintf", g_vfwprintf),
+            WINAPK_SHIM("vwprintf", g_vwprintf),
             WINAPK_SHIM("__vsprintf_chk", g_vsprintf_chk),
             WINAPK_SHIM("__vsnprintf_chk", g_vsnprintf_chk),
             WINAPK_SHIM("__android_log_vprint", g_android_log_vprint),
@@ -439,6 +517,9 @@ ShimTable printf_symbols() {
             {"sprintf", variadic(2, &h_sprintf)},
             {"snprintf", variadic(3, &h_snprintf)},
             {"asprintf", variadic(2, &h_asprintf)},
+            {"swprintf", variadic(3, &h_swprintf)},
+            {"fwprintf", variadic(2, &h_fwprintf)},
+            {"wprintf", variadic(1, &h_wprintf)},
             {"__sprintf_chk", variadic(4, &h_sprintf_chk)},
             {"__snprintf_chk", variadic(5, &h_snprintf_chk)},
             {"__android_log_print", variadic(3, &h_android_log_print)},

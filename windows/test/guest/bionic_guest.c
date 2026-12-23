@@ -37,6 +37,7 @@ char* strerror(int);
 int isdigit(int);
 int toupper(int);
 size_t wcslen(const wchar_t*);
+int swprintf(wchar_t*, size_t, const wchar_t*, ...);
 
 typedef struct { int __private[10]; } pthread_mutex_t;
 typedef struct { int __private[12]; } pthread_cond_t;
@@ -191,6 +192,15 @@ static void test_printf(void) {
     check_str("snprintf %ls (32-bit wchar_t)", b, "wide\xd7\x90");
     snprintf(b, sizeof b, "%p", (void*)0x1234);
     check_str("snprintf %p", b, "0x1234");
+    // The wide functions: 32-bit text, %s a multibyte string, widths and precisions in characters.
+    static const wchar_t wfmt[] = {'%', 'd', '|', '%', '3', 's', '|', '%', '.', '1', 's', '|', '%', 'l', 's', 0};
+    wchar_t wide[32];
+    int n32 = swprintf(wide, 32, wfmt, 7, "\xd7\x90", "\xd7\x90\xd7\x91", w);
+    snprintf(b, sizeof b, "%d %ls", n32, wide);
+    check_str("swprintf", b, "13 7|  \xd7\x90|\xd7\x90|wide\xd7\x90");
+    n32 = swprintf(wide, 5, wfmt, 7, "ab", "c", w);
+    snprintf(b, sizeof b, "%d %d %ls", n32, *__errno(), wide);
+    check_str("swprintf into a buffer too small", b, "-1 75 7| a");
     int n = 0;
     snprintf(b, sizeof b, "abc%nde", &n);
     check("snprintf %n", n == 3, b);

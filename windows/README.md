@@ -1719,8 +1719,8 @@ whatever is asked for. The files are for analysis only and are not committed.
 
 What the first pass (89 apps, 2026-11) left open: the NDK's `AMediaCodec`,
 `AMediaFormat` and `AMediaExtractor` (10 apps), `ASensorManager` (10) and
-`AHardwareBuffer` (mostly weak references); wide-character stdio (`swprintf`,
-`getwc`, in every statically linked libc++ but rarely called) and `<fenv.h>`;
+`AHardwareBuffer` (mostly weak references); the rest of wide-character
+stdio (`getwc`, in every statically linked libc++ but rarely called) and `<fenv.h>`;
 12 oversize methods in 8 apps the splitter cannot cut (a `synchronized` block from end to
 end: WhatsApp's `DeepLinkActivity.onCreate`; X's `Item$$serializer.deserialize`; two oversize
 `<clinit>`s, one of boxed `Long`s in Instagram, that `ClinitPrecompute` does not model); and, on the
