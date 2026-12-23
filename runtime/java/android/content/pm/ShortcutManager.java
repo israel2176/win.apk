@@ -47,6 +47,8 @@ public class ShortcutManager {
     public void reportShortcutUsed(String shortcutId) {}
 
     public int getMaxShortcutCountPerActivity() { return 0; }
+    /** AOSP's hidden older name of getMaxShortcutCountPerActivity: AOSP 9's DocumentsUI calls it. */
+    public int getMaxShortcutCountForActivity() { return getMaxShortcutCountPerActivity(); }
     public boolean isRateLimitingActive() { return false; }
     public int getRemainingCallCount() { return 0; }
     public long getRateLimitResetTime() { return 0L; }

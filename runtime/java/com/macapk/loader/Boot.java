@@ -1957,7 +1957,7 @@ public final class Boot {
     private static void startOnAospActivityThread(com.macapk.loader.app.AppHost appHost, Manifest manifest,
             ClassLoader appCl, String apkPath, String appDir, File appDataDir, Resources resources,
             java.util.concurrent.SynchronousQueue<Runnable> activityTask) {
-        java.util.Map<String, Manifest.ProviderEntry> providerMap = new java.util.HashMap<>();
+        java.util.Map<String, Manifest.ProviderEntry> providerMap = new java.util.LinkedHashMap<>();
         for (Manifest.ProviderEntry p : manifest.providers) providerMap.put(p.name, p);
         File nativeLibDir = resolveNativeLibraryDir(apkPath, appDir);
         MacApkPackageManager pm = new MacApkPackageManager(manifest.packageName, apkPath, appDir,

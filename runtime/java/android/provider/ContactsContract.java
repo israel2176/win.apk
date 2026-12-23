@@ -209,6 +209,18 @@ public final class ContactsContract {
             return Uri.withAppendedPath(uri, Long.toString(contactId));
         }
 
+        /** AOSP: the lookup Uri of the contact a content Uri names, null when there is none. */
+        public static Uri getLookupUri(ContentResolver resolver, Uri contactUri) {
+            Cursor c = resolver.query(contactUri, new String[]{Contacts.LOOKUP_KEY, Contacts._ID}, null, null, null);
+            if (c == null) return null;
+            try {
+                if (c.moveToFirst()) return getLookupUri(c.getLong(1), c.getString(0));
+            } finally {
+                c.close();
+            }
+            return null;
+        }
+
         // Ported verbatim from AOSP (frameworks_base main,
         // ContactsContract.java:1720-1739). Returns null on any failure
         // (bad uri, no provider, no matching row) -- never throws.

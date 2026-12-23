@@ -4175,6 +4175,23 @@ every such change is listed here:
   vendor's framework relies on it: Xiaomi's miuix (Mi Fitness) calls MIUI's `MenuBuilder()`, which AOSP's
   `MenuBuilder` does not have, and the welcome screen died with NoSuchMethodError. Test:
   `windows/test/java/com/macapk/dex/InitLibraryAncestorTest.java` (CI). Not Windows-specific.
+- `runtime/java/com/macapk/dex/InitRepointPlan.java` (`looksLikeMissingClassStub`): only a class whose
+  `<clinit>` never returns is R8's stand-in for a missing class. A class of the app's own of which R8 left
+  only a `<clinit>` (`kotlinx.coroutines.ExecutorCoroutineDispatcher` in AOSP 14's EasterEgg) was taken for
+  one, did not get back its deleted constructor, and its first subclass died with NoSuchMethodError. Test:
+  the same. Not Windows-specific.
+- `runtime/java/com/macapk/loader/Manifest.java`, `Boot.java`, `MacApkPackageManager.java`: an authority two
+  `<provider>`s of an app declare belongs to the first, and one left with none is no provider, as in AOSP's
+  `ComponentResolver.addProvidersLocked`. AOSP's Gallery2 gives its FileProvider and its GalleryProvider the
+  same one; the FileProvider was given the other's ProviderInfo, with no paths, and the app died at start
+  (#469). Not Windows-specific.
+- What AOSP's own apps call that the framework lacked (#469): `ContentResolver.getTypeInfo` answers from
+  AOSP's `MimeIconUtils` (it threw for every type; `libcore/content/type/MimeMap.java`, new, over
+  `MimeTypeMap`), `getCache`/`putCache`, `ContentProviderClient.releaseQuietly` and `setDetectNotResponding`,
+  `ShortcutManager.getMaxShortcutCountForActivity`, `DocumentsContract.buildDocumentUriAsUser`,
+  `ContactsContract.Contacts.getLookupUri(ContentResolver, Uri)`, `PhoneNumberUtils.formatNumber(Editable,
+  int)`. `android.content.om` is AOSP's (`windows/scripts/aosp_app_take.sh`), with no `OverlayManager` handed
+  out. Not Windows-specific.
 - `runtime/java/com/macapk/loader/Boot.java` (`writeProcStatus`): the fixed
   part of `/proc/<pid>/status` (Name, Umask, State, the ids, Uid, Gid) beside
   `cmdline`; `windows/src/bionic/paths.cpp` adds VmSize, VmHWM, VmRSS and
