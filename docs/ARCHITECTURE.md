@@ -1524,7 +1524,7 @@ default; `--data` moves it for a direct run):
 | `cds\` | The framework archive (`host/cds.h`): `framework-<graphics>-<key>.jsa` (`aosp`; `aospres`, `aospviews` with AOSP's resources or views; each kept), `.ok` once it has mapped whole, `.fails` (failures in a row; at two it is not made again for that key), `dump.log` (the last dump), a `<stem>.<pid>.classlist` while a first start records (and a dump's `.merged.classlist` and `.part` while it runs; a cut-off one's are deleted by the next dump), and `patch-digests.txt` (the patch folders' digests under a stamp of their listing, so a start does not hash them again) |
 | `cache\` | The runtime's shared caches: `aosp-fonts\` (the `fonts.xml` on Windows' CJK fonts that `/system/etc/fonts.xml` is, for AOSP's graphics and native text stacks such as Flutter's), `fwview\` (the framework's resolved resources), `monet\`, `apk-verify\` (APK signature verdicts), `applinks\<package>.properties` (App Link verdicts per domain, written only when a sign-in needed one: 7 days, an unreachable site 1 hour, dropped when the APK changes), `applinks-outside\<package>.properties` (the same, for links opened outside the app, keyed on the APK file) |
 | `run\<package>.pid` | Each running app's run lock |
-| `staging\` | The install helper's staging area |
+| `staging\` | The install helper's staging area, and the files of the stores' install sessions; what nothing wrote to for three days (as long as Android keeps a session) is removed when the launcher starts |
 | `updates\` | `releases.json` and `releases.etag` (GitHub's list of releases from the last update check), `Win.apk-Setup-<version>.exe` (a downloaded update, until it is installed) |
 
 What is shared and what is per app: `cds\` (about 40 MB) and `cache\` (about
