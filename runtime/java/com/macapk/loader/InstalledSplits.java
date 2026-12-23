@@ -329,6 +329,13 @@ public final class InstalledSplits {
         });
     }
 
+    /** The host file an Android install path ("/data/app/...") names, androidPath's
+     *  inverse; any other path, and any path without Android paths, as it is. */
+    public static String hostPath(String androidPath) {
+        if (androidPath == null || !androidPath.startsWith("/data/app/") || dataAppRoot().isEmpty()) return androidPath;
+        return new File(dataAppRoot(), androidPath.substring("/data/app/".length())).getPath();
+    }
+
     /** androidPath of each entry, in a new array; null stays null. */
     public static String[] androidPaths(String[] hostPaths) {
         if (hostPaths == null) return null;

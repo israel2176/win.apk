@@ -2959,11 +2959,14 @@ every such change is listed here:
   file, which the port opens as an APK (or a bare `resources.arsc` for a
   table). Play services' modules add their APK's resources this way (Maps'
   `MapsDynamite`); the descriptor was read as a table before, and the module's
-  drawables were not found (`windows/test/java/com/winapk/aospres/ApkAssetsFdTest.java`). `nativeLibraryDir` stays a host path on purpose: the class
-  loader knows a library by its host file (`AppClassLoader`: the stub per ELF,
-  `libraryOnSearchPath`'s check for the app's own lib dir), and a loader given
-  the Android name as its library path would make a second stub of the same
-  library (see `Application.macapkSetDataDir`). The host maps an Android path to the real
+  drawables were not found (`windows/test/java/com/winapk/aospres/ApkAssetsFdTest.java`).
+  `nativeLibraryDir` too, the app's own and another package's
+  (`/data/app/.../lib/<isa>`, the name `/proc/self/maps` has for the libraries;
+  GitHub #345): the class loader knows a library by its host file (a stub per
+  ELF), so `AppClassLoader.hostLibraryFile` turns a name in the install tree
+  back (`InstalledSplits.hostPath`) for `System.load` and for a dex loader's
+  library path, and no library gets a second stub. Test:
+  `windows/test/java/com/macapk/loader/InstalledPathsTest.java` (CI). The host maps an Android path to the real
   folder: `windows/src/bionic/paths.cpp` for native code (native code walks a
   path up to `/` and joins relative paths onto its working directory, so with
   `C:\...` it never reached `/` — Google Maps' recursive mkdir overflowed its

@@ -1555,8 +1555,8 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
     // loadLibrary) and the framework (NativeActivity) load what comes back, so
     // they get the host library: the stub DLL lib_native/lib<name>.dylib. An
     // app that asks itself gets Android's answer: lib<name>.so in the native
-    // library directory, by its Android name (/data/app/.../lib/<isa>/, which
-    // ApplicationInfo.nativeLibraryDir, a host path, does not use yet). Gecko's
+    // library directory, by its Android name (/data/app/.../lib/<isa>/, as
+    // ApplicationInfo.nativeLibraryDir has it). Gecko's
     // GeckoLoader takes the directory part of findLibrary("mozglue") for
     // MOZ_ANDROID_LIBDIR, from which libmozglue dlopens libxul.so and the
     // rest, and throws "Invalid library path for libmozglue.so" when the answer
@@ -1590,6 +1590,7 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
      *  no stub can be made for. */
     public String libraryOnSearchPath(String libname, File elf) {
         if (!ClassFileRewriter.ONDEMAND_NATIVE) return null;
+        elf = hostLibraryFile(elf.getPath());  // nativeLibraryDir on the path is an Android name
         // The app's own lib dir, on the path of a loader for a plugin's dex:
         // findLibrary's, with what it does around a library of the app.
         File libDir = nativeLibDir();
@@ -2986,7 +2987,8 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
     /** `path` as a file. The name findLibrary gives the app for a library of the
      *  installed lib dir (androidNameOf) is turned back into the host file: a
      *  stub is found by the host path of its ELF, and System.load of that name
-     *  must meet System.loadLibrary's module, not make a second one. */
+     *  must meet System.loadLibrary's module, not make a second one. So is any
+     *  other name in the install tree (another package's nativeLibraryDir). */
     private File hostLibraryFile(String path) {
         if (path.startsWith("/data/app/")) {
             File dir = nativeLibDir();
@@ -2995,7 +2997,7 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
                 return new File(dir, path.substring(name.length() + 1));
             }
         }
-        return new File(path);
+        return new File(InstalledSplits.hostPath(path));
     }
 
     /** System.load(path) from this loader's NativeLoaderShim. Unlike
