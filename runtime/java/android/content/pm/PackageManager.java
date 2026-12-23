@@ -966,6 +966,14 @@ public abstract class PackageManager {
     public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags) {
         return Collections.emptyList();
     }
+    // The *AsUser forms (@SystemApi): one user here, so the caller's own answers.
+    public List<ResolveInfo> queryBroadcastReceiversAsUser(Intent intent, int flags, android.os.UserHandle user) {
+        return queryBroadcastReceivers(intent, flags);
+    }
+    public ApplicationInfo getApplicationInfoAsUser(String packageName, int flags, android.os.UserHandle user)
+            throws NameNotFoundException {
+        return getApplicationInfo(packageName, flags);
+    }
     public List<ResolveInfo> queryIntentContentProviders(Intent intent, int flags) {
         return Collections.emptyList();
     }

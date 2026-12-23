@@ -30,6 +30,15 @@ public final class ActivityHost {
         appCl = cl;
     }
 
+    /** Win.apk: the app's class loader as soon as Boot has built it. On Android the process's
+     *  loader is the app's from its start, before the Application exists: a packer that loads a
+     *  library from its attachBaseContext (ITSME's, from a class of a loader of its own) must
+     *  find it here, or MacApkNativeLoad falls back to a plain System.load whose JNI_OnLoad
+     *  finds none of that loader's classes (GitHub #359). */
+    public static void appClassLoaderBuilt(ClassLoader cl) {
+        appCl = cl;
+    }
+
     /** v1.0.572: the APK's class loader, for the shim's JNI FindClass
      *  fallback. On Android an app process's "system class loader" IS the
      *  app's PathClassLoader, so native FindClass from ANY thread (even an

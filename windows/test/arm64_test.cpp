@@ -186,6 +186,7 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
         check("stack-protected function (guard in TPIDR_EL0[5])",
               static_cast<int>(winapk::arm64::call(fn("arm64_stack_guard"), &seed, 1)) == want);
     }
+    check("TPIDR_EL0[1] is pthread_self's record, Bionic's thread list and tid", call0("arm64_thread_slot") == 15);
     check("libc through the shim (malloc, memcpy, strlen, strcmp, errno)", call0("arm64_libc") == 36);
 
     char buf[256] = {};
@@ -278,6 +279,9 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     // AAPCS64's indirect result (x8): mallinfo's struct is written there, and the caller's x0 is left alone.
     check("mallinfo returns its struct through x8 and writes nothing at x0", call0("arm64_mallinfo") == 3,
           std::to_string(call0("arm64_mallinfo")));
+    // <fenv.h> on arm64's 8-byte fenv_t and its values, on the guest's own FPCR and FPSR (#334).
+    check("fenv: arm64's fenv_t and FE_* values on the guest's FPCR/FPSR, nothing written past fenv_t (#334)",
+          call0("arm64_fenv") == 255, std::to_string(call0("arm64_fenv")));
 
     // The bridge converts a va_list by the host function's address: a shim
     // function shared with another name would have that name's calls

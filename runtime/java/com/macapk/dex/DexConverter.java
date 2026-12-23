@@ -869,9 +869,18 @@ public final class DexConverter {
             // attribute encodes as inner_name_index 0.
             String simple = nameV == null || nameV.isNull() ? null : nameV.asString();
             int flags = flagsV == null ? cls.accessFlags() : flagsV.asInt();
-            cw.addInnerClass(cls.name(),
-                             outerDescriptor == null ? null : DexFile.internalName(outerDescriptor),
-                             simple, flags & INNER_CLASS_FLAGS_MASK);
+            String outer = outerDescriptor == null ? null : DexFile.internalName(outerDescriptor);
+            // A member class whose outer class this session does not define keeps no outer link: the
+            // outer, converted in another session, cannot list it, and HotSpot rejects the pair
+            // ("X and X$Y disagree on InnerClasses attribute") when reflection asks. A protector that
+            // adds the app's code as several DEX files, each converted alone, splits nests that way
+            // (Govee Home's Virbox: androidx.databinding.ViewDataBinding$OnStartListener). The
+            // class is then a top-level one to reflection, which is what that session can prove.
+            if (outer != null && simple != null && nestIndex != NestIndex.NONE
+                    && nestIndex.classByName(outer) == null) {
+                outer = null;
+            }
+            cw.addInnerClass(cls.name(), outer, simple, flags & INNER_CLASS_FLAGS_MASK);
         }
         // Everything this class ENCLOSES, which is a superset of MemberClasses:
         // an anonymous or local class is enclosed but is not a member, and

@@ -21,6 +21,7 @@
 #include "winapk/fs_tls_patch.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -439,9 +440,16 @@ void run_key_destructors() {
 // ---- threads ------------------------------------------------------------------------
 using GuestStart = void*(WINAPK_GUEST_ABI*)(void*);
 
+// A thread's record, pthread_self's answer. It begins as Bionic's pthread_internal_t does (next, prev,
+// tid), and TLS_SLOT_THREAD_ID holds it for arm64 code (arm64_guest.cpp), as __get_thread() reads it:
+// code that walks the process's threads from its own, as Bionic links them, finds the list there.
+// ITSME's protection library read the slot's first word, the next thread, and with the slot empty
+// read address 0 (GitHub #359).
 struct Thread {
+    Thread* next = nullptr;
+    Thread* prev = nullptr;
+    DWORD tid = 0;  // Bionic's pid_t tid, at the same offset
     HANDLE handle = nullptr;
-    DWORD tid = 0;
     GuestStart start = nullptr;
     void* arg = nullptr;
     void* result = nullptr;
@@ -450,7 +458,46 @@ struct Thread {
     size_t stack_size = 0;  // what pthread_create was asked for
 };
 
+static_assert(offsetof(Thread, tid) == 16, "Bionic's pthread_internal_t::tid");
+
 thread_local Thread* t_self = nullptr;
+
+// The process's threads, newest first, as Bionic's g_thread_list links them: a record is linked when its
+// thread first has one (self_record, thread_main) and unlinked when the thread ends (finish_thread, or
+// t_unlink's destructor for a thread that never calls it), so the list never names a thread that is gone.
+SRWLOCK g_thread_list_lock = SRWLOCK_INIT;
+Thread* g_thread_list = nullptr;
+thread_local bool t_linked = false;
+thread_local bool t_ending = false;
+
+void link_thread(Thread* t) {
+    if (t_linked || t_ending) return;
+    AcquireSRWLockExclusive(&g_thread_list_lock);
+    t->prev = nullptr;
+    t->next = g_thread_list;
+    if (t->next) t->next->prev = t;
+    g_thread_list = t;
+    ReleaseSRWLockExclusive(&g_thread_list_lock);
+    t_linked = true;
+}
+
+void unlink_thread(Thread* t) {
+    t_ending = true;
+    if (!t_linked) return;
+    AcquireSRWLockExclusive(&g_thread_list_lock);
+    if (t->next) t->next->prev = t->prev;
+    if (t->prev) t->prev->next = t->next; else g_thread_list = t->next;
+    t->next = t->prev = nullptr;
+    ReleaseSRWLockExclusive(&g_thread_list_lock);
+    t_linked = false;
+}
+
+struct UnlinkAtExit {
+    ~UnlinkAtExit() {
+        if (t_self) unlink_thread(t_self);
+    }
+};
+thread_local UnlinkAtExit t_unlink;
 
 // The guest's own threads, by Windows thread id, with the function each started in: what the debug agent
 // lists as the app's native threads (guest_threads, below). Never freed: a thread may end during exit.
@@ -498,6 +545,8 @@ Thread* self_record() {
         t_self->tid = GetCurrentThreadId();
         DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t_self->handle, 0, FALSE,
                         DUPLICATE_SAME_ACCESS);
+        (void)&t_unlink;  // constructed on this thread, so it unlinks the record when the thread ends
+        link_thread(t_self);
     }
     return t_self;
 }
@@ -513,6 +562,8 @@ Thread* self_record() {
         c->routine(c->arg);
     }
     run_key_destructors();
+    unlink_thread(t);
+    t_self = nullptr;
     if (t->detached.load()) {
         CloseHandle(t->handle);
         delete t;
@@ -523,6 +574,8 @@ Thread* self_record() {
 DWORD WINAPI thread_main(void* p) {
     auto* t = static_cast<Thread*>(p);
     t_self = t;
+    (void)&t_unlink;
+    link_thread(t);
     commit_guest_stack_for_current_thread();  // the stack a Linux thread would have mapped
     signal_altstack_for_current_thread();     // and its alternate signal stack, as Bionic's
     arm64::set_stack_request(t->stack_size);  // an arm64 start routine runs on a guest stack of its own
@@ -909,6 +962,8 @@ int64_t set_tid_address(uint32_t* clear_child_tid_word) {
     if (slot != FLS_OUT_OF_INDEXES) FlsSetValue(slot, clear_child_tid_word);
     return static_cast<int64_t>(GetCurrentThreadId());
 }
+
+void* bionic_thread_self() { return bionic::self_record(); }
 
 size_t guest_threads(GuestThread* out, size_t max) {
     AcquireSRWLockShared(&bionic::g_started_lock);

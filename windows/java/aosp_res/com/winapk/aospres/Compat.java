@@ -62,6 +62,10 @@ public final class Compat {
     /** ActivityThread.isSystem: an app's process is never the system server. */
     public static boolean isSystem() { return false; }
 
+    /** libcore's hidden System.logW (Compatibility's warning when a change is checked off the main
+     *  thread's process); HotSpot's System has none. Libcore logs it as "System". */
+    public static void logW(String message) { android.util.Log.w("System", message); }
+
     // ---- android.util.Xml (Win.apk's, without AOSP's hidden typed XML members) ----
 
     /** Xml.newFastSerializer: AOSP's text serializer, typed (XmlUtils.writeMapXml, the file of

@@ -60,6 +60,7 @@ public class BluetoothDevice implements Parcelable {
     public static final String ACTION_BOND_STATE_CHANGED =
             "android.bluetooth.device.action.BOND_STATE_CHANGED";
     public static final String EXTRA_DEVICE = "android.bluetooth.device.extra.DEVICE";
+    public static final String EXTRA_TRANSPORT = "android.bluetooth.device.extra.TRANSPORT";
     public static final String EXTRA_BOND_STATE = "android.bluetooth.device.extra.BOND_STATE";
     public static final String EXTRA_NAME = "android.bluetooth.device.extra.NAME";
 
@@ -177,10 +178,11 @@ public class BluetoothDevice implements Parcelable {
     /** AOSP cancelBondProcess() (BLUETOOTH_PRIVILEGED): false. A pairing in
      *  progress is Windows' pairing UI, the user's to cancel. */
     public boolean cancelBondProcess() { return false; }
-    /** AOSP isConnected(): whether any link (ACL) to the device is up. The host
-     *  reports paired devices and scan results, not link state, and a link an
-     *  app opens itself is its BluetoothSocket's or BluetoothGatt's to report. */
-    public boolean isConnected() { return false; }
+    /** AOSP isConnected(): whether any link (ACL) to the device is up. True
+     *  for a headset Windows has connected for audio (BluetoothAudioProfiles);
+     *  a link an app opens itself is its BluetoothSocket's or BluetoothGatt's
+     *  to report. */
+    public boolean isConnected() { return BluetoothAudioProfiles.isConnected(mAddress); }
     /** AOSP getBatteryLevel(): the remote's battery in percent, or
      *  BATTERY_LEVEL_UNKNOWN when it is not known. */
     public int getBatteryLevel() { return BATTERY_LEVEL_UNKNOWN; }

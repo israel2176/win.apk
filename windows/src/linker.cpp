@@ -272,7 +272,8 @@ GuestLibrary* GuestLinker::open_platform(const std::string& android_path, const 
 bool GuestLinker::has_library(const char* file_name, uint16_t machine) const {
     std::lock_guard<std::recursive_mutex> hold(lock_);
     for (const auto& l : libs_) {
-        if (!l->platform && l->image && l->image->machine() == machine && file_name_of(l->file) == file_name) {
+        if (!l->platform && l->image && l->image->machine() == machine &&
+            (file_name_of(l->file) == file_name || l->name == file_name)) {
             return true;
         }
     }

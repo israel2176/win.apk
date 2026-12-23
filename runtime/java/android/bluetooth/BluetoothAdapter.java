@@ -28,6 +28,13 @@ public class BluetoothAdapter {
         return r != null && "1".equals(r[2]);
     }
     public int     getState()        { return isEnabled() ? STATE_ON : STATE_OFF; }
+    // BLE-only mode (@SystemApi): the radio is Windows', on or off as a whole, so LE is on with it
+    // and cannot be turned on alone; AOSP answers false when the request is not taken.
+    public boolean isLeEnabled() { return isEnabled(); }
+    public boolean enableBLE() { return false; }
+    public boolean disableBLE() { return false; }
+    /** AOSP (@SystemApi): Settings > Location > Bluetooth scanning, off here: no scans while the radio is off. */
+    public boolean isBleScanAlwaysAvailable() { return false; }
     public String  getAddress()      { return "02:00:00:00:00:00"; } // AOSP's redacted constant
     public String  getName() {
         String[] r = com.macapk.loader.HostRadios.bluetoothRadio();
@@ -234,15 +241,20 @@ public class BluetoothAdapter {
     public boolean isLeCodedPhySupported() { return false; }
     public boolean isOffloadedFilteringSupported() { return false; }
 
+    /** AOSP: CONNECTED when a device has the profile connected. A2DP and
+     *  HEADSET answer from what Windows has connected (BluetoothAudioProfiles);
+     *  every other profile is DISCONNECTED. */
     public int getProfileConnectionState(int profile) {
-        return BluetoothProfile.STATE_DISCONNECTED;
+        return BluetoothAudioProfiles.adapterState(profile);
     }
 
+    /** AOSP: the profile's proxy, delivered to the listener on the main
+     *  thread. A2DP and HEADSET have one (BluetoothAudioProfiles); for every
+     *  other profile false, AOSP's answer for one the device does not support. */
     public boolean getProfileProxy(android.content.Context context,
             BluetoothProfile.ServiceListener listener, int profile) {
-        // No backend, so no proxy is ever delivered. AOSP returns false when
-        // the profile is unsupported; we do the same.
-        return false;
+        if (context == null) return false;
+        return BluetoothAudioProfiles.getProfileProxy(listener, profile);
     }
 
     public void closeProfileProxy(int profile, BluetoothProfile proxy) {}
