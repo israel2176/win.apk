@@ -1337,6 +1337,32 @@ void test_app_links() {
 }
 
 // What a store's interrupted session left in staging\, and what is still being written there.
+// App details' Clear storage and Clear cache: which folders of the Android filesystem are the package's.
+void test_saved_folders() {
+    using namespace winapk::launcher;
+    namespace fs = std::filesystem;
+    std::printf("saved folders\n");
+    const fs::path a = "android";
+    const auto has = [](const std::vector<fs::path>& v, const fs::path& p) {
+        return std::find(v.begin(), v.end(), p) != v.end();
+    };
+    const std::vector<fs::path> clear = data_folders(a, "x 1", "com.x.y", false),
+                                all = data_folders(a, "x 1", "com.x.y", true);
+    const fs::path obb = a / "sdcard" / "Android" / "obb" / "com.x.y";
+    check("Clear storage takes the data folder, by the library's name", has(clear, a / "data" / "data" / "x 1"));
+    check("and the device-protected one", has(clear, a / "data" / "user_de" / "0" / "com.x.y"));
+    check("the obb folder goes only at an uninstall", !has(clear, obb) && has(all, obb));
+    for (const fs::path& c : cache_folders(a, "x 1", "com.x.y")) {  // each inside a data folder, never one itself
+        check("a cache is inside a data folder", std::any_of(clear.begin(), clear.end(), [&](const fs::path& d) {
+            return c != d && c.generic_string().rfind(d.generic_string() + "/", 0) == 0;
+        }));
+    }
+    for (const char* bad : {"", ".", "..", "../x", "a\\b", "C:"}) {
+        check("no folder for a name that is not one", data_folders(a, "x", bad, true).empty() &&
+              data_folders(a, bad, "com.x.y", true).empty() && cache_folders(a, bad, "com.x.y").empty());
+    }
+}
+
 void test_leftovers() {
     using namespace winapk::launcher;
     namespace fs = std::filesystem;
@@ -1373,6 +1399,7 @@ int main() {
     test_store_setup();
     test_debug_threads();
     test_library_files();
+    test_saved_folders();
     test_leftovers();
     test_maintenance();
     test_update_signer();
