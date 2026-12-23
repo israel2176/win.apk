@@ -16,6 +16,7 @@
 #include <propvarutil.h>
 #include <shlwapi.h>
 
+#include "gpu_video.h"
 #include "soft_codecs.h"
 #include "webm_demux.h"
 
@@ -99,8 +100,45 @@ bool read_layout(IMFMediaType* type, Layout* out) {
     return true;
 }
 
-// A sample's picture, converted.
-std::shared_ptr<Frame> frame_from_sample(IMFSample* sample, const Layout& lay) {
+// The picture of `lay` whose planes are at `luma` and `chroma`, `pitch` bytes a row, converted.
+std::shared_ptr<Frame> frame_from_planes(const uint8_t* luma, const uint8_t* chroma, LONG pitch, const Layout& lay) {
+    auto f = std::make_shared<Frame>();
+    const bool turned = lay.rotation == 90 || lay.rotation == 270;
+    f->width = turned ? lay.crop_h : lay.crop_w;
+    f->height = turned ? lay.crop_w : lay.crop_h;
+    f->argb.resize(static_cast<size_t>(f->width) * f->height);
+    const int bpp = lay.p010 ? 2 : 1;
+    const uint8_t* y = luma + static_cast<size_t>(lay.crop_y) * pitch + static_cast<size_t>(lay.crop_x) * bpp;
+    const uint8_t* uv = chroma + static_cast<size_t>(lay.crop_y / 2) * pitch +
+                        static_cast<size_t>(lay.crop_x & ~1) * bpp;
+    yuv420_to_argb(y, pitch, uv, pitch, lay.crop_w, lay.crop_h, lay.p010, lay.bt709, lay.full_range, lay.rotation,
+                   f->argb.data());
+    return f;
+}
+
+int64_t sample_pts_us(IMFSample* sample) {
+    LONGLONG t = 0;
+    return SUCCEEDED(sample->GetSampleTime(&t)) ? t / 10 : 0;
+}
+
+// A sample's picture, converted; read through `card` when the graphics card decoded it (`*on_gpu`).
+std::shared_ptr<Frame> frame_from_sample(IMFSample* sample, const Layout& lay, gpu::Reader* card, bool* on_gpu) {
+    {
+        Com<IMFMediaBuffer> first;
+        Com<IMFDXGIBuffer> dxgi;
+        Com<ID3D11Texture2D> texture;
+        UINT index = 0;
+        if (SUCCEEDED(sample->GetBufferByIndex(0, &first)) && SUCCEEDED(first->QueryInterface(IID_PPV_ARGS(&dxgi))) &&
+            SUCCEEDED(dxgi->GetResource(IID_PPV_ARGS(&texture))) && SUCCEEDED(dxgi->GetSubresourceIndex(&index))) {
+            std::shared_ptr<Frame> f;
+            card->read(texture.p, index, [&](const uint8_t* luma, const uint8_t* chroma, int pitch) {
+                f = frame_from_planes(luma, chroma, pitch, lay);
+            });
+            if (f) f->pts_us = sample_pts_us(sample);
+            *on_gpu = true;
+            return f;
+        }
+    }
     Com<IMFMediaBuffer> buf;
     if (FAILED(sample->ConvertToContiguousBuffer(&buf))) return nullptr;
     BYTE* base = nullptr;
@@ -119,21 +157,10 @@ std::shared_ptr<Frame> frame_from_sample(IMFSample* sample, const Layout& lay) {
         b2->Unlock2D();
         return nullptr;
     }
-    auto f = std::make_shared<Frame>();
-    const bool turned = lay.rotation == 90 || lay.rotation == 270;
-    f->width = turned ? lay.crop_h : lay.crop_w;
-    f->height = turned ? lay.crop_w : lay.crop_h;
-    f->argb.resize(static_cast<size_t>(f->width) * f->height);
-    const int bpp = lay.p010 ? 2 : 1;
-    const uint8_t* y = base + static_cast<size_t>(lay.crop_y) * pitch + static_cast<size_t>(lay.crop_x) * bpp;
-    const uint8_t* uv = base + static_cast<size_t>(lay.height) * pitch + static_cast<size_t>(lay.crop_y / 2) * pitch +
-                        static_cast<size_t>(lay.crop_x & ~1) * bpp;
-    yuv420_to_argb(y, pitch, uv, pitch, lay.crop_w, lay.crop_h, lay.p010, lay.bt709, lay.full_range, lay.rotation,
-                   f->argb.data());
+    auto f = frame_from_planes(base, base + static_cast<size_t>(lay.height) * pitch, pitch, lay);
     if (two_d) b2->Unlock2D();
     else buf->Unlock();
-    LONGLONG t = 0;
-    f->pts_us = SUCCEEDED(sample->GetSampleTime(&t)) ? t / 10 : 0;
+    f->pts_us = sample_pts_us(sample);
     return f;
 }
 
@@ -162,11 +189,9 @@ const Mime* mime_entry(const std::string& mime) {
     return nullptr;
 }
 
-// A synchronous decoder MFT for the subtype. Hardware decoders are
-// asynchronous MFTs with an event-driven protocol of their own, so what is
-// used here is the software (or DXVA-less) one Windows registers; it is
-// enough for what the window shows, and it is the honest answer to
-// nativeVideoIsHardware.
+// A synchronous decoder MFT for the subtype: Windows' own, which decodes on
+// the graphics card when it is given one (use_gpu). The card makers' own
+// MFTs are asynchronous, with an event-driven protocol, and not used.
 bool create_decoder(const GUID& category, const GUID& subtype, IMFTransform** out) {
     MFT_REGISTER_TYPE_INFO in{category == MFT_CATEGORY_AUDIO_DECODER ? MFMediaType_Audio : MFMediaType_Video, subtype};
     IMFActivate** acts = nullptr;
@@ -182,6 +207,17 @@ bool create_decoder(const GUID& category, const GUID& subtype, IMFTransform** ou
     }
     CoTaskMemFree(acts);
     return ok;
+}
+
+// Gives the decoder the graphics card. It then decodes there what the card
+// can and in software the rest, stream by stream.
+bool use_gpu(IMFTransform* mft) {
+    Com<IMFAttributes> attrs;
+    UINT32 aware = 0;
+    if (FAILED(mft->GetAttributes(&attrs)) || !attrs || FAILED(attrs->GetUINT32(MF_SA_D3D11_AWARE, &aware)) || !aware)
+        return false;
+    IMFDXGIDeviceManager* manager = gpu::device().manager;
+    return manager && SUCCEEDED(mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(manager)));
 }
 
 }  // namespace
@@ -210,6 +246,8 @@ bool media_foundation_decodes(const std::string& mime) {
     const std::vector<std::string>& mf = mf_mimes();
     return std::find(mf.begin(), mf.end(), mime) != mf.end();
 }
+
+bool decodes_on_gpu(const std::string& mime) { return media_foundation_decodes(mime) && gpu::decodes(mime); }
 
 const std::vector<std::string>& supported_mimes() {
     static const std::vector<std::string> mimes = [] {
@@ -245,6 +283,9 @@ struct Decoder::Impl {
     bool eos_marker = false;
     std::string mime;
     bool any_picture = false;  // Media Foundation's decoder has given one
+    int width = 0, height = 0;  // as opened
+    ID3D11Device* card = nullptr;  // the graphics card the decoder was given, or null
+    gpu::Reader reader;
 
     // The decoder's output type: NV12 first, P010 (10-bit) when that is all
     // it offers.
@@ -299,7 +340,12 @@ struct Decoder::Impl {
                 return;
             }
             if (ob.pSample) {
-                if (auto f = frame_from_sample(ob.pSample, layout)) {
+                bool on_gpu = false;
+                if (auto f = frame_from_sample(ob.pSample, layout, &reader, &on_gpu)) {
+                    if (!any_picture) {
+                        std::fprintf(stderr, "[media] %s: decoding %s\n", mime.c_str(),
+                                     on_gpu ? "on the graphics card" : "in software (Media Foundation)");
+                    }
                     ready.push_back(std::move(f));
                     any_picture = true;
                 }
@@ -335,6 +381,9 @@ std::unique_ptr<Decoder::Impl> Decoder::open_mf(const std::string& mime, int wid
     auto impl = std::make_unique<Impl>();
     impl->mime = mime;
     if (!create_decoder(MFT_CATEGORY_VIDEO_DECODER, m->subtype, &impl->mft)) return nullptr;
+    impl->width = width;
+    impl->height = height;
+    if (use_gpu(impl->mft.p)) impl->card = gpu::device().device;
     Com<IMFMediaType> in;
     if (FAILED(MFCreateMediaType(&in)) || FAILED(in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
         FAILED(in->SetGUID(MF_MT_SUBTYPE, m->subtype))) {
@@ -351,6 +400,11 @@ std::unique_ptr<Decoder::Impl> Decoder::open_mf(const std::string& mime, int wid
 }
 
 bool Decoder::decode(const uint8_t* au, size_t size, int64_t pts_us, bool eos) {
+    if (impl_->card && FAILED(impl_->card->GetDeviceRemovedReason())) {
+        // Windows took the card away (a driver update, a reset), and with it what the decoder held: a new
+        // decoder, whose pictures begin at the stream's next key frame.
+        if (auto fresh = open_mf(impl_->mime, impl_->width, impl_->height, impl_->csd, {})) impl_ = std::move(fresh);
+    }
     Impl& d = *impl_;
     if (d.soft) {
         const size_t before = d.ready.size();
@@ -622,7 +676,6 @@ int AudioDecoder::channels() const { return impl_->channels; }
 struct Source::Impl {
     Com<IMFSourceReader> reader;
     Com<IStream> memory;  // keeps a memory source's bytes alive
-    std::vector<uint8_t> bytes;
     bool decode_video = true;
     bool video = false, audio = false;
     bool video_done = false, audio_done = false;
@@ -631,6 +684,7 @@ struct Source::Impl {
     std::vector<uint8_t> csd;
     int rate = 0, channels = 0;
     int64_t duration_us = 0;
+    gpu::Reader card;
 
     static constexpr DWORD kVideo = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     static constexpr DWORD kAudio = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
@@ -729,7 +783,8 @@ struct Source::Impl {
             if (is_video) {
                 out->kind = Packet::kVideo;
                 if (decode_video) {
-                    out->frame = frame_from_sample(sample.p, layout);
+                    bool on_gpu = false;
+                    out->frame = frame_from_sample(sample.p, layout, &card, &on_gpu);
                     if (!out->frame) continue;
                     out->frame->pts_us = out->pts_us;
                 } else {
@@ -771,36 +826,51 @@ struct Source::Impl {
 Source::Source(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Source::~Source() = default;
 
+// Gives the reader's decoder the graphics card; false without one. Its processing on the card is the advanced
+// one: the reader refuses ENABLE_VIDEO_PROCESSING beside a device.
+static bool read_on_gpu(IMFAttributes* attrs) {
+    IMFDXGIDeviceManager* manager = gpu::device().manager;
+    return manager && SUCCEEDED(attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager)) &&
+           SUCCEEDED(attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE));
+}
+
 std::unique_ptr<Source> Source::open(const std::wstring& path_or_url, bool decode_video) {
     if (!mf_ready()) return nullptr;
-    auto impl = std::make_unique<Impl>();
-    impl->decode_video = decode_video;
-    Com<IMFAttributes> attrs;
-    if (FAILED(MFCreateAttributes(&attrs, 2))) return nullptr;
-    // The colour converter and deinterlacer the reader inserts when a stream's
-    // decoder cannot give NV12 itself.
-    attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
-    if (FAILED(MFCreateSourceReaderFromURL(path_or_url.c_str(), attrs.p, &impl->reader)) || !impl->setup()) {
-        return nullptr;
+    // On the graphics card, then without it for a stream the reader cannot set up there.
+    for (bool on_gpu : {true, false}) {
+        auto impl = std::make_unique<Impl>();
+        impl->decode_video = decode_video;
+        Com<IMFAttributes> attrs;
+        if (FAILED(MFCreateAttributes(&attrs, 2))) return nullptr;
+        if (on_gpu && !(decode_video && read_on_gpu(attrs.p))) continue;
+        // The colour converter and deinterlacer the reader inserts when a stream's
+        // decoder cannot give NV12 itself.
+        if (!on_gpu) attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+        if (SUCCEEDED(MFCreateSourceReaderFromURL(path_or_url.c_str(), attrs.p, &impl->reader)) && impl->setup() &&
+            (impl->video || !on_gpu))
+            return std::unique_ptr<Source>(new Source(std::move(impl)));
     }
-    return std::unique_ptr<Source>(new Source(std::move(impl)));
+    return nullptr;
 }
 
 std::unique_ptr<Source> Source::open(std::vector<uint8_t> bytes, bool decode_video) {
     if (bytes.empty() || !mf_ready()) return nullptr;
-    auto impl = std::make_unique<Impl>();
-    impl->decode_video = decode_video;
-    impl->bytes = std::move(bytes);
-    impl->memory.p = SHCreateMemStream(impl->bytes.data(), static_cast<UINT>(impl->bytes.size()));
-    Com<IMFByteStream> stream;
-    Com<IMFAttributes> attrs;
-    if (!impl->memory || FAILED(MFCreateMFByteStreamOnStream(impl->memory.p, &stream)) ||
-        FAILED(MFCreateAttributes(&attrs, 2))) {
-        return nullptr;
+    for (bool on_gpu : {true, false}) {
+        auto impl = std::make_unique<Impl>();
+        impl->decode_video = decode_video;
+        Com<IMFAttributes> attrs;
+        if (FAILED(MFCreateAttributes(&attrs, 2))) return nullptr;
+        if (on_gpu && !(decode_video && read_on_gpu(attrs.p))) continue;
+        if (!on_gpu) attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+        // SHCreateMemStream copies the bytes.
+        impl->memory.p = SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size()));
+        Com<IMFByteStream> stream;
+        if (!impl->memory || FAILED(MFCreateMFByteStreamOnStream(impl->memory.p, &stream))) return nullptr;
+        if (SUCCEEDED(MFCreateSourceReaderFromByteStream(stream.p, attrs.p, &impl->reader)) && impl->setup() &&
+            (impl->video || !on_gpu))
+            return std::unique_ptr<Source>(new Source(std::move(impl)));
     }
-    attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
-    if (FAILED(MFCreateSourceReaderFromByteStream(stream.p, attrs.p, &impl->reader)) || !impl->setup()) return nullptr;
-    return std::unique_ptr<Source>(new Source(std::move(impl)));
+    return nullptr;
 }
 
 bool Source::has_video() const { return impl_->video; }

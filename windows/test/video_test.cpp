@@ -28,6 +28,7 @@
 
 #include <windows.h>
 
+#include "../host/gpu_video.h"
 #include "../host/media_encode.h"
 #include "../host/mp4_writer.h"
 #include "../host/video_decode.h"
@@ -110,6 +111,60 @@ void test_conversion() {
     vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, false, false, 270, out);
     check("rotate 270", about(out[0], 76) && about(out[1], 255) && about(out[2], 0) && about(out[3], 150),
           hex(out[0]) + " " + hex(out[1]) + " " + hex(out[2]) + " " + hex(out[3]));
+}
+
+// A picture in a card's memory read back, on Windows' software Direct3D device, which every machine has.
+void test_gpu_reader() {
+    std::string on;
+    for (const char* m : {"video/avc", "video/hevc", "video/x-vnd.on2.vp9", "video/av01"})
+        if (vd::decodes_on_gpu(m)) on += std::string(on.empty() ? "" : ", ") + m;
+    std::printf("  decoded on the graphics card here: %s\n", on.empty() ? "none" : on.c_str());
+    const auto create = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(
+        reinterpret_cast<void*>(GetProcAddress(LoadLibraryW(L"d3d11.dll"), "D3D11CreateDevice")));
+    ID3D11Device* device = nullptr;
+    if (!create || FAILED(create(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
+                                 nullptr, nullptr))) {
+        std::printf("  [SKIP] no software Direct3D device\n");
+        return;
+    }
+    // Two pictures of 64x48 in one array, as a decoder's pool is: luma 10 + row, chroma 100 + row, the second 50 more.
+    const UINT w = 64, h = 48;
+    std::vector<uint8_t> bytes[2];
+    D3D11_SUBRESOURCE_DATA data[2]{};
+    for (int i = 0; i < 2; ++i) {
+        for (UINT row = 0; row < h * 3 / 2; ++row)
+            bytes[i].insert(bytes[i].end(), w, static_cast<uint8_t>((row < h ? 10 + row : 100 + row - h) + i * 50));
+        data[i].pSysMem = bytes[i].data();
+        data[i].SysMemPitch = w;
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = w;
+    desc.Height = h;
+    desc.MipLevels = 1;
+    desc.ArraySize = 2;
+    desc.Format = DXGI_FORMAT_NV12;
+    desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Texture2D* texture = nullptr;
+    if (FAILED(device->CreateTexture2D(&desc, data, &texture))) {
+        std::printf("  [SKIP] the software device has no NV12 textures\n");
+    } else {
+        vd::gpu::Reader reader;
+        for (UINT i : {1u, 0u}) {
+            bool same = false;
+            const bool ok = reader.read(texture, i, [&](const uint8_t* luma, const uint8_t* chroma, int pitch) {
+                same = pitch >= static_cast<int>(w);
+                for (UINT row = 0; row < h * 3 / 2 && same; ++row) {
+                    const uint8_t* at = row < h ? luma + static_cast<size_t>(row) * pitch
+                                                : chroma + static_cast<size_t>(row - h) * pitch;
+                    same = std::equal(at, at + w, bytes[i].data() + static_cast<size_t>(row) * w);
+                }
+            });
+            check("a picture of the card's read back whole", ok && same, std::to_string(i));
+        }
+        texture->Release();
+    }
+    device->Release();
 }
 
 void test_source(const std::wstring& path) {
@@ -687,6 +742,8 @@ int main(int argc, char** argv) {
     if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) {
         std::printf("  [SKIP] source, decoder, player, demuxer and encoders (Wine)\n");
     } else {
+        std::printf("Graphics card\n");
+        test_gpu_reader();
         std::printf("Source reader\n");
         test_source(path + L"\\color.mp4");
         std::printf("Elementary-stream decoder\n");
