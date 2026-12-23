@@ -2696,8 +2696,12 @@ every such change is listed here:
   keeps upstream's privacy filter and walk cache for them and indexes at most
   10,000 files per folder, breadth first (`walkHostFolder`); no walk, size or
   delete follows a junction inside a folder; and `mapUserFolders` stays off when
-  the host maps, since it would merge a junction into itself. On the Mac nothing
-  changes.
+  the host maps, since it would merge a junction into itself. A folder or file
+  the user picks gets its `primary:<path>` document id through a junction too,
+  and the provider compares paths with Windows' `\` made `/` (`realPath`), so an
+  app can list, open and write in the folder it was given
+  (`windows/test/java/com/macapk/loader/PickedFolderTest.java`). On the Mac
+  nothing changes.
 - `runtime/java/com/macapk/loader/Manifest.java`: the components of installed
   feature splits (`isFeatureSplit="true"`) are merged into the package, as
   AOSP `parseSplitApplication` does. Chrome keeps its launcher alias and

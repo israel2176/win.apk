@@ -1338,6 +1338,17 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/installed-paths-test)" \
             com.macapk.loader.InstalledPathsTest | tee installed-paths-test.log
           grep -q "ALL PASSED" installed-paths-test.log
+      - name: Run the picked folder test
+        run: |
+          # com.macapk.loader.HostDocumentsProvider: a folder the user picks is primary:<path>, through
+          # the junctions of the user's Windows folders too, and an app can list and write in it.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/picked-folder-test \
+            windows/test/java/com/macapk/loader/PickedFolderTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/picked-folder-test)" \
+            com.macapk.loader.PickedFolderTest | tee picked-folder-test.log
+          grep -q "ALL PASSED" picked-folder-test.log
       - name: Run the installer of record test
         run: |
           # com.macapk.loader.InstallerOfRecord: Google Play reported as the
