@@ -558,3 +558,43 @@ suite the first run did not reach the end of. What they found, fixed with them:
 The largest group left is one cause: an `ImageReader`'s window is a stub on
 AOSP's graphics, so a frame drawn into it, `Bitmap.createBitmap(Picture)`'s
 among them, does not come back.
+
+## 11. dEQP's GLES2 and EGL tests in Win.apk
+
+dEQP is the graphics part of CTS (AOSP 14's `external/deqp`).
+`windows/test/deqp/build.sh` builds its GLES2 and EGL modules with the NDK as
+one app, with Android's must-pass lists beside it; `run.py` runs a list in
+batches, as Tradefed does on a device, takes a case that ends the process as
+Crash and goes on with the rest, and counts as CTS counts (NotSupported is a
+pass). CI runs one case in ten of both lists on Windows, informational, on
+pull requests; the whole lists are run by hand:
+
+```bash
+windows/test/deqp/build.sh deqp-out
+python windows/test/deqp/run.py results deqp-out/deqp.apk deqp-out/gles2-master.txt -- stage/bin/winapk-runtime.exe
+```
+
+Under Wine (its Direct3D 11 on llvmpipe), the whole lists: GLES2 13,716 of
+14,269 (96.1%), 17 minutes; EGL 3,793 of 3,825 (99.2%), 13 minutes, from
+3,667 before the fixes below.
+
+What the first EGL run found, fixed with it, all of it of the pbuffer Win.apk
+puts behind an app's window (`windows/host/gl/guest_gl.cpp`):
+
+- The first viewport and scissor box were the pbuffer's, a square larger than
+  the window, so an app that never calls `glViewport` drew stretched and cut.
+- In a config without alpha, pixels read back had alpha 0 until something
+  cleared the whole surface.
+- `eglQuerySurface` answered for what only a pbuffer has, where the value must
+  be left alone.
+- The error of a window surface that could not be made was read for the log,
+  and the app was told `EGL_SUCCESS`.
+
+What is left in GLES2 is below Win.apk, in ANGLE on Direct3D 11 or in Wine's:
+front and back stencil masks that differ and a constant color blended with a
+constant alpha, which Direct3D has no way to do and ANGLE refuses with
+`GL_INVALID_OPERATION` (most of `fragment_ops`); a depth range from far to
+near; two-component byte attributes (`vertex_arrays`). In EGL:
+`AHardwareBuffer`, which `libandroid.so` does not have (13 cases, each a call
+through a null pointer); copying to a shared texture from two threads, which
+crashes inside Wine's `d3d11.dll`; a floating-point window surface.
