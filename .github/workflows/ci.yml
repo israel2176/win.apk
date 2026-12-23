@@ -210,6 +210,8 @@ jobs:
           "$RUNNER_TEMP/launcher-state-test"
           g++ -std=c++17 -Wall -Wextra -Werror windows/test/log_excerpt_test.cpp -o "$RUNNER_TEMP/log-excerpt-test"
           "$RUNNER_TEMP/log-excerpt-test"
+      - name: Run the report server's test (windows/report-worker, GitHub played by a stand-in)
+        run: node --test windows/report-worker/test/worker.test.mjs
 
   codecs:
     # The software codecs, the picture conversions, the WebM reader and AMediaMuxer's writers need
