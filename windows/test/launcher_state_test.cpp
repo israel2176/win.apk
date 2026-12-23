@@ -1357,7 +1357,11 @@ void test_saved_folders() {
             return c != d && c.generic_string().rfind(d.generic_string() + "/", 0) == 0;
         }));
     }
-    for (const char* bad : {"", ".", "..", "../x", "a\\b", "C:"}) {
+    std::vector<std::string> names = {"", ".", "..", "../x"};
+#ifdef _WIN32
+    names.insert(names.end(), {"a\\b", "C:"});  // a folder's name like any other elsewhere
+#endif
+    for (const std::string& bad : names) {
         check("no folder for a name that is not one", data_folders(a, "x", bad, true).empty() &&
               data_folders(a, bad, "com.x.y", true).empty() && cache_folders(a, bad, "com.x.y").empty());
     }
