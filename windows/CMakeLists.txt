@@ -210,10 +210,10 @@ add_executable(winapk-data-protection-test test/data_protection_test.cpp)
 target_include_directories(winapk-data-protection-test PRIVATE host)
 target_link_libraries(winapk-data-protection-test PRIVATE crypt32)
 
-# Which URLs the runtime hands to Windows to open (host/host_url.h). No window.
-# test/host_url_test.cpp.
+# Which URLs the runtime hands to Windows to open (host/host_url.h), and an app's URL schemes
+# in the registry (include/winapk/url_schemes.h). No window. test/host_url_test.cpp.
 add_executable(winapk-host-url-test test/host_url_test.cpp)
-target_include_directories(winapk-host-url-test PRIVATE host)
+target_include_directories(winapk-host-url-test PRIVATE host include)
 
 # The frame-time record (host/frame_times.h): percentiles and the line logged at exit. No
 # window. test/frame_times_test.cpp.

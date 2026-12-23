@@ -215,7 +215,7 @@ implements in `runtime/src`; on Windows `windows/host/native_*.cpp`):
 
 | Java class | Natives | Mac source | Windows | Status | Priority |
 |---|---|---|---|---|---|
-| `NativeCocoa` | 54 | `cocoa_bridge.mm`, `native_methods.cpp` | Win32 window, input, overlay layer, orientation, `ShellExecute` for links, `WDA_EXCLUDEFROMCAPTURE` for FLAG_SECURE | 50 done (left: `presentSurfaceBitmap`, custom URL schemes, the test harness hooks) | 1 |
+| `NativeCocoa` | 54 | `cocoa_bridge.mm`, `native_methods.cpp` | Win32 window, input, overlay layer, orientation, `ShellExecute` for links, `WDA_EXCLUDEFROMCAPTURE` for FLAG_SECURE | 50 done (left: `presentSurfaceBitmap`, the test harness hooks) | 1 |
 | `NativeLog` | 5 | `native_methods.cpp` | `native_log.cpp` | done (the JNI tracer and pairip gate answer "not here") | - |
 | `NativeSqlite` | 26 | `native_sqlite.cpp` | upstream file + CoreFoundation shim | done | - |
 | `NativeOs` | 18 | `native_os.cpp` | `host/native_os.cpp`, through the shim (one descriptor table, Linux errno); `fdForHandle`/`handleForFd` bridge Windows' handle-based `FileDescriptor` | done (no `.xz`) | - |

@@ -1604,6 +1604,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // front stays maximized.
             ShowWindow(hwnd, wp == SW_RESTORE && IsZoomed(hwnd) ? SW_SHOW : static_cast<int>(wp));
             if (wp == SW_RESTORE) SetForegroundWindow(hwnd);
+            // The app's first activity ended before it drew (a redirect's receiver): the launcher's starting
+            // window has no first frame to wait for.
+            if (wp == SW_MINIMIZE) signal_launcher_ready();
             return 0;
         case kMsgResize:
             // The app turned the phone or set its size. A maximized window
