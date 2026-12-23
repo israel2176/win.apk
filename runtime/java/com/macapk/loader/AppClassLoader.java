@@ -156,10 +156,17 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
     private java.util.zip.ZipFile[] apkZips;
     private boolean[] apkZipFailed;
 
+    /** The installed set as the app sees it, for the loader's DexPathList. */
+    private static java.util.List<String> codePaths(String apkPath) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (File f : InstalledSplits.of(apkPath)) out.add(InstalledSplits.androidPath(f.getPath()));
+        return out;
+    }
+
     public AppClassLoader(URL[] urls, ClassLoader parent,
                           String stubLibraryPath, File appDir,
                           File translatorBin, String apkPath) {
-        super(urls, parent);
+        super(urls, codePaths(apkPath), parent);
         UnverifiedClasses.init(urls);
         this.stubLibraryPath = stubLibraryPath;
         this.appDir          = appDir;
@@ -465,6 +472,112 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         return remapDefinedName(orig) != orig ? orig : null;
     }
 
+    /** Owner internal name -> is it an interface, as this loader sees it. */
+    private final java.util.concurrent.ConcurrentHashMap<String, Boolean> ifaceMemo =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * {@code raw} with each CONSTANT_Methodref whose owner is an INTERFACE
+     * retagged CONSTANT_InterfaceMethodref (both entries are a tag plus two u2,
+     * so the bytes are changed in place and nothing moves).
+     *
+     * The DEX converter picks the tag from its class-hierarchy oracle, which
+     * sees only the DEX files of its own session. A protector that writes the
+     * app's code out as several files and adds them one per conversion leaves
+     * each session blind to interfaces in the others, and the oracle answers
+     * "not an interface". An invokestatic of an interface's static method then
+     * carries a Methodref, which HotSpot rejects at resolution: measured on
+     * Govee (Virbox), androidx.compose EmptyMeasurePolicy in one file calls
+     * MeasureScope.layout$default in another -- "must be InterfaceMethodref
+     * constant". ART does not care about the tag. A Methodref naming an
+     * interface is never right on the JVM (JVMS 5.4.3.3), and an
+     * invoke-interface already carries the right tag, so retagging cannot break
+     * a call that worked.
+     */
+    private byte[] fixInterfaceMethodrefs(byte[] b, String className) {
+        try {
+            if (b == null || b.length < 10 || readU2(b, 0) != 0xCAFE) return b;
+            int count = readU2(b, 8);
+            int[] off = new int[count];
+            int[] classNameIdx = new int[count];
+            int[] utf8Off = new int[count];
+            int pos = 10;
+            for (int i = 1; i < count; i++) {
+                int tag = b[pos] & 0xff;
+                off[i] = pos;
+                switch (tag) {
+                    case 1: utf8Off[i] = pos; pos += 3 + readU2(b, pos + 1); break;
+                    case 7: classNameIdx[i] = readU2(b, pos + 1); pos += 3; break;
+                    case 8: case 16: case 19: case 20: pos += 3; break;
+                    case 15: pos += 4; break;
+                    case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18:
+                        pos += 5; break;
+                    case 5: case 6: pos += 9; i++; break;
+                    default: return b;
+                }
+            }
+            byte[] out = null;
+            for (int i = 1; i < count; i++) {
+                if (off[i] == 0 || (b[off[i]] & 0xff) != 10) continue;
+                int ci = readU2(b, off[i] + 1);
+                if (ci <= 0 || ci >= count || classNameIdx[ci] == 0) continue;
+                int u = utf8Off[classNameIdx[ci]];
+                if (u == 0) continue;
+                String owner = new String(b, u + 3, readU2(b, u + 1),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                if (owner.startsWith("[") || owner.startsWith("java/")) continue;
+                if (!ownerIsInterface(owner)) continue;
+                if (out == null) out = b.clone();
+                out[off[i]] = 11;
+                NativeLog.i(TAG, "findClass(" + className + "): " + owner
+                        + " is an interface; Methodref -> InterfaceMethodref");
+            }
+            return out != null ? out : b;
+        } catch (RuntimeException e) {
+            return b;
+        }
+    }
+
+    private boolean ownerIsInterface(String owner) {
+        Boolean known = ifaceMemo.get(owner);
+        if (known != null) return known;
+        boolean itf = false;
+        java.net.URL u = getResource(owner + ".class");
+        if (u != null) {
+            try (java.io.InputStream in = u.openStream()) {
+                itf = (classAccessFlags(in.readAllBytes()) & 0x0200) != 0;
+            } catch (Exception ignored) {
+                // Unreadable: leave the tag as the converter wrote it.
+            }
+        }
+        ifaceMemo.put(owner, itf);
+        return itf;
+    }
+
+    /** access_flags of a class file, or 0 if it does not parse. */
+    private static int classAccessFlags(byte[] b) {
+        if (b.length < 10 || readU2(b, 0) != 0xCAFE) return 0;
+        int count = readU2(b, 8);
+        int pos = 10;
+        for (int i = 1; i < count; i++) {
+            int tag = b[pos] & 0xff;
+            switch (tag) {
+                case 1: pos += 3 + readU2(b, pos + 1); break;
+                case 7: case 8: case 16: case 19: case 20: pos += 3; break;
+                case 15: pos += 4; break;
+                case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18:
+                    pos += 5; break;
+                case 5: case 6: pos += 9; i++; break;
+                default: return 0;
+            }
+        }
+        return readU2(b, pos);
+    }
+
+    private static int readU2(byte[] b, int p) {
+        return ((b[p] & 0xff) << 8) | (b[p + 1] & 0xff);
+    }
+
     /** {@code raw} with every reference to a prohibited package renamed, or
      *  {@code raw} itself when it has none (or does not parse). */
     private byte[] remapRewrite(byte[] raw) {
@@ -721,6 +834,11 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         if (direct != null || u != null) {
             try (java.io.InputStream in = direct != null ? null : u.openStream()) {
                 byte[] raw = remapRewrite(direct != null ? direct : in.readAllBytes());
+                // A jar that is not classes.jar was converted in a session of
+                // its own (addDexPath, DexClassLoader...), whose oracle could not
+                // see an interface defined in another file. See
+                // fixInterfaceMethodrefs.
+                if (direct == null) raw = fixInterfaceMethodrefs(raw, classDotted);
                 ClassFileRewriter.Result r =
                     ClassFileRewriter.maybeRewrite(raw, classDotted);
                 if (r.rewritten && !QUIET_CLASSLOAD) {
@@ -1126,6 +1244,102 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         return has;
     }
 
+    /** Per device oracle: whether ours stands in for the app's own copy. */
+    private final java.util.concurrent.ConcurrentHashMap<String, Boolean> oracleFits =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Whether our device oracle {@code dotted} can replace the app's own copy of
+     *  it: the app has none, or every non-private field and method of the app's
+     *  copy is in ours, with the same name, descriptor and static-ness. Ours
+     *  replaces the whole class, so a member the app's code may reach that ours
+     *  lacks is a NoSuchFieldError or NoSuchMethodError at the call. R8 renames
+     *  play-services-basement's members in an app that shrinks it whole
+     *  (Baseus 2.8.6.1: GOOGLE_PLAY_SERVICES_VERSION_CODE is `a`, a static field
+     *  its GoogleApiAvailabilityLight.<clinit> reads; isGooglePlayServicesAvailable
+     *  is `h`), and no list of names in ours can follow that. Such an app gets its
+     *  own copy, the GMS family's child-first rule, and with it the verdict its
+     *  own code reaches, as on a phone. Private members are not compared: only the
+     *  class itself calls them, and ours replaces the class. */
+    private boolean oracleAnswersAppCopy(String dotted) {
+        Boolean fits = oracleFits.get(dotted);
+        if (fits != null) return fits;
+        boolean result = true;
+        try {
+            byte[] app = macapkClassBytes(dotted);
+            if (app != null) {
+                byte[] ours;
+                try (java.io.InputStream in = AppClassLoader.class.getClassLoader()
+                        .getResourceAsStream(dotted.replace('.', '/') + ".class")) {
+                    ours = in == null ? null : in.readAllBytes();
+                }
+                if (ours != null) {
+                    java.util.Set<String> have = declaredMembers(ours, false);
+                    java.util.List<String> missing = new java.util.ArrayList<>();
+                    for (String m : declaredMembers(app, true)) {
+                        if (!have.contains(m)) missing.add(m);
+                    }
+                    if (!missing.isEmpty()) {
+                        result = false;
+                        NativeLog.i(TAG, "device oracle " + dotted + ": the app's own copy declares "
+                            + missing.size() + " member(s) ours has not (" + String.join(", ",
+                                missing.subList(0, Math.min(6, missing.size())))
+                            + (missing.size() > 6 ? ", ..." : "") + "), so the app's copy answers");
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            NativeLog.w(TAG, "device oracle " + dotted + ": the app's copy not read (" + t + "), ours answers");
+        }
+        oracleFits.put(dotted, result);
+        return result;
+    }
+
+    /** The fields and methods a class file declares, as "name:descriptor" with a
+     *  "static " prefix for a static one; without the private ones when
+     *  {@code skipPrivate}, and never the class initializer. */
+    static java.util.Set<String> declaredMembers(byte[] cls, boolean skipPrivate) throws IOException {
+        java.io.DataInputStream d = new java.io.DataInputStream(new java.io.ByteArrayInputStream(cls));
+        if (d.readInt() != 0xCAFEBABE) throw new IOException("not a class file");
+        d.readUnsignedShort();
+        d.readUnsignedShort();
+        int n = d.readUnsignedShort();
+        String[] utf8 = new String[n];
+        for (int i = 1; i < n; i++) {
+            int tag = d.readUnsignedByte();
+            switch (tag) {
+                case 1: utf8[i] = d.readUTF(); break;
+                case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18: d.readInt(); break;
+                case 5: case 6: d.readLong(); i++; break;
+                case 7: case 8: case 16: case 19: case 20: d.readUnsignedShort(); break;
+                case 15: d.readUnsignedByte(); d.readUnsignedShort(); break;
+                default: throw new IOException("constant pool tag " + tag);
+            }
+        }
+        d.readUnsignedShort();
+        d.readUnsignedShort();
+        d.readUnsignedShort();
+        int interfaces = d.readUnsignedShort();
+        for (int i = 0; i < interfaces; i++) d.readUnsignedShort();
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (int kind = 0; kind < 2; kind++) {  // fields, then methods
+            int count = d.readUnsignedShort();
+            for (int i = 0; i < count; i++) {
+                int access = d.readUnsignedShort();
+                String name = utf8[d.readUnsignedShort()];
+                String desc = utf8[d.readUnsignedShort()];
+                int attrs = d.readUnsignedShort();
+                for (int a = 0; a < attrs; a++) {
+                    d.readUnsignedShort();
+                    d.skipNBytes(d.readInt() & 0xFFFFFFFFL);
+                }
+                if ("<clinit>".equals(name)) continue;
+                if (skipPrivate && (access & 0x0002) != 0) continue;
+                out.add(((access & 0x0008) != 0 ? "static " : "") + name + ":" + desc);
+            }
+        }
+        return out;
+    }
+
     /** True when {@code dotted} belongs to a child-first GMS family (minus the
      *  assetpacks exclusion), OR to the unrelated-but-same-mechanism
      *  {@link #CHILD_FIRST_MISC_PREFIXES} set (legacy org.apache.http.*). See
@@ -1135,9 +1349,10 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         // DEVICE ORACLES answer a question about this device, so this device
         // answers them. See PARENT_FIRST_DEVICE_ORACLES for the admission rule
         // and for why the neighbouring GoogleApiAvailability* classes must NOT
-        // be added here.
+        // be added here. Unless the app's own copy has members ours lacks
+        // (oracleAnswersAppCopy): then the app's copy is the one it can link to.
         for (String c : PARENT_FIRST_DEVICE_ORACLES) {
-            if (dotted.equals(c)) return false;
+            if (dotted.equals(c)) return !oracleAnswersAppCopy(c);
         }
         // Keep our REAL local-delivery impl parent-first (do NOT let the app's
         // bundled play-asset-delivery copy shadow AssetPackManagerImpl).
@@ -1340,8 +1555,8 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
     // loadLibrary) and the framework (NativeActivity) load what comes back, so
     // they get the host library: the stub DLL lib_native/lib<name>.dylib. An
     // app that asks itself gets Android's answer: lib<name>.so in the native
-    // library directory, by its Android name (/data/app/.../lib/<isa>/, which
-    // ApplicationInfo.nativeLibraryDir, a host path, does not use yet). Gecko's
+    // library directory, by its Android name (/data/app/.../lib/<isa>/, as
+    // ApplicationInfo.nativeLibraryDir has it). Gecko's
     // GeckoLoader takes the directory part of findLibrary("mozglue") for
     // MOZ_ANDROID_LIBDIR, from which libmozglue dlopens libxul.so and the
     // rest, and throws "Invalid library path for libmozglue.so" when the answer
@@ -1375,6 +1590,7 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
      *  no stub can be made for. */
     public String libraryOnSearchPath(String libname, File elf) {
         if (!ClassFileRewriter.ONDEMAND_NATIVE) return null;
+        elf = hostLibraryFile(elf.getPath());  // nativeLibraryDir on the path is an Android name
         // The app's own lib dir, on the path of a loader for a plugin's dex:
         // findLibrary's, with what it does around a library of the app.
         File libDir = nativeLibDir();
@@ -1405,13 +1621,16 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
      *  findLibrary handing the question on: a child loader's (BaseDexClassLoader,
      *  or an app's subclass of PathClassLoader that overrides findLibrary and
      *  calls super, which the JVM's loadLibrary then loads the answer of), or
-     *  java.lang.ClassLoader's own loadLibrary. */
+     *  java.lang.ClassLoader's own loadLibrary. With no other frame at all the
+     *  caller is the app's native code, over JNI on a thread of its own (Unity 6
+     *  with GameActivity asks for libil2cpp.so so, to dlopen it): the JVM and the
+     *  framework always have a Java frame under them. */
     private static boolean askedByApp() {
         Class<?> caller = CALLERS.walk(frames -> frames
             .map(StackWalker.StackFrame::getDeclaringClass)
             .filter(c -> !ClassLoader.class.isAssignableFrom(c))
             .findFirst().orElse(null));
-        return caller != null && caller.getClassLoader() instanceof dalvik.system.BaseDexClassLoader;
+        return caller == null || caller.getClassLoader() instanceof dalvik.system.BaseDexClassLoader;
     }
 
     /** Android's name for a file or directory of the install tree, for example
@@ -2768,7 +2987,8 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
     /** `path` as a file. The name findLibrary gives the app for a library of the
      *  installed lib dir (androidNameOf) is turned back into the host file: a
      *  stub is found by the host path of its ELF, and System.load of that name
-     *  must meet System.loadLibrary's module, not make a second one. */
+     *  must meet System.loadLibrary's module, not make a second one. So is any
+     *  other name in the install tree (another package's nativeLibraryDir). */
     private File hostLibraryFile(String path) {
         if (path.startsWith("/data/app/")) {
             File dir = nativeLibDir();
@@ -2777,7 +2997,7 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
                 return new File(dir, path.substring(name.length() + 1));
             }
         }
-        return new File(path);
+        return new File(InstalledSplits.hostPath(path));
     }
 
     /** System.load(path) from this loader's NativeLoaderShim. Unlike

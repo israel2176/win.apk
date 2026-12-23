@@ -235,6 +235,8 @@ public class WifiManager {
      *  (EXTRA_RESULTS_UPDATED): when the host says the scan finished
      *  (pumpEvents), or, on a host that reports no events, after the four
      *  seconds Windows takes. */
+    /** AOSP (@SystemApi): a scan charged to another app's work source; the same scan here. */
+    public boolean startScan(android.os.WorkSource workSource) { return startScan(); }
     public boolean startScan() {
         if (!com.macapk.loader.HostRadios.wifiStartScan()) return false;
         if (eventsReported()) return true;
@@ -575,6 +577,8 @@ public class WifiManager {
     /** AOSP calculateSignalLevel(int) (API 30): the level on the device's own
      *  scale, 0..getMaxSignalLevel(), which is AOSP's default of 4. */
     public int calculateSignalLevel(int rssi) { return calculateSignalLevel(rssi, 5); }
+    /** AOSP (API 30): the top of the device's signal scale, its default of 4. */
+    public int getMaxSignalLevel() { return calculateSignalLevel(Integer.MAX_VALUE); }
 
     /** AOSP isWifiApEnabled(), a system API: whether this device is running a
      *  hotspot. An app cannot start one here, and does not see the host's. */

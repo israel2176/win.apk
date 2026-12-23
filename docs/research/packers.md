@@ -229,6 +229,18 @@ decrypted code runs. Its payload then asks JNI for
 the stub as `MessageGuardException_<base64 of the field name and the
 fingerprint line>`). That is ART's memory layout, below.
 
+## AppGuard (`libAppGuard.so`)
+
+Seen in DJI Mimo (`dji.mimo` 2.4.8, arm64 only, issue #432). Its stub is an
+`AppComponentFactory` whose `instantiateClassLoader` loads the protector's
+library before any class of the app is made. Win.apk did not call that method,
+so the app's own `Application` was not found.
+
+Which library it loads goes by `e_machine` in `/proc/self/exe`: for `EM_X86_64`
+it takes `AppGuard-x86`, which this app does not ship. The process is x86_64,
+as on an x86_64 phone that translates arm64, so the app stops there with an
+`UnsatisfiedLinkError`.
+
 ## UPX-packed libraries
 
 Checked under Wine with a test library packed by UPX 4.2.2
@@ -298,6 +310,18 @@ Not yet: the elements of a new `DexClassLoader`, or of
 `PathClassLoader` (a hot-fix framework's way): those elements name a path but
 carry no `DexFile` here, so their classes are not found.
 
+## Yandex protector (`libpacker.so`)
+
+Yango (#440). A content provider's `attachInfo`, before the app's own code,
+builds the packer from a 28 KB `byte[]` constant (one fill-array-data payload:
+the converter copies a long one from string constants, `emitBulkFill` in
+`runtime/java/com/macapk/dex/Translator.java`), writes it to
+`/data/user/0/<package>/cache/<random>.so` and hands that path to
+`Runtime.load` through a class of its own, so the ELF reaches the JDK's own
+loader: `load_library` (`windows/host/guest_libs.cpp`) opens the host file the
+Android path names. The library then gives 7 DEX buffers to an
+`InMemoryDexClassLoader`.
+
 ## NetEase (Yidun) `libnesec`
 
 Dreamehome 2.6.7.0 (`com.dreame.smartlife`, issue #182) is wrapped by it: the
@@ -337,7 +361,8 @@ With both fixes above, Dreamehome draws its splash screen.
 soundcore 5.0.39 (`com.oceanwing.soundcore`, issue #181). The manifest's
 application is `s.h.e.l.l.S`; ijiami's x86_64 loaders `libexec.so` and
 `libexecmain.so` (from the APK's assets; the app's own libraries are
-arm64-only) decrypt 23 DEX images and hand them to
+arm64-only; soundcore 3.9.7 ships them in `lib/arm64-v8a` as
+`libexec_x86.so` and `libexecmain_x86.so`, recognised by the same names) decrypt 23 DEX images and hand them to
 `DexPathList.makeInMemoryDexElements`, then put the elements into the app
 loader's `pathList.dexElements`. Traced in Win.apk (November 2026):
 

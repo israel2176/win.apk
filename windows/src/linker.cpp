@@ -68,6 +68,7 @@ bool is_system_library(const std::string& file_name) {
         "libjnigraphics.so", "libvulkan.so", "libaaudio.so", "libamidi.so",
         "libnativewindow.so", "libstdc++.so", "libcamera2ndk.so",
         "libneuralnetworks.so", "libsync.so", "libbinder_ndk.so", "libicu.so",
+        "libicuuc.so", "libicui18n.so",
     };
     return k.count(file_name) != 0;
 }
@@ -272,7 +273,8 @@ GuestLibrary* GuestLinker::open_platform(const std::string& android_path, const 
 bool GuestLinker::has_library(const char* file_name, uint16_t machine) const {
     std::lock_guard<std::recursive_mutex> hold(lock_);
     for (const auto& l : libs_) {
-        if (!l->platform && l->image && l->image->machine() == machine && file_name_of(l->file) == file_name) {
+        if (!l->platform && l->image && l->image->machine() == machine &&
+            (file_name_of(l->file) == file_name || l->name == file_name)) {
             return true;
         }
     }

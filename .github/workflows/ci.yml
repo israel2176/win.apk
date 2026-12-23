@@ -210,6 +210,8 @@ jobs:
           "$RUNNER_TEMP/launcher-state-test"
           g++ -std=c++17 -Wall -Wextra -Werror windows/test/log_excerpt_test.cpp -o "$RUNNER_TEMP/log-excerpt-test"
           "$RUNNER_TEMP/log-excerpt-test"
+      - name: Run the report server's test (windows/report-worker, GitHub played by a stand-in)
+        run: node --test windows/report-worker/test/worker.test.mjs
 
   codecs:
     # The software codecs, the picture conversions, the WebM reader and AMediaMuxer's writers need
@@ -536,6 +538,8 @@ jobs:
         run: |
           mkdir -p bionic-scratch
           ./build/winapk-bionic-test.exe guest/libwinapk_bionic_guest.so "$(cygpath -w "$PWD/bionic-scratch")"
+      - name: Run the ICU test (libicuuc.so for .NET apps on Windows' icu.dll)
+        run: ./build/winapk-icu-test.exe | tee icu-test.log && grep -q "ALL PASSED" icu-test.log
       - name: Run the Android path mapper test
         run: ./build/winapk-paths-test.exe
       - name: Run the audio backend test
@@ -641,6 +645,18 @@ jobs:
           cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/zone-rules-test)"
           "$JAVA_HOME/bin/java" -cp "$cp" ZoneRulesProviderPropertyTest | tee zone-rules-test.log
           grep -q "ALL PASSED" zone-rules-test.log
+      - name: Run the pairip registry heuristic test
+        run: |
+          # ClassFileRewriter.collectPairipRegistryWirings wires an extracted "$NNN"
+          # sibling only when its first parameter is the class itself (the moved body),
+          # and skips one whose first parameter is the superclass (pairip's super
+          # call-site helper): wiring that helper ran only super.onCreate (Weather XL, #229).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -cp stage/lib/macapk-loader.jar -d build/pairip-reg-test \
+            windows/test/java/PairipRegistryHeuristicTest.java
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/pairip-reg-test)"
+          "$JAVA_HOME/bin/java" -cp "$cp" PairipRegistryHeuristicTest | tee pairip-reg-test.log
+          grep -q "ALL PASSED" pairip-reg-test.log
       - name: Run the app install test
         run: |
           # com.winapk.tools.AppInstall: a bundle installs as a device leaves it, and installs again from
@@ -745,6 +761,37 @@ jobs:
               || { echo "::error file=$overlay::the overlay no longer matches this JDK's StackTraceElement; redo the change on its file"; exit 1; }
           else
             echo "::warning::no lib/src.zip in $JAVA_HOME: the StackTraceElement overlay was not compared with the JDK's"
+          fi
+      - name: Run the Runtime.loadLibrary0 test
+        run: |
+          # libcore's Runtime.loadLibrary0(ClassLoader, String), which Firebase Sessions calls by
+          # reflection, loads for the loader it is given (java_base_patch/java/lang/Runtime.java;
+          # ITSME's start, GitHub #359).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -d build/runtime-loadlibrary-test windows/test/java/RuntimeLoadLibraryTest.java
+          "$JAVA_HOME/bin/java" --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)" \
+            --add-opens java.base/java.lang=ALL-UNNAMED \
+            -cp "$(cygpath -w build/runtime-loadlibrary-test)" RuntimeLoadLibraryTest | tee runtime-loadlibrary-test.log
+          grep -q "ALL PASSED" runtime-loadlibrary-test.log
+          # Outside its "Win.apk begin/end" blocks the overlay must be this JDK's own file.
+          overlay=windows/java/java_base_patch/java/lang/Runtime.java
+          if [[ -f "$JAVA_HOME/lib/src.zip" ]]; then
+            mkdir -p build/jdk-src
+            ( cd build/jdk-src && "$JAVA_HOME/bin/jar" xf "$(cygpath -w "$JAVA_HOME/lib/src.zip")" \
+                java.base/java/lang/Runtime.java )
+            awk '{ sub(/\r$/, "") } /Win\.apk begin/ { skip = 1; next } /Win\.apk end/ { skip = 0; next }
+                 skip && /^[ \t]*\/\/ JDK: / { sub(/\/\/ JDK: /, ""); print; next } !skip { print }' \
+              "$overlay" > build/Runtime.unpatched.java
+            # awk, not diff: the runner's MSYS2 has no diffutils.
+            tr -d '\r' < build/jdk-src/java.base/java/lang/Runtime.java > build/Runtime.jdk.java
+            awk 'NR == FNR { jdk[FNR] = $0; n = FNR; next }
+                 jdk[FNR] != $0 { printf "line %d:\n- %s\n+ %s\n", FNR, jdk[FNR], $0; bad = 1; exit }
+                 { m = FNR }
+                 END { if (!bad && n != m) { printf "%d lines in the JDK, %d in the overlay\n", n, m; bad = 1 }
+                       exit bad }' build/Runtime.jdk.java build/Runtime.unpatched.java \
+              || { echo "::error file=$overlay::the overlay no longer matches this JDK's Runtime; redo the change on its file"; exit 1; }
+          else
+            echo "::warning::no lib/src.zip in $JAVA_HOME: the Runtime overlay was not compared with the JDK's"
           fi
       - name: Reflection over the framework's classes
         run: |
@@ -926,6 +973,15 @@ jobs:
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bad-debug-info-test)" com.macapk.dex.BadDebugInfoTest \
             2>&1 | tee bad-debug-info-test.log
           grep -q "ALL PASSED" bad-debug-info-test.log
+      - name: Run the DEX converter's large array data test
+        run: |
+          # An array whose stores alone are over the JVM's 65535 bytes of code: Yango's 28 KB of bytes (#440).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/large-array-test windows/test/java/com/macapk/dex/LargeArrayDataTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/large-array-test)" com.macapk.dex.LargeArrayDataTest \
+            2>&1 | tee large-array-test.log
+          grep -q "ALL PASSED" large-array-test.log
       - name: Run the isolated splits DEX test
         run: |
           # An app with android:isolatedSplits="true" (Chrome): its feature splits' DEX stays out of the
@@ -965,6 +1021,14 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/volume-test windows/test/java/android/media/AudioManagerVolumeTest.java
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/volume-test)" android.media.AudioManagerVolumeTest
+      - name: Run the wake locks test
+        run: |
+          # What Windows is asked for by an app's wake locks and keep-screen-on windows, on a plain JVM (#332).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/wake-locks-test windows/test/java/com/macapk/loader/HostWakeLocksTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/wake-locks-test)" com.macapk.loader.HostWakeLocksTest | tee wake-locks-test.log
+          grep -q "ALL PASSED" wake-locks-test.log
       - name: Run the host touch test
         run: |
           # The MotionEvents touchscreen and pen contacts become, on a plain JVM.
@@ -990,6 +1054,16 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/apache-http-test)" \
             com.macapk.loader.ApacheHttpLegacyTest | tee apache-http-test.log
           grep -q "ALL PASSED" apache-http-test.log
+      - name: Run the GMS device oracle test
+        run: |
+          # GooglePlayServicesUtilLight is Win.apk's unless the app's own copy has members ours lacks
+          # (R8 renamed them): Baseus died with NoSuchFieldError on its renamed version code field.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/gms-oracle-test windows/test/java/com/macapk/loader/GmsDeviceOracleTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/gms-oracle-test)" \
+            com.macapk.loader.GmsDeviceOracleTest | tee gms-oracle-test.log
+          grep -q "ALL PASSED" gms-oracle-test.log
       - name: Run the call screening test
         run: |
           # android.telecom's CallScreeningService, InCallService and Call link, and answer as
@@ -1029,6 +1103,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/device-name"
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/device-name-test)" android.provider.DeviceNameTest             "$(cygpath -w "$RUNNER_TEMP/device-name")" | tee device-name-test.log
           grep -q "ALL PASSED" device-name-test.log
+      - name: Run the run files test
+        run: |
+          # Win.apk's run files in apps\<name>\ (the saved task, applinks.txt, host-urls) stay there:
+          # the code-dir migration took the task for the app's, and every start restored a stale one.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/run-files-test windows/test/java/com/macapk/loader/RunFilesRepairTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/run-files-test)"             com.macapk.loader.RunFilesRepairTest "$(cygpath -w "$RUNNER_TEMP/run-files")" | tee run-files-test.log
+          grep -q "ALL PASSED" run-files-test.log
       - name: Run the host country test
         run: |
           # TelephonyManager's country is Windows' "Country or region" (-Dwinapk.country), not the
@@ -1077,6 +1160,18 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/stubs-test windows/test/java/FrameworkStubsTest.java
           MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
             --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/stubs-test)" FrameworkStubsTest
+      - name: Run the bitmap parcel test
+        run: |
+          # A Bitmap through a Parcel and back (writeToParcel, CREATOR) as a device's: size, config,
+          # density, alpha, mutability, color space and pixels. hwui's host build only throws; the
+          # natives are windows/java/aosp_gfx's MissingNatives. In winapk-runtime (--java-test).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bitmap-parcel-test windows/test/java/BitmapParcelTest.java
+          MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
+            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/bitmap-parcel-test)" \
+            BitmapParcelTest | tee bitmap-parcel-test.log
+          grep -q "ALL PASSED" bitmap-parcel-test.log
       - name: Run the PBE providers test
         run: |
           # The password-based crypto Android answers from BC (PBEWithMD5AndDES with any salt, the
@@ -1232,6 +1327,17 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/applinks-test)" \
             com.macapk.loader.AppLinksTest "$(cygpath -w "$RUNNER_TEMP/applinks")" | tee applinks-test.log
           grep -q "ALL PASSED" applinks-test.log
+      - name: Run the installed paths test
+        run: |
+          # ApplicationInfo.nativeLibraryDir as a /data/app/... name, as on a device, and
+          # back to the host's file for System.load (com.macapk.loader.InstalledSplits).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/installed-paths-test \
+            windows/test/java/com/macapk/loader/InstalledPathsTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/installed-paths-test)" \
+            com.macapk.loader.InstalledPathsTest | tee installed-paths-test.log
+          grep -q "ALL PASSED" installed-paths-test.log
       - name: Run the installer of record test
         run: |
           # com.macapk.loader.InstallerOfRecord: Google Play reported as the
@@ -1305,6 +1411,18 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bt-classic-test windows/test/java/android/bluetooth/BluetoothClassicTest.java
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bt-classic-test)"             android.bluetooth.BluetoothClassicTest | tee bt-classic-test.log
           grep -q "ALL PASSED" bt-classic-test.log
+      - name: Run the Bluetooth audio profiles test
+        run: |
+          # A2DP and HEADSET (BluetoothAudioProfiles) over a stand-in for Windows, on a plain JVM: a paired
+          # headset Windows has connected makes getProfileConnectionState CONNECTED, getProfileProxy delivers
+          # BluetoothA2dp / BluetoothHeadset with the connected devices, BLUETOOTH_CONNECT and the adapter
+          # state rules, connect/disconnect by reflection answer false, Windows' list cached, and the
+          # broadcasts a device sends when a headset connects or goes (ACL, adapter, profiles, active device).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/bt-audio-test windows/test/java/android/bluetooth/BluetoothAudioProfilesTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/bt-audio-test)" android.bluetooth.BluetoothAudioProfilesTest | tee bt-audio-test.log
+          grep -q "ALL PASSED" bt-audio-test.log
       - name: Run the NFC test
         run: |
           # NFC over a contactless card reader on the PC (android.nfc.NfcService over PC/SC) with a stand-in
@@ -1330,6 +1448,17 @@ jobs:
             org.robolectric.res.android.FindEntryByNameTest "$(cygpath -w stage/bin/aosp/framework-res-34.apk)" \
             | tee find-entry-test.log
           grep -q "ALL PASSED" find-entry-test.log
+      - name: Run the APK from a file descriptor test
+        run: |
+          # ApkAssets.loadFromFd (ResourcesProvider.loadFromApk) on aosp-resources.jar: the whole APK, and
+          # the part between an offset and a length, read without moving or closing the descriptor, as
+          # libandroidfw reads it (Play services' modules add their APK's resources this way).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-resources.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/apkassets-fd-test windows/test/java/com/winapk/aospres/ApkAssetsFdTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/apkassets-fd-test)" com.winapk.aospres.ApkAssetsFdTest \
+            "$(cygpath -w stage/bin/aosp/framework-res-34.apk)" | tee apkassets-fd-test.log
+          grep -q "ALL PASSED" apkassets-fd-test.log
       - name: Run the Google token service test
         run: |
           # The master token held by the account's owner alone (com.macapk.gms.GmsStore,

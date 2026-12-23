@@ -163,8 +163,8 @@ app-specific code). Reports in Hebrew are welcome.
 Win.apk itself collects no personal data and sends none. It contacts other
 systems only for what you use: once a day it asks GitHub whether a newer
 Win.apk exists (a request that says nothing about you), and the built-in
-Store, Google services and **Report a problem** reach Google or GitHub when
-you use them. The Android apps you install connect to their own services,
+Store, Google services and **Report a problem** reach Google, GitHub or the
+project's report server when you use them. The Android apps you install connect to their own services,
 under their own privacy policies.
 
 ## Credits

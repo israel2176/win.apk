@@ -61,6 +61,7 @@
 //   Win.apk.exe app-not-responding --source android --json
 //   Win.apk.exe wifi-connect --ssid-hex <network> --source android --json
 //   Win.apk.exe camera-source [--webcam 0|1] --source android --json
+//   Win.apk.exe fingerprint --attempts <n> --title-hex <text> ... --source android --json
 //   Win.apk.exe wifi-guard ...        the watchdog that gives the PC its Wi-Fi back (host/wifi_guard.h)
 //   Win.apk.exe remove-shortcuts     the uninstaller's: the apps' shortcuts (remove_shortcuts_main)
 //
@@ -99,6 +100,7 @@
 #include <wintrust.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -127,11 +129,14 @@
 #include "third_party_stores.h"
 #include "update_signer.h"
 #include "updates.h"
+#include "../host/fingerprint.h"
+#include "../host/user_verification.h"
 #include "../host/window_fit.h"
 #include "../host/wifi_guard.h"
 #include "../host/wlan_port_windows.h"
 #include "../include/winapk/aot_stamp.h"
 #include "../include/winapk/package_events.h"
+#include "../include/winapk/url_schemes.h"
 
 namespace fs = std::filesystem;
 
@@ -164,6 +169,7 @@ constexpr UINT kInstallSets = WM_APP + 23;    // lParam: new std::vector<Install
 constexpr UINT kQuitIfIdle = WM_APP + 24;     // maybe_quit found nothing left: end, if that is still so
 constexpr UINT kInstallProbed = WM_APP + 25;  // lParam: new InstallProbe (a file read before its install)
 constexpr UINT kRunForwarded = WM_APP + 26;   // a shortcut's start (--run) handed over; lParam: new std::wstring (apk)
+constexpr UINT kReportSent = WM_APP + 28;     // lParam: new Report (what the report server answered)
 constexpr UINT kLinkChecked = WM_APP + 27;    // Settings' "Open a link": lParam new LinkCheck (open_link_thread)
 constexpr UINT_PTR kInfoBarTimer = 2;  // the InfoBar closes itself
 constexpr UINT_PTR kUpdateTimer = 3;   // hourly: is the daily update check due?
@@ -424,6 +430,23 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Settings", L"הגדרות"},
         {L"Installed", L"הותקנה"},
         {L"Storage", L"אחסון"},
+        {L"User data  ·  {0}", L"נתוני משתמש  ·  {0}"},
+        {L"What the app saved: accounts, files and settings.", L"מה שהאפליקציה שמרה: חשבונות, קבצים והגדרות."},
+        {L"Close {0} first, then try again.", L"סגרו את {0}, ואז נסו שוב."},
+        {L"Clear storage…", L"ניקוי נתונים…"},
+        {L"Clear storage", L"ניקוי נתונים"},
+        {L"Cache  ·  {0}", L"מטמון  ·  {0}"},
+        {L"Temporary files. The app makes them again when it needs them.",
+         L"קבצים זמניים. האפליקציה יוצרת אותם מחדש כשהיא צריכה."},
+        {L"Clear cache", L"ניקוי מטמון"},
+        {L"The cache of {0} was cleared.", L"המטמון של {0} נוקה."},
+        {L"Clear the storage of {0}?", L"לנקות את הנתונים של {0}?"},
+        {L"Everything the app saved, including accounts, files and settings, is deleted for good.",
+         L"כל מה שהאפליקציה שמרה, כולל חשבונות, קבצים והגדרות, יימחק לצמיתות."},
+        {L"Not everything {0} saved could be deleted: a file of it is in use. Try again in a moment.",
+         L"לא היה אפשר למחוק את כל מה ש-{0} שמרה: קובץ שלה נמצא בשימוש. נסו שוב בעוד רגע."},
+        {L"The storage of {0} was cleared. It opens as if it was just installed.",
+         L"הנתונים של {0} נוקו. היא תיפתח כאילו הותקנה עכשיו."},
         {L"Show", L"הצגה"},
         {L"Open", L"פתיחה"},
         {L"Desktop shortcut", L"קיצור דרך בשולחן העבודה"},
@@ -626,10 +649,20 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Report a problem", L"דיווח על בעיה"},
         {L"Report", L"דיווח"},
         {L"Report a problem with {0}", L"דיווח על בעיה ב-{0}"},
-        {L"Open report", L"פתיחת דיווח"},
+        {L"Send report", L"שליחת הדיווח"},
+        {L"Open on GitHub", L"פתיחה ב-GitHub"},
+        {L"What went wrong?", L"מה השתבש?"},
+        {L"See what is sent", L"הצגת מה שנשלח"},
+        {L"Report sent", L"הדיווח נשלח"},
+        {L"Open the report", L"פתיחת הדיווח"},
+        {L"The report was not sent", L"הדיווח לא נשלח"},
+        {L"This error was already reported. What you wrote was added there, and replies appear there.", L"השגיאה הזו כבר דווחה. מה שכתבת נוסף לדיווח הקיים, ושם יופיעו גם התשובות."},
+        {L"Replies appear on the report's page. Save its address to come back to it.", L"התשובות יופיעו בעמוד הדיווח. כדאי לשמור את הכתובת שלו כדי לחזור אליו."},
+        {L"Too many reports were sent today. Try again tomorrow, or report on GitHub.", L"נשלחו היום יותר מדי דיווחים. אפשר לנסות שוב מחר, או לדווח ב-GitHub."},
+        {L"The report server could not be reached. You can report on GitHub instead.", L"לא ניתן היה להגיע לשרת הדיווחים. אפשר לדווח ב-GitHub במקום."},
         {L"Check whether it was already reported", L"בדיקה אם הבעיה כבר דווחה"},
-        {L"Opens a GitHub issue with the app's details and log", L"פותח דיווח ב-GitHub עם פרטי האפליקציה והיומן"},
-        {L"A GitHub form opens with the version and errors (you can review it before posting).", L"ייפתח טופס ב-GitHub עם פרטי הגרסה והשגיאות (אפשר לעבור עליו לפני השליחה)."},
+        {L"Sends the app's details and errors, without a GitHub account", L"שולח את פרטי האפליקציה והשגיאות, בלי חשבון GitHub"},
+        {L"The report is public on GitHub: what you write, the versions, the graphics card and the log's error lines. No account is needed.", L"הדיווח גלוי לכולם ב-GitHub: מה שכתבת, הגרסאות, כרטיס המסך ושורות השגיאה מהיומן. אין צורך בחשבון."},
         {L"Couldn't install", L"ההתקנה נכשלה"},
         {L"This app is built only for 32-bit ARM, which Win.apk cannot run. Download its x86_64 or arm64-v8a build.",
          L"האפליקציה הזו בנויה רק לארם 32 ביט, ו-Win.apk לא יכול להריץ אותה. הורד את הגרסה שלה ל-x86_64 או ל-arm64-v8a."},
@@ -679,6 +712,12 @@ const wchar_t* tr(const wchar_t* en) {
         // Android's own Hebrew (Settings, iw): network_connection_request_dialog_title, network_connection_connect.
         {L"Device to use with {0}", L"מכשיר לשימוש עם {0}"},
         {L"Connect", L"התחברות"},
+        // fingerprint_dialog_touch_sensor, fingerprint_not_recognized, fingerprint_acquired_insufficient,
+        // biometric_dialog_use_pin.
+        {L"Touch the fingerprint sensor", L"יש לגעת בחיישן טביעות האצבע"},
+        {L"Not recognized", L"לא זוהתה"},
+        {L"Can't process fingerprint. Try again.", L"לא ניתן לעבד את טביעת האצבע. אפשר לנסות שוב."},
+        {L"Use PIN", L"שימוש בקוד אימות"},
         {L"Wi-Fi network: {0}\nWhile the app uses the device, this PC's Wi-Fi is connected to it instead of your "
          L"network.",
          L"רשת Wi-Fi: {0}\nכל עוד האפליקציה משתמשת במכשיר, המחשב מחובר אליו ב-Wi-Fi במקום לרשת שלך."},
@@ -1926,7 +1965,7 @@ using SplitFile = std::pair<fs::path, std::wstring>;
 struct InstallJob {
     fs::path source;
     std::wstring name;
-    bool temporary;     // the Store's app as Win.apk downloaded it, removed once it is in the library
+    bool temporary;     // a file Win.apk downloaded (the Store's app, Google's), removed once it is in the library
     std::vector<SplitFile> splits = {};  // the other APKs of its session (several files of one app, install_files)
 };
 
@@ -2468,6 +2507,38 @@ int http_get(const std::wstring& url, const fs::path& out, const std::wstring& e
                 status = 0;
             }
         }
+    }
+    if (request) WinHttpCloseHandle(request);
+    if (connection) WinHttpCloseHandle(connection);
+    return status;
+}
+
+// POSTs `json` to `url`. Returns the HTTP status, 0 when the server could not be reached, and the reply's
+// first 64 KB in `out`.
+int http_post_json(const std::wstring& url, const std::string& json, std::string* out) {
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    uc.dwHostNameLength = uc.dwUrlPathLength = static_cast<DWORD>(-1);
+    if (!http_session() || !WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) return 0;
+    const std::wstring host(uc.lpszHostName, uc.dwHostNameLength), path(uc.lpszUrlPath, uc.dwUrlPathLength);
+    HINTERNET connection = WinHttpConnect(http_session(), host.c_str(), uc.nPort, 0);
+    HINTERNET request = connection ? WinHttpOpenRequest(connection, L"POST", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                        WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                        uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                                   : nullptr;
+    int status = 0;
+    const DWORD bytes = static_cast<DWORD>(json.size());
+    if (request &&
+        WinHttpSendRequest(request, L"Content-Type: application/json", static_cast<DWORD>(-1),
+                           const_cast<char*>(json.data()), bytes, bytes, 0) &&
+        WinHttpReceiveResponse(request, nullptr)) {
+        DWORD code = 0, size = sizeof(code);
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
+        status = static_cast<int>(code);
+        char buf[4096];
+        DWORD n = 0;
+        while (out->size() < 64 * 1024 && WinHttpReadData(request, buf, sizeof buf, &n) && n > 0) out->append(buf, n);
     }
     if (request) WinHttpCloseHandle(request);
     if (connection) WinHttpCloseHandle(connection);
@@ -4216,6 +4287,8 @@ constexpr int kPromptLink2 = 0x7001;  // the second link's
 // the like, so switches numbered from 1 took a click on Remove for a click on the first switch.
 constexpr int kPromptSwitch = 0x7100;
 
+constexpr UINT kPromptEvent = WM_APP + 1;  // to a prompt's own window: Prompt::on_event
+
 struct Prompt {
     std::wstring app, question, note;
     std::wstring caption;  // the window's title; the app's name when empty
@@ -4235,10 +4308,13 @@ struct Prompt {
                            // not-responding dialogs), none of which is the one to take
     bool footer = false;   // the buttons in a footer at the end, else stacked full width
     bool timeout = false;  // closes itself after kAskTimeoutMs
+    std::function<void()> on_shown;        // the window is up
+    std::function<void(WPARAM)> on_event;  // a kPromptEvent another thread posted to `window`
     int default_id = 0;    // Enter
     // A one-line text field under the note (`input_hint` its placeholder, `input` its first text). When the dialog
     // ends `input` holds what it says. Enter in it answers `default_id`, Escape closes the dialog.
-    bool has_input = false;
+    // `prose`: the user's own words, which read in the language's direction, not a link's or a name's.
+    bool has_input = false, prose = false;
     std::wstring input, input_hint;
     HWND edit = nullptr;
     RectF input_rect;
@@ -4387,13 +4463,17 @@ float layout_prompt(Graphics& g, Prompt& p, float W, bool draw) {
     return y + px(16);
 }
 
+std::wstring edit_text(HWND edit) {
+    std::vector<wchar_t> buf(static_cast<size_t>(GetWindowTextLengthW(edit)) + 1, L'\0');
+    GetWindowTextW(edit, buf.data(), static_cast<int>(buf.size()));
+    return buf.data();
+}
+
 // The owner takes input again before the dialog goes, so Windows hands it the activation. A text field's
 // text is kept in `input` first.
 void close_prompt(Prompt& p) {
     if (p.edit) {
-        std::vector<wchar_t> buf(static_cast<size_t>(GetWindowTextLengthW(p.edit)) + 1, L'\0');
-        GetWindowTextW(p.edit, buf.data(), static_cast<int>(buf.size()));
-        p.input = buf.data();
+        p.input = edit_text(p.edit);
         p.edit = nullptr;
     }
     if (p.owner) EnableWindow(p.owner, TRUE);
@@ -4502,6 +4582,9 @@ LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetTextColor(reinterpret_cast<HDC>(wp), colorref(g_t.text));
             SetBkColor(reinterpret_cast<HDC>(wp), colorref(g_t.card));
             return reinterpret_cast<LRESULT>(g_edit_brush);
+        case kPromptEvent:
+            if (p->on_event) p->on_event(wp);
+            return 0;
         case WM_CLOSE: close_prompt(*p); return 0;
         case WM_TIMER: close_prompt(*p); return 0;  // no answer in time: nothing changes
         case WM_DESTROY: p->window = nullptr; return 0;
@@ -4549,7 +4632,7 @@ int show_prompt(Prompt& p, const RECT& over) {
     // Cancel under an accent Remove, the eye otherwise takes the accent one for Enter's.
     if (!p.focus) p.focus = p.default_id;
     if (p.has_input) {
-        // A link or a name reads left to right in either language.
+        // A link or a name reads left to right in either language; the user's own words (`prose`) in the language's.
         const RectF& r = p.input_rect;
         p.edit = CreateWindowExW(WS_EX_LTRREADING, L"EDIT", p.input.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                  static_cast<int>(std::lround(r.X + px(10))),
@@ -4559,8 +4642,10 @@ int show_prompt(Prompt& p, const RECT& over) {
         if (p.edit) {
             // A child of a mirrored (Hebrew) window inherits the mirroring, which reads its text right to left:
             // "https://" showed as "//:https". The box is the same either way; the text stays left to right.
-            SetWindowLongPtrW(p.edit, GWL_EXSTYLE,
-                              GetWindowLongPtrW(p.edit, GWL_EXSTYLE) & ~(WS_EX_LAYOUTRTL | WS_EX_RTLREADING | WS_EX_RIGHT));
+            if (!p.prose)
+                SetWindowLongPtrW(p.edit, GWL_EXSTYLE,
+                                  GetWindowLongPtrW(p.edit, GWL_EXSTYLE) &
+                                      ~(WS_EX_LAYOUTRTL | WS_EX_RTLREADING | WS_EX_RIGHT));
             SendMessageW(p.edit, WM_SETFONT, reinterpret_cast<WPARAM>(g_edit_font), FALSE);
             if (!p.input_hint.empty())
                 SendMessageW(p.edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(p.input_hint.c_str()));
@@ -4572,6 +4657,7 @@ int show_prompt(Prompt& p, const RECT& over) {
     ShowWindow(p.window, SW_SHOW);
     SetForegroundWindow(p.window);
     if (p.edit) SetFocus(p.edit);
+    if (p.on_shown) p.on_shown();
     MSG m;
     while (p.window) {
         const BOOL got = GetMessageW(&m, nullptr, 0, 0);
@@ -4789,11 +4875,14 @@ void error_with_log(const std::wstring& main, const std::wstring& content, const
 }
 
 // ---------------------------------------------------------------------------
-// Report a problem: GitHub's "An app does not work" form (.github/ISSUE_TEMPLATE/app_problem.yml) opened in the
-// browser with what the launcher knows filled in (its one field, by the field's id), and the logs folder with the
-// app's log (and its newest crash dump) selected to drag in. Nothing is uploaded by itself: a log can hold the user's name and paths,
-// so what goes in the report is the user's choice. The log stays out of the URL too, which GitHub cuts at about 8 KB.
+// Report a problem, in one of two ways the user picks. Send report posts it to the project's report server
+// (windows/report-worker), whose GitHub App opens the issue: no GitHub account is needed. Open on GitHub opens the
+// "An app does not work" form (.github/ISSUE_TEMPLATE/app_problem.yml) in the browser with what the launcher knows
+// filled in, and the logs folder with the app's log (and its newest crash dump) selected to drag in. Nothing is sent
+// before the user presses one of them, the dialog shows what would be, and the whole log is never sent: it can hold
+// the user's name and paths. GitHub cuts a URL at about 8 KB, so the form gets less of the log than the server.
 
+constexpr wchar_t kReportUrl[] = L"https://winapk-report.israelcodes.ovh/report";
 constexpr wchar_t kIssuesUrl[] = L"https://github.com/israel2176/win.apk/issues";
 
 // A query value: UTF-8, everything but the unreserved characters percent-encoded.
@@ -4899,48 +4988,159 @@ std::wstring user_name() {
     return n > 0 && n < 256 ? std::wstring(name, n) : std::wstring();
 }
 
-// Asks first, with a link to the open reports on the same app so a second one is not opened, then opens the form and
-// the logs. `name` is the library name, `log` the log that tells what happened, `what` the sentence the user saw.
-void report_problem(HWND parent, const std::wstring& name, const std::wstring& label, const fs::path& log,
-                    const std::wstring& what) {
-    const std::vector<std::string> pkg = package_of(name);
-    const std::wstring package = pkg.empty() ? std::wstring() : utf8_to_wide(pkg[0]);
-    const std::wstring app_version = pkg.size() > 2 ? utf8_to_wide(pkg[2]) : std::wstring();
+// One report. `text` is the user's sentence and the one they saw; `lines` the log's lines that say what failed
+// (launcher/log_excerpt.h), without the user's name.
+struct Report {
+    std::wstring name, label, package, app_version, text;
+    fs::path log;
+    int status = 0;      // the server's answer
+    std::string reply;
 
-    const std::wstring search = std::wstring(kIssuesUrl) + L"?q=" +
-                                url_escape(L"is:issue is:open \"" + (package.empty() ? label : package) + L"\"");
-    Prompt p;
-    p.question = fmt(L"Report a problem with {0}", {label});
-    p.note = tr(L"A GitHub form opens with the version and errors (you can review it before posting).");
-    p.link = tr(L"Check whether it was already reported");
-    p.on_link = [search] { ShellExecuteW(nullptr, L"open", search.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
-    p.buttons = {{IDOK, tr(L"Open report")}, {IDCANCEL, tr(L"Cancel")}};
-    p.default_id = IDOK;
-    if (run_dialog(p, parent) != IDOK) return;
-
-    // The title: "<App name> <version>: <what goes wrong>".
-    const std::wstring app_line = label + (app_version.empty() ? L"" : L" " + app_version) +
-                                  (package.empty() ? L"" : L" (" + package + L")");
-    std::wstring url = std::wstring(kIssuesUrl) + L"/new?template=app_problem.yml";
-    url += L"&title=" + url_escape(label + (app_version.empty() ? L"" : L" " + app_version) + L": " + what);
-    // The form has one field; the versions go under the user's sentence in it.
-    std::wstring body = what + (what.empty() ? L"" : L"\n\n") + L"App: " + app_line + L"\nWin.apk: " + version() +
-                        L"\nWindows: " + windows_version();
-    if (const std::wstring gpu = gpu_name(); !gpu.empty()) body += L"\nGraphics: " + gpu;
-    url += L"&what-happens=" + url_escape(body);
-    // The log's lines that say what failed (launcher/log_excerpt.h), without the user's name, in the form's "log"
-    // field; the whole file is still selected below for dragging in.
-    if (const std::string lines = log_excerpt::excerpt(log.empty() ? std::string() : read_tail(log, 2 << 20),wide_to_utf8(user_name())); !lines.empty()) {
-        url += L"&log=" + url_escape(utf8_to_wide(lines));
+    std::string lines(size_t budget) const {
+        return log_excerpt::excerpt(log.empty() ? std::string() : read_tail(log, 2 << 20), wide_to_utf8(user_name()),
+                                    budget);
     }
+};
+
+constexpr size_t kFormLog = 4500, kSentLog = 30000;  // of the log, in bytes as a URL holds them
+
+int g_reports_sending = 0;  // the library's thread only: the hidden process stays until they are answered
+
+// The app and the machine, a line each, as the form and the server's issue have them.
+std::wstring report_facts(const Report& r) {
+    std::wstring s = L"App: " + r.label + (r.app_version.empty() ? L"" : L" " + r.app_version) +
+                     (r.package.empty() ? L"" : L" (" + r.package + L")") + L"\nWin.apk: " + version() + L"\nWindows: " +
+                     windows_version();
+    if (const std::wstring gpu = gpu_name(); !gpu.empty()) s += L"\nGraphics: " + gpu;
+    return s;
+}
+
+void open_report_form(const Report& r) {
+    // The title: "<App name> <version>: <what goes wrong>".
+    std::wstring url = std::wstring(kIssuesUrl) + L"/new?template=app_problem.yml";
+    url += L"&title=" + url_escape(r.label + (r.app_version.empty() ? L"" : L" " + r.app_version) + L": " +
+                                   r.text.substr(0, r.text.find(L'\n')));
+    // The form has one field; the versions go under the user's sentence in it.
+    url += L"&what-happens=" + url_escape(r.text + (r.text.empty() ? L"" : L"\n\n") + report_facts(r));
+    if (const std::string lines = r.lines(kFormLog); !lines.empty()) url += L"&log=" + url_escape(utf8_to_wide(lines));
     ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 
     std::vector<fs::path> files;
     std::error_code ec;
-    if (!log.empty() && fs::exists(log, ec)) files.push_back(log);
-    if (const fs::path dump = newest_dump(name); !dump.empty()) files.push_back(dump);
+    if (!r.log.empty() && fs::exists(r.log, ec)) files.push_back(r.log);
+    if (const fs::path dump = newest_dump(r.name); !dump.empty()) files.push_back(dump);
     if (files.empty()) open_path(logs_dir());
     else select_in_explorer(files);
+}
+
+DWORD WINAPI report_thread(void* param) {
+    auto* r = static_cast<Report*>(param);
+    std::string json;
+    auto field = [&json](const char* key, const std::string& value) {
+        json += (json.empty() ? "{\"" : ",\"") + std::string(key) + "\":" + al::json_quote(value);
+    };
+    field("app", wide_to_utf8(r->label));
+    field("package", wide_to_utf8(r->package));
+    field("appVersion", wide_to_utf8(r->app_version));
+    field("winapk", wide_to_utf8(version()));
+    field("windows", wide_to_utf8(windows_version()));
+    field("graphics", wide_to_utf8(gpu_name()));
+    field("what", wide_to_utf8(r->text));
+    field("log", r->lines(kSentLog));
+    json += "}";
+    r->status = http_post_json(kReportUrl, json, &r->reply);
+    if (!PostMessageW(g_main, kReportSent, 0, reinterpret_cast<LPARAM>(r))) delete r;
+    return 0;
+}
+
+// The server's answer: the issue's link, or the form instead.
+void report_sent(std::unique_ptr<Report> r) {
+    --g_reports_sending;
+    std::string url;  // {"url":"https://github.com/...","number":1}
+    if (r->status == 200 || r->status == 201) {
+        if (const size_t at = r->reply.find("\"url\":\""); at != std::string::npos)
+            url = r->reply.substr(at + 7, r->reply.find('"', at + 7) - at - 7);
+    }
+    Prompt p;
+    if (url.rfind(wide_to_utf8(kIssuesUrl) + "/", 0) == 0) {
+        const std::wstring link = utf8_to_wide(url);
+        p.question = tr(L"Report sent");
+        p.note = r->status == 200 ? tr(L"This error was already reported. What you wrote was added there, and replies appear there.")
+                                  : tr(L"Replies appear on the report's page. Save its address to come back to it.");
+        p.link = tr(L"Open the report");
+        p.on_link = [link] { ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
+        p.buttons = {{IDCLOSE, tr(L"Close")}};
+        p.default_id = IDCLOSE;
+        run_dialog(p, owner());
+    } else {
+        p.question = tr(L"The report was not sent");
+        p.note = r->status == 429 ? tr(L"Too many reports were sent today. Try again tomorrow, or report on GitHub.")
+                                  : tr(L"The report server could not be reached. You can report on GitHub instead.");
+        p.buttons = {{IDOK, tr(L"Open on GitHub")}, {IDCANCEL, tr(L"Cancel")}};
+        p.default_id = IDOK;
+        if (run_dialog(p, owner()) == IDOK) open_report_form(*r);
+    }
+    maybe_quit();
+}
+
+// Asks first, with a link to the open reports on the same app so a second one is not opened, then sends the report
+// or opens the form. `name` is the library name, `log` the log that tells what happened, `what` the sentence the
+// user saw.
+void report_problem(HWND parent, const std::wstring& name, const std::wstring& label, const fs::path& log,
+                    const std::wstring& what) {
+    const std::vector<std::string> pkg = package_of(name);
+    auto r = std::make_unique<Report>();
+    r->name = name;
+    r->label = label;
+    r->log = log;
+    if (!pkg.empty()) r->package = utf8_to_wide(pkg[0]);
+    if (pkg.size() > 2) r->app_version = utf8_to_wide(pkg[2]);
+    auto set_text = [&r, &what](std::wstring own) {
+        r->text = own + (own.empty() || what.empty() ? L"" : L"\n\n") + what;
+    };
+
+    const std::wstring search = std::wstring(kIssuesUrl) + L"?q=" +
+                                url_escape(L"is:issue is:open \"" + (r->package.empty() ? label : r->package) + L"\"");
+    constexpr int kSend = 310, kForm = 311;
+    std::wstring own;
+    int pressed = 0;
+    for (;;) {
+        Prompt p;
+        p.question = fmt(L"Report a problem with {0}", {label});
+        p.note = tr(L"The report is public on GitHub: what you write, the versions, the graphics card and the log's error "
+                    L"lines. No account is needed.");
+        p.has_input = p.prose = true;
+        p.input = own;
+        p.input_hint = tr(L"What went wrong?");
+        p.link = tr(L"See what is sent");
+        p.on_link = [&p, &r, &set_text] {
+            set_text(edit_text(p.edit));
+            const fs::path f = logs_dir() / L"report.txt";
+            std::ofstream(f, std::ios::binary | std::ios::trunc)
+                << "\xEF\xBB\xBF" << wide_to_utf8(r->text) << "\n\n" << wide_to_utf8(report_facts(*r)) << "\n\n"
+                << r->lines(kSentLog) << "\n";
+            open_path(f);
+        };
+        p.link2 = tr(L"Check whether it was already reported");
+        p.on_link2 = [search] { ShellExecuteW(nullptr, L"open", search.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
+        p.buttons = {{kSend, tr(L"Send report")}, {kForm, tr(L"Open on GitHub")}, {IDCANCEL, tr(L"Cancel")}};
+        p.default_id = kSend;
+        pressed = run_dialog(p, parent);
+        own = p.input;
+        set_text(own);
+        // Nothing said and nothing in the log: there is no report to send, so it asks again.
+        if (pressed != kSend || !r->text.empty() || !r->lines(kSentLog).empty()) break;
+        MessageBeep(MB_ICONWARNING);
+    }
+    if (pressed == kForm) open_report_form(*r);
+    if (pressed != kSend) return;
+    ++g_reports_sending;
+    if (HANDLE t = CreateThread(nullptr, 0, report_thread, r.get(), 0, nullptr)) {
+        r.release();
+        CloseHandle(t);
+    } else {
+        report_sent(std::move(r));
+    }
 }
 
 std::vector<fs::path> pick_files(bool multiple, const wchar_t* title) {
@@ -5028,9 +5228,9 @@ std::wstring install_name(const fs::path& source) {
 
 // Queues an install. A quiet one (the Store's own app, which Win.apk downloads)
 // installs a download it then removes, and shows no install window: the Store's
-// page shows its progress.
+// page shows its progress. `downloaded`: a file Win.apk downloaded, removed too.
 void install(const fs::path& source, std::wstring name = L"", bool quiet = false,
-             std::vector<SplitFile> splits = {}) {
+             std::vector<SplitFile> splits = {}, bool downloaded = false) {
     if (name.empty()) name = install_name(source);
     if (is_pending(name)) return;  // the same file twice
     if (!any_pending() && !g_install_wnd) g_jobs.clear();
@@ -5039,8 +5239,8 @@ void install(const fs::path& source, std::wstring name = L"", bool quiet = false
     job.file = source.filename().wstring();
     job.update = find_app(name) != nullptr;
     g_jobs.push_back(job);
-    CloseHandle(CreateThread(nullptr, 0, install_thread, new InstallJob{source, name, quiet, std::move(splits)}, 0,
-                             nullptr));
+    CloseHandle(CreateThread(nullptr, 0, install_thread, new InstallJob{source, name, quiet || downloaded,
+                                                                               std::move(splits)}, 0, nullptr));
     update_timer();
     rebuild_tiles();
     if (!quiet || g_install_wnd) show_install_window();
@@ -5337,6 +5537,7 @@ void open_shortcut_app(const fs::path& apk, const std::wstring& url = L"") {
 }
 
 void appops_forget(const std::string& pkg);
+void appops_reset_runtime(const std::string& pkg);
 std::vector<std::string> package_of(const std::wstring& name);
 namespace appops {
 bool stop_runtime_of(const fs::path& apk, DWORD wait_ms = 0);
@@ -5406,20 +5607,79 @@ void remove_app_files(const std::wstring& name) {
     }
 }
 
-// What the app saved, as Android's "Clear storage" and uninstall take it: its data folder
-// (android\data\data\<package>, and the <package>_<version> folders older runs made) and its folders
-// in shared storage (Android\data and Android\obb).
-void remove_app_data(const std::string& pkg) {
-    if (pkg.empty() || pkg.find_first_of("/\\:") != std::string::npos || pkg == "." || pkg == "..") return;
-    const std::wstring p = utf8_to_wide(pkg);
+// What the app saved, as Android's uninstall takes it (library_files.h, data_folders), and the
+// <package> and <package>_<version> data folders older runs made.
+void remove_app_data(const std::wstring& name, const std::string& pkg) {
     const fs::path android = data_dir() / L"android";
-    remove_tree(android / L"data" / L"data" / p);
+    const std::vector<fs::path> dirs = winapk::launcher::data_folders(android, name, pkg, true);
+    if (dirs.empty()) return;
+    for (const fs::path& d : dirs) remove_tree(d);
+    remove_tree(android / L"data" / L"data" / utf8_to_wide(pkg));
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(android / L"data" / L"data", ec)) {
-        if (e.path().filename().wstring().rfind(p + L"_", 0) == 0) remove_tree(e.path());
+        if (e.path().filename().wstring().rfind(utf8_to_wide(pkg) + L"_", 0) == 0) remove_tree(e.path());
     }
-    remove_tree(android / L"sdcard" / L"Android" / L"data" / p);
-    remove_tree(android / L"sdcard" / L"Android" / L"obb" / p);
+}
+
+// App details > Storage: what the app saved and its caches, in bytes (the caches are not in `data`, as in
+// Android's "User data" and "Cache").
+struct SavedSizes {
+    uintmax_t data = 0, cache = 0;
+    bool running = false;  // whether the app ran when they were taken
+};
+
+SavedSizes saved_sizes(const std::wstring& name, const std::string& pkg) {
+    const fs::path android = data_dir() / L"android";
+    SavedSizes s;
+    s.running = app_is_running(name);
+    for (const fs::path& d : winapk::launcher::cache_folders(android, name, pkg)) s.cache += folder_size(d);
+    for (const fs::path& d : winapk::launcher::data_folders(android, name, pkg, false)) s.data += folder_size(d);
+    s.data -= (std::min)(s.data, s.cache);
+    return s;
+}
+
+// Empties folders and leaves them, as installd does; a file in use stays.
+void empty_folders(const std::vector<fs::path>& dirs) {
+    for (const fs::path& d : dirs) {
+        std::error_code ec;
+        std::vector<fs::path> inside;
+        for (const auto& e : fs::directory_iterator(d, ec)) inside.push_back(e.path());
+        for (const fs::path& p : inside) remove_tree(p);
+    }
+}
+
+// Android's "Clear cache": the app may be running, and nothing is asked.
+void clear_cache(const App& a, const std::string& pkg) {
+    empty_folders(winapk::launcher::cache_folders(data_dir() / L"android", a.name, pkg));
+    info(fmt(L"The cache of {0} was cleared.", {a.label}), kSuccess);
+}
+
+// Android's "Clear storage" (ActivityManagerService.clearApplicationUserData): the app is stopped, what it saved is
+// deleted, and it asks for its permissions again. False when the user said no.
+bool clear_storage(const App& a, const std::string& pkg) {
+    if (!confirm(fmt(L"Clear the storage of {0}?", {a.label}),
+                 tr(L"Everything the app saved, including accounts, files and settings, is deleted for good."),
+                 tr(L"Clear storage"))) {
+        return false;
+    }
+    for (const App& other : library()) {  // every copy of the package shares its folders in shared storage
+        const std::vector<std::string> p = package_of(other.name);
+        if (p.empty() || p[0] != pkg) continue;
+        force_stop(other);
+        if (app_running(other.name)) {  // its files would come back, or be left half there
+            info(fmt(L"Close {0} first, then try again.", {other.label}), kError);
+            return false;
+        }
+    }
+    empty_folders(winapk::launcher::data_folders(data_dir() / L"android", a.name, pkg, false));
+    appops_reset_runtime(pkg);
+    if (saved_sizes(a.name, pkg).data > 0) {
+        info(fmt(L"Not everything {0} saved could be deleted: a file of it is in use. Try again in a moment.",
+                 {a.label}), kError);
+    } else {
+        info(fmt(L"The storage of {0} was cleared. It opens as if it was just installed.", {a.label}), kSuccess);
+    }
+    return true;
 }
 
 // Asks before removing: Remove, with a box for what the app saved (off: it stays, so
@@ -5466,9 +5726,10 @@ bool remove_app(const App& app, bool ask, bool with_data = false) {
             other = other || (!p.empty() && p[0] == pkg[0]);
         }
         if (!other) appops_forget(pkg[0]);
-        if (!other && with_data) remove_app_data(pkg[0]);
+        if (!other && with_data) remove_app_data(copy.name, pkg[0]);
     }
     remove_app_shortcuts(copy);
+    winapk::url_schemes::take_away(copy.apk.wstring());
     remove_app_files(copy.name);
     winapk::launcher::drop_taken_out(library_dir(), copy.name);  // what is left is deleted at the next start
     write_registry();
@@ -6821,6 +7082,7 @@ int remove_shortcuts_main() {
         ec.clear();
     }
     fs::remove(start_menu_apps(), ec);  // when empty
+    winapk::url_schemes::take_away(L"");  // the apps' URL schemes, for the same reason
     SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, known_folder(FOLDERID_Desktop).c_str(), nullptr);
     return 0;
 }
@@ -7222,7 +7484,7 @@ void setup_checked(std::unique_ptr<SetupCheck> c) {
         const std::wstring name = install_name(c->file);
         g_setup.installing[c->pkg] = name;
         g_setup_names.insert(name);
-        install(c->file, name);
+        install(c->file, name, false, {}, fetched);
     }
     // A copy from APKPure that did not pass: the row's button opens APKMirror from now on.
     if (fetched && !passed && !c->pkg.empty()) g_setup.fetch_failed.insert(c->pkg);
@@ -7983,6 +8245,21 @@ void remove_old_store_data() {
     }
 }
 
+// What an earlier run left half done, removed at start in the background: what the Google services setup
+// downloaded (the setup keeps no list of it past its process, so nothing reads it again), and the sessions of
+// stores that ended before they installed them, with the install helper's logs, after the days Android keeps a
+// session.
+void remove_leftovers() {
+    if (HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
+            std::error_code e;
+            fs::remove_all(data_dir() / L"downloads" / L"google", e);
+            winapk::launcher::remove_older_than(data_dir() / L"staging", winapk::launcher::kSessionMaxAge);
+            return 0;
+        }, nullptr, 0, nullptr)) {
+        CloseHandle(t);
+    }
+}
+
 // ---- Software updates ----------------------------------------------------------
 //
 // The check and the download run on threads (update_check_thread, update_download_thread) and report to the
@@ -8564,6 +8841,7 @@ void show_info(const App& app) {
     const std::wstring apk_size = format_bytes(fs::file_size(a.apk, ec) + (has_splits ? folder_size(splits) : 0));
     const std::wstring files_size = format_bytes(folder_size(app_dir(a.name)));
     const std::vector<std::string> pkg = package_of(a.name);
+    const auto saved = std::make_shared<SavedSizes>(pkg.empty() ? SavedSizes{} : saved_sizes(a.name, pkg[0]));
     Page p;
     p.app = a.name;
     p.title = a.label;
@@ -8571,7 +8849,7 @@ void show_info(const App& app) {
     p.sub += pkg.empty() ? a.name : utf8_to_wide(pkg[0]);
     p.back = true;
     p.from = kLibraryView;
-    p.build = [a, apk_size, has_splits, files_size] {
+    p.build = [a, apk_size, has_splits, files_size, pkg, saved] {
         std::vector<Section> out;
         // The orientation the app opens in: what its manifest fixes, or the user's choice for it over the settings'.
         std::vector<Row> window;
@@ -8675,7 +8953,7 @@ void show_info(const App& app) {
             const fs::path log = fs::exists(run_log(a.name), ec2) ? run_log(a.name) : install_log(a.name);
             std::vector<Row> trouble = {
                 button_row(tr(L"Log"), tr(L"View the app's recent logs"), tr(L"Show log"), [log] { show_logs(log); }),
-                button_row(tr(L"Report a problem"), tr(L"Opens a GitHub issue with the app's details and log"),
+                button_row(tr(L"Report a problem"), tr(L"Sends the app's details and errors, without a GitHub account"),
                            tr(L"Report"), [a, log] { report_problem(g_main, a.name, a.label, log, {}); })};
             if (debug_mode()) {
                 trouble.push_back(button_row(tr(L"Threads"),
@@ -8684,8 +8962,8 @@ void show_info(const App& app) {
             }
             out.push_back({tr(L"Troubleshooting"), std::move(trouble), L""});
         }
-        out.push_back({tr(L"Storage"),
-                       {button_row(fmt(has_splits ? L"The app's files  ·  {0}" : L"The app's file  ·  {0}",
+        std::vector<Row> storage = {
+                        button_row(fmt(has_splits ? L"The app's files  ·  {0}" : L"The app's file  ·  {0}",
                                        {apk_size}),
                                    a.apk.wstring(), tr(L"Show"),
                                    [a] { show_in_explorer(a.apk); }),
@@ -8693,8 +8971,31 @@ void show_info(const App& app) {
                                    fmt(L"What Win.apk prepared to run the app: {0}",  // a path reads left to right
                                        {g_rtl ? L"\x200E" + app_dir(a.name).wstring() + L"\x200E"
                                               : app_dir(a.name).wstring()}),
-                                   tr(L"Open"), [a] { open_path(app_dir(a.name)); })},
-                       L""});
+                                   tr(L"Open"), [a] { open_path(app_dir(a.name)); })};
+        if (!pkg.empty()) {
+            // The page is built again when the app starts or stops (refresh_running): what it saved has changed.
+            if (app_is_running(a.name) != saved->running) *saved = saved_sizes(a.name, pkg[0]);
+            Row data = button_row(fmt(L"User data  ·  {0}", {format_bytes(saved->data)}),
+                                  tr(L"What the app saved: accounts, files and settings."), tr(L"Clear storage…"),
+                                  [a, pkg, saved] {
+                                      if (!clear_storage(a, pkg[0])) return;
+                                      *saved = saved_sizes(a.name, pkg[0]);
+                                      rebuild_page();
+                                  }, true);
+            Row cache = button_row(fmt(L"Cache  ·  {0}", {format_bytes(saved->cache)}),
+                                   tr(L"Temporary files. The app makes them again when it needs them."),
+                                   tr(L"Clear cache"), [a, pkg, saved] {
+                                       clear_cache(a, pkg[0]);
+                                       *saved = saved_sizes(a.name, pkg[0]);
+                                       rebuild_page();
+                                   });
+            // Nothing to clear; a running app may have saved something since.
+            data.disabled = !saved->running && saved->data + saved->cache == 0;
+            cache.disabled = !saved->running && saved->cache == 0;
+            storage.push_back(data);
+            storage.push_back(cache);
+        }
+        out.push_back({tr(L"Storage"), std::move(storage), L""});
         std::vector<Row> manage;
         if (app_is_running(a.name)) {  // the page is built again when that changes (refresh_running)
             manage.push_back(button_row(tr(L"Stop"), tr(L"If you force stop the app, it may misbehave."),
@@ -10710,9 +11011,10 @@ struct Splash {
     Targets targets;
     int hot = 0;
     bool tracking = false;
-    // Input given to the app while it has no window (a key, a click on its starting window): when, and
-    // whether its "isn't responding" question is on show. InputDispatcher holds such input for the app
-    // that is starting and, five seconds on, reports it not responding ("does not have a focused window").
+    // A key given to the app while it has no window: when, and whether its "isn't responding" question
+    // is on show. InputDispatcher holds a key for the app that is starting and, five seconds on, reports
+    // it not responding ("does not have a focused window"). A click is not held: Android's starting
+    // window is FLAG_NOT_TOUCHABLE, and a touch with no window under it to take it is dropped.
     ULONGLONG input_at = 0;
     bool asking = false;
 };
@@ -10927,9 +11229,6 @@ LRESULT CALLBACK splash_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             break;
-        case WM_LBUTTONDOWN:  // a click on the app's starting window is input for the app
-            if (!s->failed && !s->phase && !s->input_at) s->input_at = GetTickCount64();
-            return 0;
         case WM_LBUTTONUP: splash_action(*s, find_target(s->targets, lp)); return 0;
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) splash_action(*s, s->failed ? kSplashClose : kSplashCancel);
@@ -11350,6 +11649,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             refresh();
             refresh_account();
             remove_old_store_data();
+            remove_leftovers();
             SetTimer(hwnd, kUpdateTimer, 3600 * 1000, nullptr);
             SetTimer(hwnd, kMaintenanceTimer, mw::kCheckMinutes * 60 * 1000, nullptr);
             SetTimer(hwnd, kRunningTimer, 2000, nullptr);
@@ -11843,6 +12143,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             store_app_downloaded(static_cast<StoreAppDownload>(wp));
             maybe_quit();
             return 0;
+        case kReportSent: report_sent(std::unique_ptr<Report>(reinterpret_cast<Report*>(lp))); return 0;
         case kUpdateChecked: {
             std::unique_ptr<UpdateCheck> c(reinterpret_cast<UpdateCheck*>(lp));
             update_checked(*c);
@@ -13186,6 +13487,23 @@ bool record(const Identity& id, const std::map<std::string, std::string>& perms,
 
 // Removes every grant of `pkg` (the app left the library: a reinstall starts
 // with none, as AOSP clears app-ops on uninstall).
+// The package's runtime permissions are asked again (PermissionManagerService.resetRuntimePermissions, which
+// clearing an app's data does); its special access stays.
+void reset_runtime(const std::string& pkg) {
+    std::error_code ec;
+    if (pkg.empty() || !fs::exists(store_file(), ec)) return;
+    Lock lock(2000);
+    if (!lock.held) return;
+    Store s = read_store();
+    bool changed = false;
+    for (auto& [key, e] : s) {
+        if (e.package != pkg || e.perms.empty()) continue;
+        e.perms.clear();
+        changed = true;
+    }
+    if (changed) write_store(s);
+}
+
 void forget(const std::string& pkg) {
     std::error_code ec;
     if (pkg.empty() || !fs::exists(store_file(), ec)) return;
@@ -14009,6 +14327,129 @@ int not_responding() {
     return close ? 3 : 0;
 }
 
+// ---- fingerprint --------------------------------------------------------------------
+//
+// BiometricPrompt's fingerprint dialog, over the app's window (native_user_verification.cpp asks it): the finger
+// is checked here, by Windows Biometric Framework (host/fingerprint.h), which reads one only for the process whose
+// window has the focus. "Use PIN" is a button only where the app allows the device credential, and only ends this
+// prompt: the runtime then asks Windows Hello. A line "failed" for each finger that did not match; the exit code is
+// user_verification::Fingerprint.
+
+constexpr int kFingerButton = 112;
+
+DWORD parent_pid() {
+    const DWORD self = GetCurrentProcessId();
+    DWORD parent = 0;
+    if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{sizeof(pe)};
+        for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe))
+            if (pe.th32ProcessID == self) parent = pe.th32ParentProcessID;
+        CloseHandle(snap);
+    }
+    return parent;
+}
+
+// UTF-8 in hex, as text; false when it is not that.
+bool text_of_hex(const std::string& hex, std::wstring* out) {
+    if (hex.size() % 2 != 0 || hex.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+    std::string utf8;
+    for (size_t i = 0; i < hex.size(); i += 2)
+        utf8.push_back(static_cast<char>(std::strtoul(hex.substr(i, 2).c_str(), nullptr, 16)));
+    *out = utf8_to_wide(utf8);
+    return true;
+}
+
+int fingerprint(int attempts, const std::string& title_hex, const std::string& negative_hex, bool credential) {
+    using winapk::host::user_verification::Fingerprint;
+    namespace finger = winapk::host::fingerprint;
+    std::wstring title, negative;
+    if (attempts < 1 || title_hex.empty() || !text_of_hex(title_hex, &title) || !text_of_hex(negative_hex, &negative))
+        return usage("fingerprint takes --attempts and --title-hex");
+    finger::Session session;
+    if (FAILED(session.error())) {
+        char line[64];
+        std::snprintf(line, sizeof line, "the fingerprint reader did not open: 0x%08lx",
+                      static_cast<unsigned long>(session.error()));
+        helper_say(line);
+        return static_cast<int>(Fingerprint::kUnavailable);
+    }
+
+    Caller c;
+    std::string why;
+    const bool known = resolve(&c, &why);
+    Prompt p;
+    if (known) {
+        p.app = quoted(c.id);
+        p.icon = rounded_icon(app_dir(c.name) / L"icon.png", ipx(40));
+    } else {
+        p.caption = L"Win.apk";  // nothing is granted by the name: an app the library does not know is asked too
+    }
+    p.question = title;
+    p.note = tr(L"Touch the fingerprint sensor");
+    p.plain = true;
+    p.buttons = {{kFingerButton, credential ? tr(L"Use PIN") : negative.empty() ? tr(L"Cancel") : negative.c_str()}};
+    p.default_id = kFingerButton;
+
+    enum : WPARAM { kFailed, kNotRead, kEnded };
+    auto result = Fingerprint::kCanceled;
+    std::atomic<bool> stop{false}, done{false};
+    std::thread reader;
+    p.on_shown = [&] {
+        reader = std::thread([&, window = p.window] {
+            int left = attempts;
+            auto end = Fingerprint::kCanceled;
+            while (!stop.load()) {
+                const HRESULT hr = session.verify();
+                if (hr == finger::kBadCapture) {
+                    PostMessageW(window, kPromptEvent, kNotRead, 0);
+                } else if (hr == finger::kNoMatch) {
+                    helper_say("failed");
+                    if (--left == 0) {
+                        end = Fingerprint::kLockout;
+                        break;
+                    }
+                    PostMessageW(window, kPromptEvent, kFailed, 0);
+                } else {
+                    if (hr == S_OK) {
+                        end = Fingerprint::kVerified;
+                    } else if (hr != finger::kCanceled || !stop.load()) {
+                        char line[64];
+                        std::snprintf(line, sizeof line, "the fingerprint was not checked: 0x%08lx",
+                                      static_cast<unsigned long>(hr));
+                        helper_say(line);
+                        end = Fingerprint::kUnavailable;
+                    }
+                    break;
+                }
+            }
+            if (!stop.exchange(true)) {
+                result = end;  // read after join()
+                PostMessageW(window, kPromptEvent, kEnded, 0);
+            }
+            done = true;
+        });
+    };
+    p.on_event = [&](WPARAM what) {
+        if (what == kEnded) {
+            close_prompt(p);
+            return;
+        }
+        p.note = tr(what == kFailed ? L"Not recognized" : L"Can't process fingerprint. Try again.");
+        InvalidateRect(p.window, nullptr, FALSE);
+    };
+    const int pressed = run_prompt(p, known ? c.pid : parent_pid());
+    // The user's own way out came first, or the reader's end did (`result`).
+    const bool dismissed = !stop.exchange(true);
+    while (dismissed && reader.joinable() && !done.load()) {  // again, should the read start after the first
+        session.cancel();
+        Sleep(20);
+    }
+    if (reader.joinable()) reader.join();
+    if (dismissed && pressed == kFingerButton)
+        result = credential ? Fingerprint::kUsePin : negative.empty() ? Fingerprint::kCanceled : Fingerprint::kNegative;
+    return static_cast<int>(result);
+}
+
 // ---- wifi-connect -------------------------------------------------------------------
 //
 // The runtime asks it before the PC joins a Wi-Fi network for the app (com.macapk.loader.WifiConnections:
@@ -14112,18 +14553,6 @@ int wifi_connect(const std::string& ssid_hex) {
 
 constexpr int kAnswerCamera = 110, kAnswerPicture = 111;
 
-DWORD parent_pid() {
-    const DWORD self = GetCurrentProcessId();
-    DWORD parent = 0;
-    if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); snap != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W pe{sizeof(pe)};
-        for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe))
-            if (pe.th32ProcessID == self) parent = pe.th32ParentProcessID;
-        CloseHandle(snap);
-    }
-    return parent;
-}
-
 // A picture file, over `owner`; empty for a cancel.
 fs::path pick_picture(HWND owner) {
     IFileOpenDialog* dialog = nullptr;
@@ -14187,6 +14616,7 @@ int camera_source(bool webcam) {
 }  // namespace appops
 
 void appops_forget(const std::string& pkg) { appops::forget(pkg); }
+void appops_reset_runtime(const std::string& pkg) { appops::reset_runtime(pkg); }
 
 // The Get Info sheet's permissions: each grant as a switch, and a reset that
 // forgets them all, so the app asks again.
@@ -14226,7 +14656,9 @@ std::vector<Row> permission_rows(const App& a) {
 
 int permission_main(int argc, wchar_t** argv) {
     const std::wstring verb = argv[1];
-    std::string source, prompt, ssid;
+    std::string source, prompt, ssid, title, negative;
+    int attempts = 0;
+    bool credential = false;
     std::vector<std::string> perms, members, partial, groups, ops;
     int level = 0;
     bool automatic = false;
@@ -14244,6 +14676,10 @@ int permission_main(int argc, wchar_t** argv) {
         else if (a == L"--op" && has) ops.push_back(next());
         else if (a == L"--level" && has) level = std::atoi(next().c_str());
         else if (a == L"--ssid-hex" && has) ssid = next();
+        else if (a == L"--attempts" && has) attempts = std::atoi(next().c_str());
+        else if (a == L"--title-hex" && has) title = next();
+        else if (a == L"--negative-hex" && has) negative = next();
+        else if (a == L"--credential") credential = true;
         else if (a == L"--webcam" && has) webcam = next() != "0";
         else if (a == L"--auto") automatic = true;
         else if (a == L"--json") {}
@@ -14257,6 +14693,7 @@ int permission_main(int argc, wchar_t** argv) {
         return appops::runtime_permission(level, prompt, automatic, perms, members, partial);
     if (verb == L"app-not-responding") return appops::not_responding();
     if (verb == L"wifi-connect") return appops::wifi_connect(ssid);
+    if (verb == L"fingerprint") return appops::fingerprint(attempts, title, negative, credential);
     if (verb == L"camera-source") return appops::camera_source(webcam);
     if (verb == L"special-access") {
         if (ops.size() != 1) return appops::usage("--op takes one op");
@@ -14435,7 +14872,7 @@ bool work_keeps_process() {
     return g_install_wnd || g_log_wnd || g_debug_wnd || !g_splashes.empty() || any_runs() || any_pending() ||
            g_forwarded_runs > 0 ||
            probes_pending() || mw::wait_for_window(g_maintenance != nullptr, g_closed_by_user) ||
-           g_update.downloading() || g_store_setup.busy();
+           g_update.downloading() || g_store_setup.busy() || g_reports_sending > 0;
 }
 
 // When the library is not shown, the process lives only for what it is doing (work_keeps_process), and for
@@ -14552,18 +14989,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     // What this start is for: a shortcut's app (--run), files to install, or the library.
     fs::path run_apk;
-    std::wstring run_url;  // --run <app> --view <url>: an App Link opened outside the app (app_links.h)
+    // --run <app> --view <url>: an App Link opened outside the app (app_links.h), or a URL of its own scheme
+    std::wstring run_url;
     std::vector<fs::path> files;
     const bool permission = argc >= 2 && (wcscmp(argv[1], L"runtime-permission") == 0 ||
                                           wcscmp(argv[1], L"special-access") == 0 ||
                                           wcscmp(argv[1], L"app-details") == 0 ||
                                           wcscmp(argv[1], L"app-not-responding") == 0 ||
                                           wcscmp(argv[1], L"wifi-connect") == 0 ||
+                                          wcscmp(argv[1], L"fingerprint") == 0 ||
                                           wcscmp(argv[1], L"camera-source") == 0);
     if (argc >= 3 && wcscmp(argv[1], L"--run") == 0) {
         run_apk = argv[2];
-        // Only a link Settings' "Open a link" would hand over too (handable_link); anything else opens the app alone.
-        if (argc >= 5 && wcscmp(argv[3], L"--view") == 0 && handable_link(argv[4])) run_url = argv[4];
+        // Only a link Settings' "Open a link" would hand over too (handable_link), or a URL of an app's own
+        // scheme; anything else opens the app alone.
+        if (argc >= 5 && wcscmp(argv[3], L"--view") == 0 &&
+            (handable_link(argv[4]) || winapk::url_schemes::app_url(argv[4])))
+            run_url = argv[4];
         // The library's process, when there is one, opens it (forward_to_running says why).
         if (forward_to_running(run_url.empty() ? L'R' : L'V', {run_apk}, run_url)) {
             LocalFree(argv);

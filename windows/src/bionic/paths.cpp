@@ -216,29 +216,61 @@ bool is_android_path(const char* p) {
     return p[0] == '/' && p[1] != '/';
 }
 
+namespace {
+
+// Whether `file` is under `dir` (or is it). Matched case-insensitively and treating '/' and '\' as
+// the same separator: a host path mixes them (a search-path directory in one form, a name joined in
+// the other), as a device's does not.
+bool is_under(const std::wstring& file, const std::wstring& dir) {
+    if (dir.empty() || file.size() < dir.size()) return false;
+    if (file.size() > dir.size() && !is_separator(file[dir.size()])) return false;
+    constexpr wchar_t kSep = 0x5c;  // backslash
+    std::wstring head = file.substr(0, dir.size()), want = dir;
+    for (wchar_t& c : head) if (c == L'/') c = kSep;
+    for (wchar_t& c : want) if (c == L'/') c = kSep;
+    return CompareStringOrdinal(head.c_str(), static_cast<int>(head.size()), want.c_str(),
+                                static_cast<int>(want.size()), TRUE) == CSTR_EQUAL;
+}
+
+// The host directory by its long name: the root may be given by its 8.3 one, a file's final path is not.
+std::wstring long_name(const std::wstring& dir) {
+    wchar_t buf[2048];
+    const DWORD n = GetLongPathNameW(dir.c_str(), buf, 2048);
+    return n > 0 && n < 2048 ? std::wstring(buf, n) : dir;
+}
+
+}  // namespace
+
 std::string android_path_of(const std::wstring& host_file) {
-    std::wstring root;
+    std::wstring root, data;
+    std::string package;
     {
         std::lock_guard<std::mutex> hold(g_lock);
         root = g_android_root;
+        data = g_app_data_dir;
+        package = g_app_package;
     }
-    // The root prefix, matched case-insensitively and treating '/' and '\' as the same separator:
-    // a host path mixes them (a search-path directory in one form, a name joined in the other), as a
-    // device's does not.
-    if (root.empty() || host_file.size() <= root.size() + 1 || !is_separator(host_file[root.size()])) {
-        return {};
-    }
-    constexpr wchar_t kSep = 0x5c;  // backslash
-    std::wstring head = host_file.substr(0, root.size()), want = root;
-    for (wchar_t& c : head) if (c == L'/') c = kSep;
-    for (wchar_t& c : want) if (c == L'/') c = kSep;
-    if (CompareStringOrdinal(head.c_str(), static_cast<int>(head.size()), want.c_str(),
-                             static_cast<int>(want.size()), TRUE) != CSTR_EQUAL) {
+    if (root.empty()) return {};
+    // The two directories host_path() maps by another name first: the app's folder is not always
+    // named after its package. The app's data is /data/data/<package> in a device's maps.
+    std::string prefix;
+    size_t below = 0;
+    const auto in = [&](const std::wstring& dir, const std::string& name) {
+        for (const std::wstring& d : {dir, long_name(dir)}) {
+            if (!is_under(host_file, d)) continue;
+            prefix = name;
+            below = d.size() + 1;
+            return true;
+        }
+        return false;
+    };
+    if (!(!data.empty() && !package.empty() && in(data, "/data/data/" + package)) &&
+        !in(root + L"\\sdcard", "/storage/emulated/0") && !(in(root, "") && host_file.size() > below)) {
         return {};
     }
     // Each name turned back on its own (android_name), '/' between them.
     std::wstring rest;
-    for (size_t start = root.size() + 1; start <= host_file.size();) {
+    for (size_t start = below; start <= host_file.size();) {
         size_t end = start;
         while (end < host_file.size() && !is_separator(host_file[end])) ++end;
         std::wstring name = host_file.substr(start, end - start);
@@ -253,7 +285,7 @@ std::string android_path_of(const std::wstring& host_file) {
                                       nullptr);
     std::string out(static_cast<size_t>(n), '\0');
     WideCharToMultiByte(CP_UTF8, 0, rest.c_str(), static_cast<int>(rest.size()), &out[0], n, nullptr, nullptr);
-    return out;
+    return prefix + out;
 }
 
 namespace {
@@ -407,6 +439,9 @@ std::wstring host_path(const char* p) {
     } else if (is_process_image_path(p) && !host.empty() && host[0] != L'/') {
         ensure_process_image(p, host);
     }
+    // An app shown an arm64 device reads an arm64 kernel's text from a file of its own: the file is
+    // shared by every app, and another one running now must keep reading this machine's.
+    if (p && std::strcmp(p, "/proc/cpuinfo") == 0 && !host.empty() && arm64_device()) host += L".arm64";
     if (p && (std::strncmp(p, "/proc/", 6) == 0 || std::strncmp(p, "/sys/", 5) == 0)) refresh_cpu_file(p, host);
     return host;
 }

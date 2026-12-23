@@ -263,10 +263,11 @@ Win.apk is in Hebrew):
   **Wiz isn't responding** appears over its window, with **Close app**, which
   ends it, and **Wait** (also Enter and Esc), which leaves it running; if it
   still does not respond, the next input asks again five seconds on. The same
-  question comes over the starting window when you click it or press a key
-  and the app has not drawn five seconds later (not while Win.apk converts
-  the app's code, which a phone does when it installs the app). An app that never draws and
-  is given no input keeps its starting window, with **Still starting**,
+  question comes over the starting window when you press a key and the app
+  has not drawn five seconds later (not while Win.apk converts the app's
+  code, which a phone does when it installs the app); a click on the starting
+  window does nothing, as on a phone. An app that never draws and is given no
+  key keeps its starting window, with **Still starting**,
   until you close it.
 
 Win.apk keeps the Java classes every app loads (the JDK's and the Android
@@ -315,7 +316,7 @@ In an app:
 | Mouse wheel, a two-finger scroll on a touchpad | A scroll at the pointer. An app whose views take no scroll (many custom lists and canvases) gets a short finger drag instead, so it scrolls too |
 | **Ctrl**+wheel, a pinch on a precision touchpad | A two-finger pinch around the pointer: maps, pictures and pages zoom |
 | Right click | A mouse's secondary button: what a long press opens (a context menu, a list item's long-click action), and an app that reads mouse buttons gets it. The middle button is the tertiary one |
-| Move the pointer over the app | The pointer hovers: tooltips and hover highlights |
+| Move the pointer over the app | The pointer hovers: tooltips and hover highlights, and the cursor the app asks for (a hand over a link, an I-beam over text, resize arrows, a picture of its own) |
 | Keyboard | Key presses, and the characters your keyboard layout types, into text fields: dead keys (an accent, then the letter), AltGr, Caps Lock |
 | An input method (Chinese, Japanese, Korean, handwriting, dictation, the emoji panel) | Text. The text being composed shows in the field itself, as on a phone; the input method can also reread and change text already typed (reconversion, corrections), and it is told what the field is for (a number, a phone number, an e-mail address, a web address, a search). In a password field no input method composes: what you type goes in as typed. A field that is not a text field the app draws itself shows it in a small window of Windows' until it is final |
 | Touch a text field on a PC with a touchscreen | Windows' touch keyboard opens, where a phone would open its keyboard (with digits for a number field, the @ key for an e-mail address, as Windows lays it out for its own fields), and closes when the app closes its keyboard or the field goes. Windows decides as for its own programs: with a keyboard attached it may not open (Settings > Time & language > Typing > Touch keyboard) |
@@ -411,8 +412,8 @@ when the dialog opens. Esc or the window's ✕ closes a dialog without an answer
 | Permissions | A switch per permission the app was asked for or granted, and **Reset permissions**; see [Permissions](#permissions) |
 | Shortcut | **Desktop shortcut**: adds or removes the app's desktop shortcut. The Start menu one is always there |
 | Performance | Only for an app with only ARM code: **Optimizing for this PC…** while its translation runs in the background (with the parts done so far), and **This app has only ARM code** when a library is too large to translate whole, so an x86_64 build of the app, if one exists, runs faster. See [ARM apps](arm-apps.md) |
-| Troubleshooting | **Log** (View the app's recent logs): **Show log** opens the log window on the app's last run (or its install, before the first run). **Report a problem** (opens a GitHub issue with the app's details and log): for a problem met inside the app; see [Reporting a problem](troubleshooting.md#reporting-a-problem). With **Debug mode** on in Settings, **Threads** opens the [Threads window](#debug-mode-the-threads-window) on this app |
-| Storage | **The app's file** (**The app's files** for one that came as a bundle: its `.apk` and splits): its size, and **Show** opens Explorer on it. **Run files**: what Win.apk prepared to run the app, its folder under `apps\`, and **Open** |
+| Troubleshooting | **Log** (View the app's recent logs): **Show log** opens the log window on the app's last run (or its install, before the first run). **Report a problem** (sends the app's details and errors to the project, no GitHub account needed, or opens GitHub's form): for a problem met inside the app; see [Reporting a problem](troubleshooting.md#reporting-a-problem). With **Debug mode** on in Settings, **Threads** opens the [Threads window](#debug-mode-the-threads-window) on this app |
+| Storage | **The app's file** (**The app's files** for one that came as a bundle: its `.apk` and splits): its size, and **Show** opens Explorer on it. **Run files**: what Win.apk prepared to run the app, its folder under `apps\`, and **Open**. **User data**: **Clear storage…** asks, then stops the app and deletes everything it saved; the app opens as if it was just installed and asks for its permissions again. **Cache**: **Clear cache** deletes its temporary files (a file a running app has open stays). Both are as on a phone |
 | Manage | **Stop** (while it runs) and **Remove** |
 
 Each action has one place: the details page, plus the right-click menu for
@@ -585,6 +586,15 @@ the app's screens takes that address, and the site's
 `/.well-known/assetlinks.json` names the app and its signing certificate (the
 answer is kept a week). Otherwise Win.apk says that no app you installed opens
 the link.
+
+### Signing in through the browser
+
+Some apps open your browser to sign in and get the answer back through an
+address of their own (`com.example.app:/...`). Win.apk registers those addresses
+with Windows when the app is first opened, so after you sign in the browser asks
+whether to open Win.apk; allow it, and the app gets the answer. An address
+another program on the PC already uses stays with that program. Removing the app
+removes its addresses.
 
 ### With Win.apk's Chrome extension
 
@@ -928,7 +938,7 @@ nothing is started in the apps: no agent, no pipe.
   app's APK, run files, icon and shortcuts, and forgets
   its permissions. What the app saved stays, so installing it again picks up
   where it left off, unless you tick **Also remove accounts and data saved by the app**:
-  then its data folder (`android\data\data\<package>`) and its folders in
+  then its data folders (`android\data\data\<package>` and `android\data\user_de\0\<package>`) and its folders in
   shared storage (`Android\data` and `Android\obb`) go too, as uninstalling
   does on a phone. Your own files in your Windows folders are never touched.
 - **Settings > Troubleshooting > Clear library** uninstalls every app of the

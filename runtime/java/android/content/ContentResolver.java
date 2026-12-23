@@ -692,6 +692,11 @@ public class ContentResolver {
     // answer, but the RETURN TYPE has to be boolean or no SDK-compiled call links.
     // frameworks/base/core/java/android/content/ContentResolver.java
     public final boolean refresh(Uri uri, Bundle args, CancellationSignal sig) { return false; }
+
+    /** AOSP (@SystemApi): what system_server keeps for a Uri until it changes. Nothing keeps it here,
+     *  so the answer is AOSP's for a Uri with nothing kept. */
+    public Bundle getCache(Uri key) { return null; }
+    public void putCache(Uri key, Bundle value) { }
     // AOSP returns android.content.ContentProviderClient (not Object). The
     // APK's invokevirtual carries that exact descriptor, so an Object return
     // throws NoSuchMethodError. We return null (no provider host); callers
@@ -1031,21 +1036,9 @@ public class ContentResolver {
 
     // ==== MIME type info =====================================================
 
-    /** AOSP :3991 -- `MimeIconUtils.getTypeInfo(mimeType)`, @NonNull.
-     *
-     *  ⚠ STATED GAP. AOSP's MimeIconUtils maps a MIME type to a framework
-     *  drawable and a LOCALIZED label from a built-in table
-     *  (com.android.internal.R.string.mime_type_*). Mac.apk ships neither that
-     *  table nor those drawables. Rather than invent English labels -- which
-     *  would be unlocalized and often wrong -- the label and content
-     *  description are the MIME type itself, which is true and identifies the
-     *  type, and the icon is a resource-less Icon (loadDrawable() will return
-     *  null). The object is @NonNull as the API requires. */
+    /** AOSP :3991: the platform's icon and localized label for a MIME type. */
     public final MimeTypeInfo getTypeInfo(String mimeType) {
-        java.util.Objects.requireNonNull(mimeType);
-        return new MimeTypeInfo(
-                android.graphics.drawable.Icon.createWithResource((String) null, 0),
-                mimeType, mimeType);
+        return com.android.internal.util.MimeIconUtils.getTypeInfo(java.util.Objects.requireNonNull(mimeType));
     }
 
     /** AOSP :4000 */

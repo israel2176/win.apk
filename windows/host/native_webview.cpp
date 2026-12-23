@@ -19,10 +19,15 @@
 //    WebView2 user data, the browser tab (native_browser_tab.cpp) another.
 //
 //  * Events go to MacApkWebViewBridge.onEvent, which posts them to the view's
-//    UI thread. shouldOverrideUrlLoading is synchronous on a device: here the
-//    navigation waits (bounded) for nativeNavDecision. Navigations the app
-//    starts itself (loadUrl, reload, history) are not asked about, redirects
-//    are, as on a device.
+//    UI thread. shouldOverrideUrlLoading: on a device the navigation waits in
+//    Chromium (InterceptNavigationThrottle) while the app's UI thread decides,
+//    free to read cookies or call the WebView. NavigationStarting cannot wait
+//    without holding the WebView2 thread, so a web document is asked when its
+//    request goes out, under WebResourceRequested's deferral; taken, the
+//    request is answered 204 and the page stays. Another app's scheme is
+//    stopped at once and asked without waiting. Navigations the app starts
+//    itself (loadUrl, reload, history) are not asked about, redirects are, as
+//    on a device.
 //
 //  * @JavascriptInterface: the Java side injects a shim that calls
 //    window.prompt("\1macapk-jsb\1" + JSON). With the default script dialogs
@@ -62,6 +67,7 @@
 #include <cwctype>
 #include <deque>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -192,6 +198,9 @@ void note_real_input() {
 struct Decision {
     HANDLE done = nullptr;
     bool allow = true;
+    // A decision nothing waits on: run on the WebView2 thread with the app's allow when it answers (or with true
+    // when it does not in time). shouldOverrideUrlLoading's, while its document request is deferred.
+    std::function<void(bool)> then;
 };
 std::mutex g_decisions_lock;
 std::map<int, Decision> g_decisions;
@@ -255,6 +264,17 @@ struct View {
     // request is answered here instead (204, nothing loads), as on a device,
     // where the URL never reaches the network.
     std::vector<std::wstring> refused;
+    // Top-level navigations to ask the app about when their document request goes out (NavigationStarting cannot
+    // wait without holding the WebView2 thread; the request's deferral can): the URL, with whether it is a
+    // redirect and came from the user. Cleared when the navigation completes.
+    struct Ask {
+        bool redirect = false, gesture = false;
+        UINT64 nav = 0;  // WebView2's navigation id
+    };
+    std::map<std::wstring, Ask> ask_on_request;
+    // Navigations the app took through ask_on_request: their document was answered 204, which WebView2 reports
+    // as a failed navigation; a device reports nothing for a navigation the app took (no error, no page finished).
+    std::set<UINT64> taken_navs;
 };
 
 std::map<int, View*> g_views;  // WebView2 thread only
@@ -500,6 +520,42 @@ bool app_overrides(View* v, const std::wstring& url, bool redirect, bool gesture
         return false;
     }
     return !allow;
+}
+
+// shouldOverrideUrlLoading without holding the WebView2 thread, as Android asks it while the navigation waits in
+// Chromium (InterceptNavigationThrottle) and the app's UI thread stays free to read cookies or call the WebView:
+// `then` runs on the WebView2 thread with true when the app takes the URL. An app that does not answer in time
+// (kNavDecisionWaitMs) leaves the navigation to load, as the synchronous check does.
+constexpr DWORD kNavDecisionWaitMs = 10000;
+void app_overrides_async(View* v, const std::wstring& url, bool redirect, bool gesture,
+                         std::function<void(bool)> then) {
+    const int id = g_next_decision.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> hold(g_decisions_lock);
+        Decision d;
+        d.then = [then](bool allow) { then(!allow); };
+        g_decisions[id] = std::move(d);
+    }
+    std::wstring flags = L"main";
+    if (redirect) flags += L",redirect";
+    if (gesture) flags += L",gesture";
+    post_event(v->id, EV_SHOULD_OVERRIDE, guest_url(url), L"GET", flags, id);
+    const int view = v->id;
+    const std::string shown = wv2::redact(url);
+    std::thread([id, view, shown] {
+        Sleep(kNavDecisionWaitMs);
+        std::function<void(bool)> late;
+        {
+            std::lock_guard<std::mutex> hold(g_decisions_lock);
+            auto it = g_decisions.find(id);
+            if (it == g_decisions.end()) return;
+            late = std::move(it->second.then);
+            g_decisions.erase(it);
+        }
+        std::fprintf(stderr, "[win.apk] webview %d: no shouldOverrideUrlLoading answer in %lu ms; loading %s\n", view,
+                     kNavDecisionWaitMs, shown.c_str());
+        if (late) wv2::post([late] { late(true); });
+    }).detach();
 }
 
 // The "JavaBridge" thread: @JavascriptInterface methods run on it (a device
@@ -886,6 +942,27 @@ void hook(View* v) {
                 if (scheme == L"about" || scheme == L"data" || scheme == L"blob" || scheme == L"javascript") {
                     ask = false;
                 }
+                if (ask && (scheme == L"http" || scheme == L"https" || file)) {
+                    // A web document: asked when its request goes out (WebResourceRequested's deferral), so the
+                    // WebView2 thread is not held while the app decides -- it may read cookies or call the WebView
+                    // meanwhile, as on Android.
+                    View::Ask q;
+                    q.redirect = redirected == TRUE;
+                    q.gesture = user == TRUE;
+                    q.nav = nav;
+                    v->ask_on_request[uri] = q;
+                    ask = false;
+                }
+                if (ask && scheme != L"about" && scheme != L"data" && scheme != L"blob" && scheme != L"javascript") {
+                    // Another app's scheme (intent:, tel:, whatsapp:...): a WebView cannot load it, so it is
+                    // stopped now and the app asked without waiting; not taken, it is the device's error page.
+                    a->put_Cancel(TRUE);
+                    const std::wstring u = uri;
+                    app_overrides_async(v, uri, redirected == TRUE, user == TRUE, [id, u](bool takes) {
+                        if (!takes) post_event(id, EV_RECEIVED_ERROR, L"net::ERR_UNKNOWN_URL_SCHEME", u, L"main", -10);
+                    });
+                    return S_OK;
+                }
                 if (ask && app_overrides(v, uri, redirected == TRUE, user == TRUE)) {
                     v->refused.push_back(uri);
                     if (v->refused.size() > 8) v->refused.erase(v->refused.begin());
@@ -937,6 +1014,13 @@ void hook(View* v) {
                 COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                 a->get_WebErrorStatus(&status);
                 const std::wstring url = current_url(v);
+                UINT64 nav = 0;
+                a->get_NavigationId(&nav);
+                if (v->taken_navs.erase(nav)) {
+                    v->ask_on_request.clear();
+                    return S_OK;  // the app took it: nothing to report, the page stays as it was
+                }
+                v->ask_on_request.clear();  // a navigation whose document request never went out is not asked later
                 if (!ok && status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) return S_OK;
                 if (!ok) {
                     std::wstring desc;
@@ -1167,7 +1251,45 @@ void hook(View* v) {
                     return S_OK;
                 }
                 if (v->data_base.empty() || uri != v->data_base) {
-                    if (!refuse_file()) offer_to_app(v, a, req.get(), uri, true, env.get());
+                    if (refuse_file()) return S_OK;
+                    auto q = v->ask_on_request.find(uri);
+                    if (q == v->ask_on_request.end()) {
+                        offer_to_app(v, a, req.get(), uri, true, env.get());
+                        return S_OK;
+                    }
+                    // shouldOverrideUrlLoading for this document, while its request waits (a deferral), then, if
+                    // the app does not take it, shouldInterceptRequest and the network: Android's order.
+                    const View::Ask ask = q->second;
+                    v->ask_on_request.erase(q);
+                    ComPtr<ICoreWebView2Deferral> wait;
+                    if (FAILED(a->GetDeferral(wait.put())) || !wait) {
+                        // No deferral: the synchronous check, as before.
+                        if (app_overrides(v, uri, ask.redirect, ask.gesture)) {
+                            ComPtr<ICoreWebView2WebResourceResponse> none;
+                            env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", none.put());
+                            if (none) a->put_Response(none.get());
+                        } else {
+                            offer_to_app(v, a, req.get(), uri, true, env.get());
+                        }
+                        return S_OK;
+                    }
+                    auto held = ComPtr<ICoreWebView2WebResourceRequestedEventArgs>::retain(a);
+                    app_overrides_async(v, uri, ask.redirect, ask.gesture, [id, uri, ask, held, req, env, wait](bool takes) {
+                        View* v = find_view(id);
+                        if (takes && v) v->taken_navs.insert(ask.nav);
+                        if (takes || !v) {
+                            // Taken (or the view is gone): nothing loads and the page stays, as when a device's
+                            // navigation is ignored.
+                            ComPtr<ICoreWebView2WebResourceResponse> none;
+                            env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", none.put());
+                            if (none) held->put_Response(none.get());
+                            wait->Complete();
+                            return;
+                        }
+                        // Not taken: shouldInterceptRequest, under its own deferral, or the network.
+                        offer_to_app(v, held.get(), req.get(), uri, true, env.get());
+                        wait->Complete();
+                    });
                     return S_OK;
                 }
                 IStream* body = SHCreateMemStream(reinterpret_cast<const BYTE*>(v->data_bytes.data()),
@@ -1889,11 +2011,21 @@ void JNICALL Wv_nativeSetInjectionScript(JNIEnv* env, jclass, jint id, jobjectAr
 }
 
 void JNICALL Wv_nativeNavDecision(JNIEnv*, jclass, jint id, jboolean allow) {
-    std::lock_guard<std::mutex> hold(g_decisions_lock);
-    auto it = g_decisions.find(id);
-    if (it == g_decisions.end()) return;
-    it->second.allow = allow == JNI_TRUE;
-    SetEvent(it->second.done);
+    std::function<void(bool)> then;
+    {
+        std::lock_guard<std::mutex> hold(g_decisions_lock);
+        auto it = g_decisions.find(id);
+        if (it == g_decisions.end()) return;
+        if (!it->second.then) {
+            it->second.allow = allow == JNI_TRUE;
+            SetEvent(it->second.done);
+            return;
+        }
+        then = std::move(it->second.then);
+        g_decisions.erase(it);
+    }
+    const bool ok = allow == JNI_TRUE;
+    wv2::post([then, ok] { then(ok); });
 }
 
 void JNICALL Wv_nativeJsDialogDone(JNIEnv* env, jclass, jint id, jint, jboolean confirmed, jstring text) {

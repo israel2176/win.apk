@@ -507,7 +507,11 @@ public final class HostUrlIntake {
         if (!low.startsWith("https://") && !low.startsWith("http://")) return;
         final File bundle = sBundle;
         final List<String> claimed = sClaimed;
-        if (bundle == null || claimed.isEmpty()) return;
+        if (claimed.isEmpty()) return;
+        if (bundle == null) {
+            takeWithWindows(claimed);
+            return;
+        }
         Thread t = new Thread(() -> {
             try {
                 // One line per user-initiated browser open, so "the redirect went to another
@@ -536,7 +540,10 @@ public final class HostUrlIntake {
     static void registerAsync(final String pkg, final Manifest manifest) {
         if (manifest == null) return;
         final File bundle = bundleOf(SharedStorage.androidRoot());
-        if (bundle == null) return;   // a dev run: nothing to register
+        if (bundle == null) {   // Windows, or a dev run
+            registerWithWindows(manifest);
+            return;
+        }
         Thread t = new Thread(() -> {
             try {
                 Sync r = registerNow(bundle, pkg, manifest, LSREGISTER, HOST_PROBE);
@@ -547,6 +554,56 @@ public final class HostUrlIntake {
                 NativeLog.w(TAG, "[URL] scheme registration failed: " + th);
             }
         }, "macapk-url-schemes");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    // ---------------------------------------------------------------- Windows
+    //
+    // The same index is Software\Classes there: a key per scheme, whose command opens this app's
+    // copy in the library with the URL (Win.apk's winapk/url_schemes.h, behind the same two natives).
+    // A scheme another program has is left to it; one another app of the library has stays that app's
+    // until this one opens the browser (claimRedirectSchemes), as above. No `intent`: a Windows browser
+    // hands no intent: URI to a program. A run of an APK that is not the library's registers nothing.
+
+    private static void registerWithWindows(final Manifest manifest) {
+        final List<String> schemes;
+        try {
+            schemes = hostSchemes(MacApkPackageManager.macapkBrowsableSchemes(manifest));
+        } catch (Throwable t) {
+            NativeLog.w(TAG, "[URL] scheme registration failed: " + t);
+            return;
+        }
+        if (schemes.isEmpty()) return;
+        Thread t = new Thread(() -> {
+            List<String> claimed = new ArrayList<>();
+            for (String s : schemes) {
+                List<String> handlers = HOST_PROBE.handlersOf(s);
+                if (handlers == null) return;
+                boolean free = handlers.isEmpty();
+                if (!free && !handlers.get(0).toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                    NativeLog.i(TAG, "[URL] not claiming " + s + ": another program has it");
+                    continue;
+                }
+                if (free && NativeCocoa.setUrlSchemeDefault("", s) < 0) continue;
+                claimed.add(s);
+            }
+            sClaimed = Collections.unmodifiableList(claimed);
+            NativeLog.i(TAG, "[URL] schemes registered with Windows: " + claimed);
+        }, "macapk-url-schemes");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** The app opens the browser: a redirect to a scheme it shares with another app is its own. */
+    private static void takeWithWindows(final List<String> claimed) {
+        Thread t = new Thread(() -> {
+            for (String s : claimed) {
+                if (NativeCocoa.setUrlSchemeDefault("", s) == 1) {
+                    NativeLog.i(TAG, "[URL] redirect scheme " + s + " -> this app (it opened the browser)");
+                }
+            }
+        }, "macapk-url-opener");
         t.setDaemon(true);
         t.start();
     }

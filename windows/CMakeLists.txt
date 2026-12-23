@@ -46,6 +46,7 @@ add_library(winapk_loader STATIC
   src/bionic/fd_transfer.cpp
   src/bionic/looper.cpp
   src/bionic/zlib.cpp
+  src/bionic/icu.cpp
   src/bionic/setjmp.cpp
   src/bionic/process.cpp
   src/bionic/guest_heap.cpp
@@ -135,6 +136,10 @@ target_link_libraries(winapk-art-stand-in-test PRIVATE winapk_loader)
 add_executable(winapk-bionic-test test/bionic_test.cpp)
 target_link_libraries(winapk-bionic-test PRIVATE winapk_loader)
 
+# ICU for .NET apps on Windows' icu.dll (src/bionic/icu.cpp).
+add_executable(winapk-icu-test test/icu_test.cpp)
+target_link_libraries(winapk-icu-test PRIVATE winapk_loader)
+
 # Raw system calls in x86_64 guest code (src/x86_syscall.cpp): the instruction
 # decoder, then test/guest/syscall_guest.c as built and packed with UPX.
 add_executable(winapk-syscall-test test/x86_syscall_test.cpp)
@@ -174,7 +179,7 @@ add_dependencies(winapk-aot-cache-test winapk-aot-test-dll)
 add_executable(winapk-aot-stamp-test test/aot_stamp_test.cpp)
 target_include_directories(winapk-aot-stamp-test PRIVATE include)
 
-# What Windows Hello's answers mean to BiometricManager and BiometricPrompt (host/user_verification.h). No
+# What the fingerprint's and Windows Hello's answers mean to BiometricPrompt (host/user_verification.h). No
 # Windows call in it. test/user_verification_test.cpp.
 add_executable(winapk-user-verification-test test/user_verification_test.cpp)
 target_include_directories(winapk-user-verification-test PRIVATE host)
@@ -205,10 +210,10 @@ add_executable(winapk-data-protection-test test/data_protection_test.cpp)
 target_include_directories(winapk-data-protection-test PRIVATE host)
 target_link_libraries(winapk-data-protection-test PRIVATE crypt32)
 
-# Which URLs the runtime hands to Windows to open (host/host_url.h). No window.
-# test/host_url_test.cpp.
+# Which URLs the runtime hands to Windows to open (host/host_url.h), and an app's URL schemes
+# in the registry (include/winapk/url_schemes.h). No window. test/host_url_test.cpp.
 add_executable(winapk-host-url-test test/host_url_test.cpp)
-target_include_directories(winapk-host-url-test PRIVATE host)
+target_include_directories(winapk-host-url-test PRIVATE host include)
 
 # The frame-time record (host/frame_times.h): percentiles and the line logged at exit. No
 # window. test/frame_times_test.cpp.
@@ -396,7 +401,8 @@ if(WINAPK_JNI_INCLUDE)
                               host/audio_decode.cpp host/native_clipboard.cpp
                               host/native_wallpaper.cpp host/native_picker.cpp
                               host/native_gamepad.cpp
-                              host/native_audio_input.cpp host/native_nsd.cpp host/native_volume.cpp host/native_photos.cpp
+                              host/native_audio_input.cpp host/native_nsd.cpp host/native_volume.cpp host/native_wake_locks.cpp
+                              host/native_photos.cpp
                               host/native_printing.cpp
                               host/webview2_host.cpp host/native_browser_tab.cpp host/native_webview.cpp
                               host/native_camera.cpp host/native_radios.cpp host/native_bluetooth.cpp

@@ -248,7 +248,8 @@ final class MacApkHostNetwork {
         }
     }
 
-    /** The JDK's name for the interface of the host's answer, since apps hand
+    /** java.net's name for the interface of the host's answer (native code's too: the
+     *  java.base overlay's WinApkNet), since apps hand
      *  LinkProperties.getInterfaceName() to java.net.NetworkInterface: by its
      *  index, else by one of its addresses. Null when the JDK lists neither. */
     private static String hostInterfaceName(String[] host) {

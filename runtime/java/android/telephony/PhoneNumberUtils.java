@@ -822,6 +822,21 @@ public class PhoneNumberUtils {
     private static final int NANP_STATE_ONE = 3;
     private static final int NANP_STATE_DASH = 4;
 
+    /** AOSP: formats the number in place, by its +1 or +81 or else by the default type. */
+    public static void formatNumber(android.text.Editable text, int defaultFormattingType) {
+        int formatType = defaultFormattingType;
+        if (text.length() > 2 && text.charAt(0) == '+') {
+            if (text.charAt(1) == '1') formatType = FORMAT_NANP;
+            else if (text.length() >= 3 && text.charAt(1) == '8' && text.charAt(2) == '1') formatType = FORMAT_JAPAN;
+            else formatType = FORMAT_UNKNOWN;
+        }
+        switch (formatType) {
+            case FORMAT_NANP: formatNanpNumber(text); return;
+            case FORMAT_JAPAN: formatJapaneseNumber(text); return;
+            default: removeDashes(text);
+        }
+    }
+
     /** AOSP's NANP dash placement, reproduced exactly. Pure string work. */
     public static void formatNanpNumber(android.text.Editable text) {
         int length = text.length();

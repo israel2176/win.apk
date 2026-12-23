@@ -127,6 +127,12 @@ public final class DocumentsContract {
                 .appendPath(PATH_DOCUMENT).appendPath(documentId).build();
     }
 
+    /** AOSP (@SystemApi). */
+    public static Uri buildDocumentUriAsUser(String authority, String documentId, android.os.UserHandle user) {
+        return android.content.ContentProvider.maybeAddUserId(
+                buildDocumentUri(authority, documentId), user.getIdentifier());
+    }
+
     public static Uri buildTreeDocumentUri(String authority, String documentId) {
         return new Uri.Builder().scheme("content").authority(authority)
                 .appendPath(PATH_TREE).appendPath(documentId).build();

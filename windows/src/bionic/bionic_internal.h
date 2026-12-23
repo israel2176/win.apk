@@ -61,6 +61,7 @@ ShimTable looper_symbols();   // looper.cpp: the NDK's ALooper
 ShimTable process_symbols();  // process.cpp: posix_spawn, the exec family, waitpid on child processes
 ShimTable locale_symbols();   // locale.cpp: <locale.h>, UTF-8 conversion, <wctype.h>, more <wchar.h>
 ShimTable zlib_symbols();     // zlib.cpp: libz.so, on the host's zlib
+void* icu_resolve(const char* name);  // icu.cpp: libicuuc.so and libicui18n.so, on Windows' icu.dll, loaded when asked
 
 // ---- errno ------------------------------------------------------------------
 
@@ -79,7 +80,7 @@ constexpr int kEPERM = 1, kENOENT = 2, kEINTR = 4, kEIO = 5, kEBADF = 9, kEAGAIN
               kEACCES = 13, kEFAULT = 14, kEBUSY = 16, kEEXIST = 17, kENOTDIR = 20, kEISDIR = 21,
               kEINVAL = 22, kEMFILE = 24, kENOSPC = 28, kESPIPE = 29, kERANGE = 34, kEDEADLK = 35,
               kENAMETOOLONG = 36, kENOSYS = 38, kENOTEMPTY = 39, kETIMEDOUT = 110, kENOTSUP = 95, kESRCH = 3,
-              kECHILD = 10, kEXDEV = 18, kEMLINK = 31;
+              kECHILD = 10, kEXDEV = 18, kEMLINK = 31, kEOVERFLOW = 75;
 
 // ---- guest_heap.cpp: WINAPK_GUEST_HEAP=guard ---------------------------------------
 
@@ -148,6 +149,9 @@ void* signal_wait_event();
 // pthread.cpp: the Windows thread id behind a guest pthread_t (0 if null).
 uint32_t thread_id_of(const void* pthread);
 
+// UTF-8 as Bionic's 32-bit wchar_t text (locale.cpp); false with errno EILSEQ when it is not UTF-8.
+bool utf8_to_wide(const std::string& utf8, std::u32string* out);
+
 // strerror's text for a Linux errno value (string.cpp).
 const char* errno_text(int linux_errno);
 
@@ -207,6 +211,10 @@ std::string proc_maps_file_text();
 // present,online}, writes this machine's text to `host`, the file host_path() mapped it to,
 // once per process (the kernel's files, which Windows has not got).
 void refresh_cpu_file(const char* guest_path, const std::wstring& host);
+// cpuinfo.cpp: whether this app is shown an arm64 device (WINAPK_ARM64_DEVICE, set by the host for an
+// app whose arm64 library folder ships an x86 translator's sidecar): /proc/cpuinfo is an arm64
+// kernel's, and gsm.version.baseband is set.
+bool arm64_device();
 
 // cacerts.cpp: the host directory that answers Android's system CA store
 // (/system/etc/security/cacerts), built from the roots Windows trusts on the

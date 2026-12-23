@@ -305,6 +305,28 @@ public interface ViewHost {
     /** The screen's height in pixels (Display.macapkRealHeightPx). */
     int realHeightPx();
 
+    /** The shown windows stacked above the window of `root` (a window's root view), bottom to top,
+     *  five ints each: flags, left, top, right, bottom in screen pixels. What a view whose content
+     *  the host shows over the window (a WebView) needs to know of the windows that cover it. */
+    default int[] windowsAbove(View root) {
+        java.util.List<com.macapk.loader.WindowOverlayStack.Layer> layers =
+                com.macapk.loader.WindowOverlayStack.snapshot();
+        int mine = -1;
+        for (int i = 0; i < layers.size(); i++) {
+            if (layers.get(i).view == root) { mine = i; break; }
+        }
+        java.util.List<int[]> out = new java.util.ArrayList<>();
+        for (int i = mine + 1; i < layers.size(); i++) {
+            com.macapk.loader.WindowOverlayStack.Layer l = layers.get(i);
+            if (l.view == null || l.view.getVisibility() != View.VISIBLE) continue;
+            out.add(new int[] {l.params != null ? l.params.flags : 0,
+                    l.bounds.left, l.bounds.top, l.bounds.right, l.bounds.bottom});
+        }
+        int[] flat = new int[out.size() * 5];
+        for (int i = 0; i < out.size(); i++) System.arraycopy(out.get(i), 0, flat, i * 5, 5);
+        return flat;
+    }
+
     /** The navigation bar's width when it is on a side (Display.macapkNavDecorWidthPx). */
     int navDecorWidthPx();
 

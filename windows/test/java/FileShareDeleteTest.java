@@ -9,6 +9,7 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.RandomAccessFile;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
@@ -21,6 +22,14 @@ public class FileShareDeleteTest {
     }
 
     static byte[] bytes(String s) { return s.getBytes(StandardCharsets.UTF_8); }
+
+    static byte[] readMapped(File f) throws Exception {
+        try (RandomAccessFile r = new RandomAccessFile(f, "r"); FileChannel c = r.getChannel()) {
+            byte[] b = new byte[(int) c.size()];
+            c.map(FileChannel.MapMode.READ_ONLY, 0, b.length).get(b);
+            return b;
+        }
+    }
 
     public static void main(String[] args) throws Exception {
         File dir = Files.createTempDirectory("share-delete-test").toFile();
@@ -134,6 +143,19 @@ public class FileShareDeleteTest {
         check(!empty.renameTo(module), "a directory is not renamed onto a directory that is not empty");
         check(new File(empty, "a").isFile() && new File(module, "module.apk").isFile(),
               "both directories are as they were");
+
+        // Read through a mapping, then written anew (blankj's CacheDiskUtils): Windows does not truncate
+        // a mapped file, and the mapping lasts until its buffer is collected.
+        File cached = new File(dir, "cached.bin");
+        Files.write(cached.toPath(), new byte[9000]);
+        check(readMapped(cached).length == 9000, "a file is read through a mapping");
+        try (FileOutputStream out = new FileOutputStream(cached)) {
+            out.write(bytes("new"));
+            check(true, "a file whose mapping is no longer used is written anew");
+        } catch (FileNotFoundException e) {
+            check(false, "a file whose mapping is no longer used is written anew: " + e.getMessage());
+        }
+        check(Files.readString(cached.toPath()).equals("new"), "and has only the new content");
 
         System.out.println(failures == 0 ? "FileShareDeleteTest: ALL PASSED" : "FileShareDeleteTest: " + failures + " failed");
         System.exit(failures == 0 ? 0 : 1);

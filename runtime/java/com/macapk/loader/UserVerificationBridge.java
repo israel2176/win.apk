@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Host user verification, not an Android biometric-strength certification.
  * Only the native OS reply can create authorization; Java cannot mark success.
- * On Windows the host is Windows Hello (windows/host/native_user_verification.cpp). */
+ * On Windows a biometric is a finger on the PC's reader and the screen lock is Windows Hello
+ * (windows/host/native_user_verification.cpp). */
 public final class UserVerificationBridge {
     private UserVerificationBridge(){}
     public static final int STRONG=0x000f, WEAK=0x00ff, DEVICE_CREDENTIAL=0x8000;
@@ -33,6 +34,8 @@ public final class UserVerificationBridge {
     }
     @FunctionalInterface public interface Callback {
         void completed(boolean success,int authenticationType,int errorCode,String message);
+        /** A finger that did not match; the prompt goes on. */
+        default void failed(){}
     }
     public static void authenticate(int mask,String reason,CancellationSignal cancel,Executor executor,Callback callback){authenticate(mask,reason,null,null,cancel,executor,callback);}
     public static void authenticate(int mask,String reason,Object crypto,CancellationSignal cancel,Executor executor,Callback callback){authenticate(mask,reason,crypto,null,cancel,executor,callback);}
@@ -66,6 +69,7 @@ public final class UserVerificationBridge {
             if(result==null||result.length<2)return; // Java cannot manufacture a native result.
             int error=result[0],type=result[1];finish(error==0,type,error,message(error));
         }
+        synchronized void failed(){if(!done)executor.execute(callback::failed);}
         private void finish(boolean success,int type,int error,String message){
             if(done)return;done=true;SESSIONS.remove(id,this);
             // Do not clear a cancellation listener inside its own callback:
@@ -81,4 +85,5 @@ public final class UserVerificationBridge {
     };}
     /** Native notifies only an ID. Status and authorization stay native-owned. */
     private static void onNativeCompleted(long id){Session session=SESSIONS.get(id);if(session!=null)session.completed();}
+    private static void onNativeFailed(long id){Session session=SESSIONS.get(id);if(session!=null)session.failed();}
 }

@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "winapk-report",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  // The launcher's kReportUrl (windows/launcher/launcher_main.cpp).
+  "routes": [{ "pattern": "winapk-report.israelcodes.ovh", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "GITHUB_REPO": "israel2176/win.apk" },
+  // Secrets: GITHUB_APP_ID, GITHUB_APP_KEY (README.md).
+  "durable_objects": { "bindings": [{ "name": "LIMITS", "class_name": "Limits" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Limits"] }]
+}

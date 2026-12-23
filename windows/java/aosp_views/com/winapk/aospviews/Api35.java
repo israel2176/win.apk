@@ -34,8 +34,9 @@ import java.util.function.Consumer;
  * handwriting (no handwriting IME), and bounding rects of insets (no cutout or bar shapes; the bars
  * are whole edges). The values live beside the object, weakly, as the classes have no field for them.
  * The left-out 35 members name types AOSP 14 has no class of (credentials,
- * ConnectionlessHandwritingCallback) or are WindowManager's; LinkScan lists them. (An interface's
- * method is added as a default method: AttachedSurfaceControl's below.)
+ * ConnectionlessHandwritingCallback) or are WindowManager's but for its screen-recording callback;
+ * LinkScan lists them. (An interface's method is added as a default method: WindowManager's and
+ * AttachedSurfaceControl's below.)
  */
 public final class Api35 {
     private Api35() {}
@@ -124,6 +125,29 @@ public final class Api35 {
     }
     public static void setDesiredHdrHeadroom(Window w, float headroom) { setDesiredHdrHeadroom(w.getAttributes(), headroom); }
     public static float getDesiredHdrHeadroom(Window w) { return getDesiredHdrHeadroom(w.getAttributes()); }
+
+    // ---- WindowManager: screen recording ----
+
+    /** WindowManager.SCREEN_RECORDING_STATE_NOT_VISIBLE (15). */
+    private static final int SCREEN_RECORDING_STATE_NOT_VISIBLE = 0;
+
+    /** WindowManager.addScreenRecordingCallback (15): the app's windows' recording state now, and a
+     *  callback on change. No recording of an app's window is ever reported here (Windows does not
+     *  tell a program it is being captured), so the state is NOT_VISIBLE, a phone's answer while
+     *  nothing records, and never changes: the callback is not kept. As 15's window manager, a caller
+     *  without DETECT_SCREEN_RECORDING gets a SecurityException. Bank Hapoalim's Trusteer SDK asks as
+     *  it starts (behind SDK_INT >= 35): without the method the start threw NoSuchMethodError. */
+    public static int addScreenRecordingCallback(WindowManager wm, Executor executor, Consumer<Integer> callback) {
+        android.app.Application app = android.app.ActivityThread.currentApplication();
+        if (app != null && app.checkSelfPermission("android.permission.DETECT_SCREEN_RECORDING")
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException("Requires android.permission.DETECT_SCREEN_RECORDING");
+        }
+        return SCREEN_RECORDING_STATE_NOT_VISIBLE;
+    }
+
+    /** WindowManager.removeScreenRecordingCallback (15): nothing was kept. */
+    public static void removeScreenRecordingCallback(WindowManager wm, Consumer<Integer> callback) {}
 
     // ---- WindowInsets: bounding rects and the frame ----
 

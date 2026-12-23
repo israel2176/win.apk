@@ -27,7 +27,10 @@
 # android.safetycenter: the whole package (Google Play reports to it), with the two helpers of its
 # module its builders call (jarjar's Preconditions and SdkLevel); its manager is handed out over an
 # in-process ISafetyCenterManager with Safety Center off (windows/java/aosp_app SafetyCenterService).
-PLATFORM_TAKE='android/app/slice/.*|android/app/appsearch/.*|android/net/wifi/(aware|rtt)/.*|android/safetycenter/.*'
+# android.content.om: the whole package, with no manager handed out (AOSP's DocumentsUI names it).
+# MimeIconUtils: ContentResolver.getTypeInfo's icons and labels, from framework-res.
+PLATFORM_TAKE='android/app/slice/.*|android/app/appsearch/.*|android/net/wifi/(aware|rtt)/.*|android/safetycenter/.*|android/content/om/.*'
+PLATFORM_TAKE+='|com/android/internal/util/MimeIconUtils'
 PLATFORM_TAKE+='|android/permission/jarjar/com/android/(internal/util/Preconditions|modules/utils/build/SdkLevel)'
 PLATFORM_TAKE+='|android/media/(MediaRoute2ProviderService|MediaRoute2ProviderInfo|IMediaRoute2ProviderService'
 PLATFORM_TAKE+='|IMediaRoute2ProviderServiceCallback)([$].*)?'

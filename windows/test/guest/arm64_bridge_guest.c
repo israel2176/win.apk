@@ -27,11 +27,14 @@ int __android_log_write(int prio, const char* tag, const char* text);
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
 int __cxa_atexit(void (*)(void*), void*, void*);
 typedef long pthread_t;
+typedef struct { long opaque[7]; } pthread_attr_t;
 typedef long jmp_buf[32];
 int setjmp(jmp_buf);
 void longjmp(jmp_buf, int) __attribute__((noreturn));
 int pthread_create(pthread_t*, const void*, void* (*)(void*), void*);
 int pthread_join(pthread_t, void**);
+int pthread_attr_init(pthread_attr_t*);
+int pthread_attr_setstacksize(pthread_attr_t*, unsigned long);
 long strtol(const char*, char**, int);
 double strtod(const char*, char**);
 int vasprintf(char**, const char*, va_list);
@@ -79,6 +82,86 @@ EXPORT int arm64_mallinfo(void) {
     return zeros | canary << 1;
 }
 
+// ---- <fenv.h>: arm64's fenv_t and FPCR/FPSR --------------------------------------
+// Bionic's arm64 fenv_t is 8 bytes, {FPCR, FPSR}; x86_64's is 32. The values are arm64's too:
+// FE_INVALID 0x01 ... FE_INEXACT 0x10 (FPSR's cumulative bits), rounding 0..3 (FPCR.RMode, bits
+// 22-23). The state is the guest's own FPCR and FPSR, which MRS reads back. A global holds the
+// fenv_t with a canary after it, so a write past it is seen here rather than over the stack.
+typedef struct { unsigned int control, status; } a64_fenv_t;
+typedef unsigned int a64_fexcept_t;
+int feclearexcept(int);
+int fegetexceptflag(a64_fexcept_t*, int);
+int fesetexceptflag(const a64_fexcept_t*, int);
+int feraiseexcept(int);
+int fetestexcept(int);
+int fegetround(void);
+int fesetround(int);
+int fegetenv(a64_fenv_t*);
+int fesetenv(const a64_fenv_t*);
+int feholdexcept(a64_fenv_t*);
+int feupdateenv(const a64_fenv_t*);
+int feenableexcept(int);
+int fedisableexcept(int);
+int fegetexcept(void);
+extern const a64_fenv_t __fe_dfl_env;
+static struct {
+    a64_fenv_t env;
+    unsigned char tail[24];
+} g_fenv;
+static struct {
+    a64_fexcept_t flags;
+    unsigned char tail[4];
+} g_fexcept;
+
+static unsigned long read_fpcr(void) {
+    unsigned long v;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+    return v;
+}
+static unsigned long read_fpsr(void) {
+    unsigned long v;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(v));
+    return v;
+}
+static int fenv_tail_intact(void) {
+    int ok = 1;
+    for (int i = 0; i < 24; ++i) ok &= g_fenv.tail[i] == 0x5a;
+    return ok;
+}
+
+EXPORT int arm64_fenv(void) {
+    enum { kInvalid = 0x01, kOverflow = 0x04, kAll = 0x1f, kDownward = 2 };
+    int r = 0;
+    memset(&g_fenv, 0x5a, sizeof g_fenv);
+    fesetenv(&__fe_dfl_env);
+    if (fegetenv(&g_fenv.env) == 0 && fenv_tail_intact() && g_fenv.env.control == 0 && g_fenv.env.status == 0)
+        r |= 1 << 0;
+    memset(&g_fenv, 0x5a, sizeof g_fenv);
+    if (feholdexcept(&g_fenv.env) == 0 && fenv_tail_intact()) r |= 1 << 1;
+    fesetenv(&__fe_dfl_env);
+    if (fesetround(kDownward) == 0 && fegetround() == kDownward && ((read_fpcr() >> 22) & 3) == kDownward)
+        r |= 1 << 2;
+    if (fegetenv(&g_fenv.env) == 0 && g_fenv.env.control == kDownward << 22 && fesetenv(&__fe_dfl_env) == 0 &&
+        fegetround() == 0 && ((read_fpcr() >> 22) & 3) == 0)
+        r |= 1 << 3;
+    if (feraiseexcept(kInvalid | kOverflow) == 0 && fetestexcept(kAll) == (kInvalid | kOverflow) &&
+        (read_fpsr() & kAll) == (kInvalid | kOverflow) && fetestexcept(kOverflow) == kOverflow)
+        r |= 1 << 4;
+    if (feholdexcept(&g_fenv.env) == 0 && g_fenv.env.status == (kInvalid | kOverflow) && fetestexcept(kAll) == 0 &&
+        feupdateenv(&g_fenv.env) == 0 && fetestexcept(kAll) == (kInvalid | kOverflow))
+        r |= 1 << 5;
+    memset(&g_fexcept, 0x5a, sizeof g_fexcept);
+    if (fegetexceptflag(&g_fexcept.flags, kAll) == 0 && g_fexcept.flags == (kInvalid | kOverflow) &&
+        g_fexcept.tail[0] == 0x5a && feclearexcept(kAll) == 0 && fetestexcept(kAll) == 0 &&
+        fesetexceptflag(&g_fexcept.flags, kOverflow) == 0 && fetestexcept(kAll) == kOverflow &&
+        fesetround(4) != 0 && fegetround() == 0)
+        r |= 1 << 6;
+    // Bionic's arm64 libm: no trapping exceptions, so feenableexcept fails and none is enabled.
+    if (feenableexcept(kInvalid) == -1 && fegetexcept() == 0 && fedisableexcept(kInvalid) == 0) r |= 1 << 7;
+    feclearexcept(kAll);
+    return r;
+}
+
 // Built with -fstack-protector-all: every function here reads the guard from
 // TPIDR_EL0 slot 5. A local array keeps the check meaningful.
 EXPORT int arm64_stack_guard(int seed) {
@@ -87,6 +170,37 @@ EXPORT int arm64_stack_guard(int seed) {
     int sum = 0;
     for (int i = 0; i < 100; ++i) sum += buf[i];
     return sum;
+}
+
+// TPIDR_EL0 slot 1 (TLS_SLOT_THREAD_ID) is the thread's record, pthread_self's answer, which begins
+// as Bionic's pthread_internal_t: next, prev, then the tid. A thread started later is linked in front
+// of its creator, and gone from the list once joined. Bits: 1 slot == pthread_self, 2 tid at 16,
+// 4 the new thread's record is first with this one next, 8 unlinked after the join.
+int gettid(void);
+pthread_t pthread_self(void);
+struct thread_head { struct thread_head* next; struct thread_head* prev; int tid; };
+static struct thread_head* thread_slot(void) {
+    void** tls;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(tls));
+    return (struct thread_head*)tls[1];
+}
+static void* slot_thread(void* arg) {
+    struct thread_head* self = thread_slot();
+    struct thread_head* creator = (struct thread_head*)arg;
+    return (void*)(long)(self->next == creator && creator->prev == self);
+}
+EXPORT int arm64_thread_slot(void) {
+    struct thread_head* self = thread_slot();
+    int r = 0;
+    if ((void*)self == (void*)pthread_self()) r |= 1;
+    if (self && self->tid == gettid()) r |= 2;
+    pthread_t t;
+    void* linked = 0;
+    if (pthread_create(&t, 0, slot_thread, self) == 0 && pthread_join(t, &linked) == 0) {
+        if (linked) r |= 4;
+        if (self->prev == 0) r |= 8;
+    }
+    return r;
 }
 
 // ---- plain libc calls ---------------------------------------------------------
@@ -200,6 +314,17 @@ static void* thread_main(void* arg) {
     char buf[32];
     snprintf(buf, sizeof buf, "%ld", sum);  // the new thread calls the host too
     return (void*)strtol(buf, 0, 10);
+}
+
+// pthread_create's answer for a thread with a stack of `stack` bytes, joined when there is one.
+EXPORT int arm64_thread_error(long stack) {
+    pthread_attr_t attr;
+    pthread_t t;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (unsigned long)stack);
+    const int error = pthread_create(&t, &attr, thread_main, (void*)1);
+    if (!error) pthread_join(t, 0);
+    return error;
 }
 
 EXPORT long arm64_threads(void) {
@@ -362,8 +487,9 @@ EXPORT int arm64_fdsan(void) {
 }
 
 // WebRTC's interface listing on Android (rtc::getifaddrs, ifaddrs_android.cc), as Provision Home's
-// libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent with send() over a
-// NETLINK_ROUTE socket and read with recv() in 4096-byte reads, then if_indextoname and SIOCGIFFLAGS
+// libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent over a
+// NETLINK_ROUTE socket and read in 4096-byte reads (with sendto() and recvfrom(), what Bionic's fortified
+// send() and recv() are, #431; the second request uses the plain calls), then if_indextoname and SIOCGIFFLAGS
 // for each address. Returns the number of addresses when every step worked, each name resolved, each
 // interface is up and running and the count is libc getifaddrs' count; a negative step number
 // otherwise. *unsupported is 1 when another request got NLMSG_ERROR EOPNOTSUPP.
@@ -371,6 +497,8 @@ typedef long ssize_t;
 int socket(int, int, int);
 ssize_t send(int, const void*, size_t, int);
 ssize_t recv(int, void*, size_t, int);
+ssize_t sendto(int, const void*, size_t, int, const void*, unsigned);
+ssize_t recvfrom(int, void*, size_t, int, void*, unsigned*);
 int ioctl(int, int, ...);
 int close(int);
 char* if_indextoname(unsigned, char*);
@@ -419,11 +547,11 @@ EXPORT int arm64_netlink_ifaddrs(int* unsupported) {
     req.h.type = 22;      // RTM_GETADDR
     req.h.flags = 0x301;  // NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH, as WebRTC asks
     req.h.seq = 1;
-    if (send(fd, &req, req.h.len, 0) != (ssize_t)req.h.len) return -2;
+    if (sendto(fd, &req, req.h.len, 0, 0, 0) != (ssize_t)req.h.len) return -2;
     static char buf[4096];
     int addresses = 0, done = 0;
     while (!done) {
-        const ssize_t n = recv(fd, buf, sizeof buf, 0);
+        const ssize_t n = recvfrom(fd, buf, sizeof buf, 0, 0, 0);
         if (n <= 0) return -3;
         for (ssize_t at = 0; at + (ssize_t)sizeof(struct nl_hdr) <= n && !done;) {
             const struct nl_hdr* h = (const struct nl_hdr*)(buf + at);

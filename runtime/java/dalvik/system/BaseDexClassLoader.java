@@ -54,8 +54,18 @@ public class BaseDexClassLoader extends URLClassLoader {
         ArtJniLibraryOrder.apply(this);
     }
 
+    /** The app's own loader (AppClassLoader): {@code urls} are its converted
+     *  classes, {@code codePaths} the installed APKs as the device names them,
+     *  which its elements are (LoadedApk.makePaths: base first, then the splits). */
+    protected BaseDexClassLoader(URL[] urls, java.util.List<String> codePaths, ClassLoader parent) {
+        super(urls, parent);
+        pathList = new DexPathList(this, null, null, null);
+        for (String p : codePaths) pathList.addDexPath(p);
+        ArtJniLibraryOrder.apply(this);
+    }
+
     /** Internal constructor used by subclasses that already have URL[] form
-     *  (AppClassLoader, the no-dex DexClassLoader path). */
+     *  (the no-dex DexClassLoader path). */
     protected BaseDexClassLoader(URL[] urls, ClassLoader parent) {
         super(urls, parent);
         pathList = new DexPathList(this, urlsToDexPath(urls), null, null);
@@ -66,7 +76,8 @@ public class BaseDexClassLoader extends URLClassLoader {
      *  librarySearchPath (DexClassLoader, InMemoryDexClassLoader). */
     protected BaseDexClassLoader(URL[] urls, String librarySearchPath, ClassLoader parent) {
         super(urls, parent);
-        pathList = new DexPathList(this, urlsToDexPath(urls), librarySearchPath, null);
+        pathList = new DexPathList(this, null, librarySearchPath, null);
+        pathList.openDexFiles(urls);
         ArtJniLibraryOrder.apply(this);
     }
 

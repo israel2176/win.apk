@@ -1443,14 +1443,15 @@ public final class MacApkPackageManager extends PackageManager {
             // know them. Additive, null for a package without any.
             fillSplitFields(ai, info, apk);
         }
-        // Win.apk: another installed package's APKs by their Android names too, as
-        // this package's own (makeAppInfo).
+        // Win.apk: another installed package's APKs and library directory by their
+        // Android names too, as this package's own (makeAppInfo).
         ApplicationInfo pai = info != null ? info.applicationInfo : null;
         if (pai != null) {
             pai.sourceDir             = InstalledSplits.androidPath(pai.sourceDir);
             pai.publicSourceDir       = InstalledSplits.androidPath(pai.publicSourceDir);
             pai.splitSourceDirs       = InstalledSplits.androidPaths(pai.splitSourceDirs);
             pai.splitPublicSourceDirs = InstalledSplits.androidPaths(pai.splitPublicSourceDirs);
+            pai.nativeLibraryDir      = InstalledSplits.androidPath(pai.nativeLibraryDir);
         }
         return info;
     }
@@ -3815,6 +3816,7 @@ public final class MacApkPackageManager extends PackageManager {
         if (providers.isEmpty()) return Collections.emptyList();
         java.util.List<ProviderInfo> out = new java.util.ArrayList<>();
         for (Manifest.ProviderEntry e : providers.values()) {
+            if (e.authorities.isEmpty()) continue;   // AOSP ComponentResolver.queryProviders
             try {
                 out.add(getProviderInfo(
                     new ComponentName(this.packageName, e.name), flags));
@@ -4703,23 +4705,17 @@ public final class MacApkPackageManager extends PackageManager {
         // AOSP's ApplicationInfo.dataDir is the directory getDataDir() returns.
         String ddir = reportedDataDir != null ? reportedDataDir : dataDir;
         info.dataDir          = ddir;
-        // AOSP always sets these; an app that opts into direct-boot storage
-        // reads them, and a null is a NullPointerException in the caller rather
-        // than a graceful "no such storage".
-        //
-        // DELIBERATE DIVERGENCE, and it is honest: on a device these are three
-        // DIFFERENT directories (/data/user/0/<pkg>, /data/user_de/0/<pkg>)
-        // because file-based encryption splits credential- from device-
-        // protected storage. Mac.apk has exactly one storage area -- which is
-        // also what Context.isDeviceProtectedStorage() (false) and
-        // Context.createDeviceProtectedStorageContext() (returns `this`) already
-        // say -- so pointing all three at the same real directory is the answer
-        // that agrees with the rest of the framework. Splitting them would need
-        // the Context side to split too, or an app would write through the
-        // device-protected Context and read back through a path that does not
-        // contain the file.
-        info.deviceProtectedDataDir     = ddir;
+        // Two directories, as on a device: credential-protected storage is the
+        // data dir (/data/user/0/<pkg>), device-protected storage its sibling
+        // /data/user_de/0/<pkg> (the file remap puts it under the android root,
+        // data/user_de/0/<pkg>). AOSP's ContextImpl takes a device-protected
+        // context's files from here, and code that keeps each storage's copy
+        // apart relies on it: Play services' Chimera writes its module config in
+        // device-protected storage and then deletes the credential-protected
+        // copy, which was the file just written while both were one directory.
         info.credentialProtectedDataDir = ddir;
+        info.deviceProtectedDataDir     = ddir != null && ddir.startsWith("/data/user/0/")
+            ? "/data/user_de/0/" + ddir.substring("/data/user/0/".length()) : ddir;
         // NOT the raw loader value -- see nativeLibraryPath(): on a device this
         // directory lives under the INSTALL tree, never under the data tree.
         info.nativeLibraryDir = nativeLibraryPath();
@@ -5105,8 +5101,10 @@ public final class MacApkPackageManager extends PackageManager {
     // there, and that is the device's own answer, not a degradation: the
     // golden AVD reads PM.aipath.nativeLibraryDir.{exists,isDirectory,canRead}
     // = 0/0/0 for the probe app.
+    //
+    // Win.apk: by its Android name, as sourceDir is and as /proc/self/maps names it.
     private String nativeLibraryPath() {
-        return nativeLibraryDir;
+        return InstalledSplits.androidPath(nativeLibraryDir);
     }
 
     /** AOSP reports installed paths absolutely; a relative apkPath resolves

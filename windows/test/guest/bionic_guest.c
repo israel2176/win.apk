@@ -37,6 +37,7 @@ char* strerror(int);
 int isdigit(int);
 int toupper(int);
 size_t wcslen(const wchar_t*);
+int swprintf(wchar_t*, size_t, const wchar_t*, ...);
 
 typedef struct { int __private[10]; } pthread_mutex_t;
 typedef struct { int __private[12]; } pthread_cond_t;
@@ -191,6 +192,15 @@ static void test_printf(void) {
     check_str("snprintf %ls (32-bit wchar_t)", b, "wide\xd7\x90");
     snprintf(b, sizeof b, "%p", (void*)0x1234);
     check_str("snprintf %p", b, "0x1234");
+    // The wide functions: 32-bit text, %s a multibyte string, widths and precisions in characters.
+    static const wchar_t wfmt[] = {'%', 'd', '|', '%', '3', 's', '|', '%', '.', '1', 's', '|', '%', 'l', 's', 0};
+    wchar_t wide[32];
+    int n32 = swprintf(wide, 32, wfmt, 7, "\xd7\x90", "\xd7\x90\xd7\x91", w);
+    snprintf(b, sizeof b, "%d %ls", n32, wide);
+    check_str("swprintf", b, "13 7|  \xd7\x90|\xd7\x90|wide\xd7\x90");
+    n32 = swprintf(wide, 5, wfmt, 7, "ab", "c", w);
+    snprintf(b, sizeof b, "%d %d %ls", n32, *__errno(), wide);
+    check_str("swprintf into a buffer too small", b, "-1 75 7| a");
     int n = 0;
     snprintf(b, sizeof b, "abc%nde", &n);
     check("snprintf %n", n == 3, b);
@@ -1124,6 +1134,18 @@ static void test_files(const char* dir) {
     if (f) fclose(f);
     check("a path under getcwd's answer opens", f != 0 && stat(path, &st) == 0, path);
     unlink(path);
+    // An Android path stays one: Godot reads its data directory back this way.
+    char back[1024];
+    mkdir("/data", 0700);
+    mkdir("/data/cwd", 0700);
+    check("chdir to an Android path", chdir("/data/./cwd/") == 0, 0);
+    check_str("getcwd is the Android path", getcwd(back, sizeof back), "/data/cwd");
+    check("chdir to ..", chdir("..") == 0, 0);
+    check_str("getcwd follows a relative chdir", getcwd(back, sizeof back), "/data");
+    check("chdir to the first directory", chdir(cwd) == 0, 0);
+    check_str("getcwd is the first directory again", getcwd(back, sizeof back), cwd);
+    rmdir("/data/cwd");
+    rmdir("/data");
 }
 
 // ---- zlib (libz.so) ---------------------------------------------------------------
@@ -1468,6 +1490,8 @@ static void test_misc(void) {
     for (char** e = environ; e && *e; ++e) found |= strcmp(*e, "WINAPK_TEST=yes") == 0;
     check("environ lists the guest environment", found, 0);
     check("sysconf(_SC_PAGESIZE)", sysconf(0x27) == 4096, 0);
+    check("sysconf(_SC_PAGE_SIZE), another name for it", sysconf(0x28) == 4096, 0);
+    check("sysconf: _SC_OPEN_MAX and _SC_IOV_MAX", sysconf(0x0b) == 8192 && sysconf(0x26) == 1024, 0);
 }
 
 // What the signal calls set must read back (crash reporters chain to the

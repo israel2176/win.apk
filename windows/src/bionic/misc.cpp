@@ -1219,6 +1219,14 @@ std::map<std::string, std::string>& props() {
         {"ro.debuggable", "0"},
         {"ro.secure", "1"},
     };
+    // An app shown an arm64 device (arm64_device) is shown one with a radio, as phones are: Virbox
+    // Protector stops an app whose baseband is empty, which only an emulator's is. "unknown" is what
+    // Build.RADIO says, and is enough.
+    static const bool radio = [] {
+        if (arm64_device()) m.emplace("gsm.version.baseband", "unknown");
+        return true;
+    }();
+    (void)radio;
     return m;
 }
 
@@ -1515,23 +1523,94 @@ WINAPK_GUEST_ABI int g_prlimit(int, int resource, const GuestRlimit*, GuestRlimi
     return 0;
 }
 
-// sysconf: the values Bionic answers on an x86_64 device.
+// sysconf: Android 14's (bionic's sysconf.cpp; names in bits/sysconf.h). _SC_PAGESIZE and
+// _SC_PAGE_SIZE are two names with one answer: KittyMemory rounds what it patches down to a page
+// with the second, and with -1 for it asked mprotect for no page at all.
 WINAPK_GUEST_ABI glong g_sysconf(int name) {
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
+    constexpr glong kYes = 200809;    // _POSIX_VERSION, a feature bionic has
+    constexpr glong kNo = -1;         // one it lacks, or no limit: errno unchanged
+    auto limit = [](int resource) -> glong {
+        GuestRlimit r;
+        g_getrlimit(resource, &r);
+        return static_cast<glong>(r.cur);  // RLIM_INFINITY is -1
+    };
     switch (name) {
-        case 0x27: return 4096;                                // _SC_PAGESIZE
-        case 0x60: case 0x61: return si.dwNumberOfProcessors;  // _SC_NPROCESSORS_CONF/ONLN
-        case 0x6: return 100;                                  // _SC_CLK_TCK
-        case 0x5: return 8192;                                 // _SC_OPEN_MAX
+        case 0x00: return 2 * 1024 * 1024;                     // _SC_ARG_MAX: a quarter of the 8 MB stack
+        case 0x05: return limit(6);                            // _SC_CHILD_MAX: RLIMIT_NPROC
+        case 0x06: return 100;                                 // _SC_CLK_TCK
+        case 0x0b: return limit(7);                            // _SC_OPEN_MAX: RLIMIT_NOFILE
+        case 0x27: case 0x28: return 4096;                     // _SC_PAGESIZE, _SC_PAGE_SIZE
+        case 0x60: case 0x61: {                                // _SC_NPROCESSORS_CONF/ONLN
+            SYSTEM_INFO si;
+            GetSystemInfo(&si);
+            return si.dwNumberOfProcessors;
+        }
         case 0x62: case 0x63: {                                // _SC_PHYS_PAGES, _SC_AVPHYS_PAGES
             MEMORYSTATUSEX ms{};
             ms.dwLength = sizeof(ms);
             GlobalMemoryStatusEx(&ms);
             return static_cast<glong>((name == 0x62 ? ms.ullTotalPhys : ms.ullAvailPhys) / 4096);
         }
-        default: *guest_errno() = kEINVAL; return -1;
+
+        case 0x01: case 0x03: return 99;                       // _SC_BC_BASE_MAX, _SC_BC_SCALE_MAX
+        case 0x02: case 0x09: return 2048;                     // _SC_BC_DIM_MAX, _SC_LINE_MAX
+        case 0x04: return 1000;                                // _SC_BC_STRING_MAX
+        case 0x07: return 2;                                   // _SC_COLL_WEIGHTS_MAX
+        case 0x08: return 32;                                  // _SC_EXPR_NEST_MAX
+        case 0x0a: return 65536;                               // _SC_NGROUPS_MAX
+        case 0x0c: return 128;                                 // _SC_PASS_MAX
+        case 0x18: return 1;                                   // _SC_SAVED_IDS
+        case 0x1a: return 255;                                 // _SC_RE_DUP_MAX
+        case 0x1b: return 20;                                  // _SC_STREAM_MAX: FOPEN_MAX
+        case 0x1c: return 6;                                   // _SC_TZNAME_MAX
+        case 0x1e: case 0x1f: return 1;                        // _SC_XOPEN_ENH_I18N, _SC_XOPEN_SHM
+        case 0x20: return 700;                                 // _SC_XOPEN_VERSION
+        case 0x22: case 0x23: case 0x29: return 1;             // _SC_XOPEN_REALTIME, _REALTIME_THREADS, _UNIX
+        case 0x25: return INT64_MAX;                           // _SC_ATEXIT_MAX
+        case 0x26: return 1024;                                // _SC_IOV_MAX
+        case 0x2e: return 2;                                   // _SC_AIO_LISTIO_MAX
+        case 0x2f: return 1;                                   // _SC_AIO_MAX
+        case 0x30: return 0;                                   // _SC_AIO_PRIO_DELTA_MAX
+        case 0x31: return INT32_MAX;                           // _SC_DELAYTIMER_MAX
+        case 0x32: return 8;                                   // _SC_MQ_OPEN_MAX
+        case 0x33: case 0x34: return 32;                       // _SC_MQ_PRIO_MAX, _SC_RTSIG_MAX
+        case 0x35: return 256;                                 // _SC_SEM_NSEMS_MAX
+        case 0x36: return 0x3fffffff;                          // _SC_SEM_VALUE_MAX
+        case 0x37: case 0x38: return 32;                       // _SC_SIGQUEUE_MAX, _SC_TIMER_MAX
+        case 0x47: case 0x48: return 1024;                     // _SC_GETGR_R_SIZE_MAX, _SC_GETPW_R_SIZE_MAX
+        case 0x49: return 256;                                 // _SC_LOGIN_NAME_MAX
+        case 0x4a: return 4;                                   // _SC_THREAD_DESTRUCTOR_ITERATIONS
+        case 0x4b: return 128;                                 // _SC_THREAD_KEYS_MAX
+        case 0x4c: return 4 * 4096;                            // _SC_THREAD_STACK_MIN
+        case 0x4e: return 32;                                  // _SC_TTY_NAME_MAX
+        case 0x6f: return 255;                                 // _SC_HOST_NAME_MAX
+        case 0x73: case 0x74: return 1;                        // _SC_REGEXP, _SC_SHELL
+        case 0x79: return 8;                                   // _SC_SYMLOOP_MAX
+        case 0x8b: case 0x8c: return 1;                        // _SC_V7_LP64_OFF64, _SC_V7_LPBIG_OFFBIG
+
+        case 0x0d: case 0x10: case 0x16: case 0x17:            // _SC_2_C_BIND, _CHAR_TERM, _VERSION, _SC_JOB_CONTROL
+        case 0x19: case 0x3a: case 0x3b: case 0x3c:            // _SC_VERSION, _FSYNC, _MAPPED_FILES, _MEMLOCK
+        case 0x3d: case 0x3e: case 0x41: case 0x42:            // _MEMLOCK_RANGE, _MEMORY_PROTECTION,
+                                                               // _PRIORITY_SCHEDULING, _REALTIME_SIGNALS
+        case 0x43: case 0x45: case 0x46: case 0x4f:            // _SEMAPHORES, _SYNCHRONIZED_IO, _TIMERS, _THREADS
+        case 0x50: case 0x51: case 0x52: case 0x55:            // _THREAD_ATTR_STACKADDR, _ATTR_STACKSIZE,
+                                                               // _PRIORITY_SCHEDULING, _SAFE_FUNCTIONS
+        case 0x64: case 0x6b: case 0x6c: case 0x6d:            // _MONOTONIC_CLOCK, _ADVISORY_INFO, _BARRIERS,
+                                                               // _CLOCK_SELECTION
+        case 0x6e: case 0x70: case 0x71: case 0x72:            // _CPUTIME, _IPV6, _RAW_SOCKETS, _READER_WRITER_LOCKS
+        case 0x75: case 0x76: case 0x7a: case 0x7b:            // _SPAWN, _SPIN_LOCKS, _THREAD_CPUTIME,
+                                                               // _THREAD_PROCESS_SHARED
+        case 0x7f: return kYes;                                // _TIMEOUTS
+
+        case 0x0f: case 0x21: case 0x2a: case 0x2b: case 0x2c:  // no case of its own in bionic: _SC_2_C_VERSION,
+        case 0x2d: break;                                      // _SC_XOPEN_XCU_VERSION, _SC_XBS5_*
+        default:
+            if (name >= 0x8f && name <= 0x9d) return 0;        // _SC_LEVEL1_ICACHE_SIZE...: unknown
+            if ((name >= 0 && name <= 0x55) || (name >= 0x65 && name <= 0x8e)) return kNo;
+            break;
     }
+    *guest_errno() = kEINVAL;
+    return -1;
 }
 WINAPK_GUEST_ABI int g_getpagesize() { return 4096; }
 
