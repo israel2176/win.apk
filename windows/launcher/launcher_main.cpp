@@ -164,6 +164,7 @@ constexpr UINT kInstallSets = WM_APP + 23;    // lParam: new std::vector<Install
 constexpr UINT kQuitIfIdle = WM_APP + 24;     // maybe_quit found nothing left: end, if that is still so
 constexpr UINT kInstallProbed = WM_APP + 25;  // lParam: new InstallProbe (a file read before its install)
 constexpr UINT kRunForwarded = WM_APP + 26;   // a shortcut's start (--run) handed over; lParam: new std::wstring (apk)
+constexpr UINT kReportSent = WM_APP + 28;     // lParam: new Report (what the report server answered)
 constexpr UINT kLinkChecked = WM_APP + 27;    // Settings' "Open a link": lParam new LinkCheck (open_link_thread)
 constexpr UINT_PTR kInfoBarTimer = 2;  // the InfoBar closes itself
 constexpr UINT_PTR kUpdateTimer = 3;   // hourly: is the daily update check due?
@@ -626,10 +627,20 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Report a problem", L"דיווח על בעיה"},
         {L"Report", L"דיווח"},
         {L"Report a problem with {0}", L"דיווח על בעיה ב-{0}"},
-        {L"Open report", L"פתיחת דיווח"},
+        {L"Send report", L"שליחת הדיווח"},
+        {L"Open on GitHub", L"פתיחה ב-GitHub"},
+        {L"What went wrong?", L"מה השתבש?"},
+        {L"See what is sent", L"הצגת מה שנשלח"},
+        {L"Report sent", L"הדיווח נשלח"},
+        {L"Open the report", L"פתיחת הדיווח"},
+        {L"The report was not sent", L"הדיווח לא נשלח"},
+        {L"This error was already reported. What you wrote was added there, and replies appear there.", L"השגיאה הזו כבר דווחה. מה שכתבת נוסף לדיווח הקיים, ושם יופיעו גם התשובות."},
+        {L"Replies appear on the report's page. Save its address to come back to it.", L"התשובות יופיעו בעמוד הדיווח. כדאי לשמור את הכתובת שלו כדי לחזור אליו."},
+        {L"Too many reports were sent today. Try again tomorrow, or report on GitHub.", L"נשלחו היום יותר מדי דיווחים. אפשר לנסות שוב מחר, או לדווח ב-GitHub."},
+        {L"The report server could not be reached. You can report on GitHub instead.", L"לא ניתן היה להגיע לשרת הדיווחים. אפשר לדווח ב-GitHub במקום."},
         {L"Check whether it was already reported", L"בדיקה אם הבעיה כבר דווחה"},
-        {L"Opens a GitHub issue with the app's details and log", L"פותח דיווח ב-GitHub עם פרטי האפליקציה והיומן"},
-        {L"A GitHub form opens with the version and errors (you can review it before posting).", L"ייפתח טופס ב-GitHub עם פרטי הגרסה והשגיאות (אפשר לעבור עליו לפני השליחה)."},
+        {L"Sends the app's details and errors, without a GitHub account", L"שולח את פרטי האפליקציה והשגיאות, בלי חשבון GitHub"},
+        {L"The report is public on GitHub: what you write, the versions, the graphics card and the log's error lines. No account is needed.", L"הדיווח גלוי לכולם ב-GitHub: מה שכתבת, הגרסאות, כרטיס המסך ושורות השגיאה מהיומן. אין צורך בחשבון."},
         {L"Couldn't install", L"ההתקנה נכשלה"},
         {L"This app is built only for 32-bit ARM, which Win.apk cannot run. Download its x86_64 or arm64-v8a build.",
          L"האפליקציה הזו בנויה רק לארם 32 ביט, ו-Win.apk לא יכול להריץ אותה. הורד את הגרסה שלה ל-x86_64 או ל-arm64-v8a."},
@@ -2474,6 +2485,38 @@ int http_get(const std::wstring& url, const fs::path& out, const std::wstring& e
     return status;
 }
 
+// POSTs `json` to `url`. Returns the HTTP status, 0 when the server could not be reached, and the reply's
+// first 64 KB in `out`.
+int http_post_json(const std::wstring& url, const std::string& json, std::string* out) {
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    uc.dwHostNameLength = uc.dwUrlPathLength = static_cast<DWORD>(-1);
+    if (!http_session() || !WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) return 0;
+    const std::wstring host(uc.lpszHostName, uc.dwHostNameLength), path(uc.lpszUrlPath, uc.dwUrlPathLength);
+    HINTERNET connection = WinHttpConnect(http_session(), host.c_str(), uc.nPort, 0);
+    HINTERNET request = connection ? WinHttpOpenRequest(connection, L"POST", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                        WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                        uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                                   : nullptr;
+    int status = 0;
+    const DWORD bytes = static_cast<DWORD>(json.size());
+    if (request &&
+        WinHttpSendRequest(request, L"Content-Type: application/json", static_cast<DWORD>(-1),
+                           const_cast<char*>(json.data()), bytes, bytes, 0) &&
+        WinHttpReceiveResponse(request, nullptr)) {
+        DWORD code = 0, size = sizeof(code);
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
+        status = static_cast<int>(code);
+        char buf[4096];
+        DWORD n = 0;
+        while (out->size() < 64 * 1024 && WinHttpReadData(request, buf, sizeof buf, &n) && n > 0) out->append(buf, n);
+    }
+    if (request) WinHttpCloseHandle(request);
+    if (connection) WinHttpCloseHandle(connection);
+    return status;
+}
+
 // The file's SHA-256 in lower-case hex, as GitHub's asset digests give it.
 std::string sha256_of(const fs::path& file) {
     std::string out;
@@ -4238,7 +4281,8 @@ struct Prompt {
     int default_id = 0;    // Enter
     // A one-line text field under the note (`input_hint` its placeholder, `input` its first text). When the dialog
     // ends `input` holds what it says. Enter in it answers `default_id`, Escape closes the dialog.
-    bool has_input = false;
+    // `prose`: the user's own words, which read in the language's direction, not a link's or a name's.
+    bool has_input = false, prose = false;
     std::wstring input, input_hint;
     HWND edit = nullptr;
     RectF input_rect;
@@ -4387,13 +4431,17 @@ float layout_prompt(Graphics& g, Prompt& p, float W, bool draw) {
     return y + px(16);
 }
 
+std::wstring edit_text(HWND edit) {
+    std::vector<wchar_t> buf(static_cast<size_t>(GetWindowTextLengthW(edit)) + 1, L'\0');
+    GetWindowTextW(edit, buf.data(), static_cast<int>(buf.size()));
+    return buf.data();
+}
+
 // The owner takes input again before the dialog goes, so Windows hands it the activation. A text field's
 // text is kept in `input` first.
 void close_prompt(Prompt& p) {
     if (p.edit) {
-        std::vector<wchar_t> buf(static_cast<size_t>(GetWindowTextLengthW(p.edit)) + 1, L'\0');
-        GetWindowTextW(p.edit, buf.data(), static_cast<int>(buf.size()));
-        p.input = buf.data();
+        p.input = edit_text(p.edit);
         p.edit = nullptr;
     }
     if (p.owner) EnableWindow(p.owner, TRUE);
@@ -4549,7 +4597,7 @@ int show_prompt(Prompt& p, const RECT& over) {
     // Cancel under an accent Remove, the eye otherwise takes the accent one for Enter's.
     if (!p.focus) p.focus = p.default_id;
     if (p.has_input) {
-        // A link or a name reads left to right in either language.
+        // A link or a name reads left to right in either language; the user's own words (`prose`) in the language's.
         const RectF& r = p.input_rect;
         p.edit = CreateWindowExW(WS_EX_LTRREADING, L"EDIT", p.input.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                  static_cast<int>(std::lround(r.X + px(10))),
@@ -4559,8 +4607,10 @@ int show_prompt(Prompt& p, const RECT& over) {
         if (p.edit) {
             // A child of a mirrored (Hebrew) window inherits the mirroring, which reads its text right to left:
             // "https://" showed as "//:https". The box is the same either way; the text stays left to right.
-            SetWindowLongPtrW(p.edit, GWL_EXSTYLE,
-                              GetWindowLongPtrW(p.edit, GWL_EXSTYLE) & ~(WS_EX_LAYOUTRTL | WS_EX_RTLREADING | WS_EX_RIGHT));
+            if (!p.prose)
+                SetWindowLongPtrW(p.edit, GWL_EXSTYLE,
+                                  GetWindowLongPtrW(p.edit, GWL_EXSTYLE) &
+                                      ~(WS_EX_LAYOUTRTL | WS_EX_RTLREADING | WS_EX_RIGHT));
             SendMessageW(p.edit, WM_SETFONT, reinterpret_cast<WPARAM>(g_edit_font), FALSE);
             if (!p.input_hint.empty())
                 SendMessageW(p.edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(p.input_hint.c_str()));
@@ -4789,11 +4839,14 @@ void error_with_log(const std::wstring& main, const std::wstring& content, const
 }
 
 // ---------------------------------------------------------------------------
-// Report a problem: GitHub's "An app does not work" form (.github/ISSUE_TEMPLATE/app_problem.yml) opened in the
-// browser with what the launcher knows filled in (its one field, by the field's id), and the logs folder with the
-// app's log (and its newest crash dump) selected to drag in. Nothing is uploaded by itself: a log can hold the user's name and paths,
-// so what goes in the report is the user's choice. The log stays out of the URL too, which GitHub cuts at about 8 KB.
+// Report a problem, in one of two ways the user picks. Send report posts it to the project's report server
+// (windows/report-worker), whose GitHub App opens the issue: no GitHub account is needed. Open on GitHub opens the
+// "An app does not work" form (.github/ISSUE_TEMPLATE/app_problem.yml) in the browser with what the launcher knows
+// filled in, and the logs folder with the app's log (and its newest crash dump) selected to drag in. Nothing is sent
+// before the user presses one of them, the dialog shows what would be, and the whole log is never sent: it can hold
+// the user's name and paths. GitHub cuts a URL at about 8 KB, so the form gets less of the log than the server.
 
+constexpr wchar_t kReportUrl[] = L"https://winapk-report.israelcodes.ovh/report";
 constexpr wchar_t kIssuesUrl[] = L"https://github.com/israel2176/win.apk/issues";
 
 // A query value: UTF-8, everything but the unreserved characters percent-encoded.
@@ -4899,48 +4952,159 @@ std::wstring user_name() {
     return n > 0 && n < 256 ? std::wstring(name, n) : std::wstring();
 }
 
-// Asks first, with a link to the open reports on the same app so a second one is not opened, then opens the form and
-// the logs. `name` is the library name, `log` the log that tells what happened, `what` the sentence the user saw.
-void report_problem(HWND parent, const std::wstring& name, const std::wstring& label, const fs::path& log,
-                    const std::wstring& what) {
-    const std::vector<std::string> pkg = package_of(name);
-    const std::wstring package = pkg.empty() ? std::wstring() : utf8_to_wide(pkg[0]);
-    const std::wstring app_version = pkg.size() > 2 ? utf8_to_wide(pkg[2]) : std::wstring();
+// One report. `text` is the user's sentence and the one they saw; `lines` the log's lines that say what failed
+// (launcher/log_excerpt.h), without the user's name.
+struct Report {
+    std::wstring name, label, package, app_version, text;
+    fs::path log;
+    int status = 0;      // the server's answer
+    std::string reply;
 
-    const std::wstring search = std::wstring(kIssuesUrl) + L"?q=" +
-                                url_escape(L"is:issue is:open \"" + (package.empty() ? label : package) + L"\"");
-    Prompt p;
-    p.question = fmt(L"Report a problem with {0}", {label});
-    p.note = tr(L"A GitHub form opens with the version and errors (you can review it before posting).");
-    p.link = tr(L"Check whether it was already reported");
-    p.on_link = [search] { ShellExecuteW(nullptr, L"open", search.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
-    p.buttons = {{IDOK, tr(L"Open report")}, {IDCANCEL, tr(L"Cancel")}};
-    p.default_id = IDOK;
-    if (run_dialog(p, parent) != IDOK) return;
-
-    // The title: "<App name> <version>: <what goes wrong>".
-    const std::wstring app_line = label + (app_version.empty() ? L"" : L" " + app_version) +
-                                  (package.empty() ? L"" : L" (" + package + L")");
-    std::wstring url = std::wstring(kIssuesUrl) + L"/new?template=app_problem.yml";
-    url += L"&title=" + url_escape(label + (app_version.empty() ? L"" : L" " + app_version) + L": " + what);
-    // The form has one field; the versions go under the user's sentence in it.
-    std::wstring body = what + (what.empty() ? L"" : L"\n\n") + L"App: " + app_line + L"\nWin.apk: " + version() +
-                        L"\nWindows: " + windows_version();
-    if (const std::wstring gpu = gpu_name(); !gpu.empty()) body += L"\nGraphics: " + gpu;
-    url += L"&what-happens=" + url_escape(body);
-    // The log's lines that say what failed (launcher/log_excerpt.h), without the user's name, in the form's "log"
-    // field; the whole file is still selected below for dragging in.
-    if (const std::string lines = log_excerpt::excerpt(log.empty() ? std::string() : read_tail(log, 2 << 20),wide_to_utf8(user_name())); !lines.empty()) {
-        url += L"&log=" + url_escape(utf8_to_wide(lines));
+    std::string lines(size_t budget) const {
+        return log_excerpt::excerpt(log.empty() ? std::string() : read_tail(log, 2 << 20), wide_to_utf8(user_name()),
+                                    budget);
     }
+};
+
+constexpr size_t kFormLog = 4500, kSentLog = 30000;  // of the log, in bytes as a URL holds them
+
+int g_reports_sending = 0;  // the library's thread only: the hidden process stays until they are answered
+
+// The app and the machine, a line each, as the form and the server's issue have them.
+std::wstring report_facts(const Report& r) {
+    std::wstring s = L"App: " + r.label + (r.app_version.empty() ? L"" : L" " + r.app_version) +
+                     (r.package.empty() ? L"" : L" (" + r.package + L")") + L"\nWin.apk: " + version() + L"\nWindows: " +
+                     windows_version();
+    if (const std::wstring gpu = gpu_name(); !gpu.empty()) s += L"\nGraphics: " + gpu;
+    return s;
+}
+
+void open_report_form(const Report& r) {
+    // The title: "<App name> <version>: <what goes wrong>".
+    std::wstring url = std::wstring(kIssuesUrl) + L"/new?template=app_problem.yml";
+    url += L"&title=" + url_escape(r.label + (r.app_version.empty() ? L"" : L" " + r.app_version) + L": " +
+                                   r.text.substr(0, r.text.find(L'\n')));
+    // The form has one field; the versions go under the user's sentence in it.
+    url += L"&what-happens=" + url_escape(r.text + (r.text.empty() ? L"" : L"\n\n") + report_facts(r));
+    if (const std::string lines = r.lines(kFormLog); !lines.empty()) url += L"&log=" + url_escape(utf8_to_wide(lines));
     ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 
     std::vector<fs::path> files;
     std::error_code ec;
-    if (!log.empty() && fs::exists(log, ec)) files.push_back(log);
-    if (const fs::path dump = newest_dump(name); !dump.empty()) files.push_back(dump);
+    if (!r.log.empty() && fs::exists(r.log, ec)) files.push_back(r.log);
+    if (const fs::path dump = newest_dump(r.name); !dump.empty()) files.push_back(dump);
     if (files.empty()) open_path(logs_dir());
     else select_in_explorer(files);
+}
+
+DWORD WINAPI report_thread(void* param) {
+    auto* r = static_cast<Report*>(param);
+    std::string json;
+    auto field = [&json](const char* key, const std::string& value) {
+        json += (json.empty() ? "{\"" : ",\"") + std::string(key) + "\":" + al::json_quote(value);
+    };
+    field("app", wide_to_utf8(r->label));
+    field("package", wide_to_utf8(r->package));
+    field("appVersion", wide_to_utf8(r->app_version));
+    field("winapk", wide_to_utf8(version()));
+    field("windows", wide_to_utf8(windows_version()));
+    field("graphics", wide_to_utf8(gpu_name()));
+    field("what", wide_to_utf8(r->text));
+    field("log", r->lines(kSentLog));
+    json += "}";
+    r->status = http_post_json(kReportUrl, json, &r->reply);
+    if (!PostMessageW(g_main, kReportSent, 0, reinterpret_cast<LPARAM>(r))) delete r;
+    return 0;
+}
+
+// The server's answer: the issue's link, or the form instead.
+void report_sent(std::unique_ptr<Report> r) {
+    --g_reports_sending;
+    std::string url;  // {"url":"https://github.com/...","number":1}
+    if (r->status == 200 || r->status == 201) {
+        if (const size_t at = r->reply.find("\"url\":\""); at != std::string::npos)
+            url = r->reply.substr(at + 7, r->reply.find('"', at + 7) - at - 7);
+    }
+    Prompt p;
+    if (url.rfind(wide_to_utf8(kIssuesUrl) + "/", 0) == 0) {
+        const std::wstring link = utf8_to_wide(url);
+        p.question = tr(L"Report sent");
+        p.note = r->status == 200 ? tr(L"This error was already reported. What you wrote was added there, and replies appear there.")
+                                  : tr(L"Replies appear on the report's page. Save its address to come back to it.");
+        p.link = tr(L"Open the report");
+        p.on_link = [link] { ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
+        p.buttons = {{IDCLOSE, tr(L"Close")}};
+        p.default_id = IDCLOSE;
+        run_dialog(p, owner());
+    } else {
+        p.question = tr(L"The report was not sent");
+        p.note = r->status == 429 ? tr(L"Too many reports were sent today. Try again tomorrow, or report on GitHub.")
+                                  : tr(L"The report server could not be reached. You can report on GitHub instead.");
+        p.buttons = {{IDOK, tr(L"Open on GitHub")}, {IDCANCEL, tr(L"Cancel")}};
+        p.default_id = IDOK;
+        if (run_dialog(p, owner()) == IDOK) open_report_form(*r);
+    }
+    maybe_quit();
+}
+
+// Asks first, with a link to the open reports on the same app so a second one is not opened, then sends the report
+// or opens the form. `name` is the library name, `log` the log that tells what happened, `what` the sentence the
+// user saw.
+void report_problem(HWND parent, const std::wstring& name, const std::wstring& label, const fs::path& log,
+                    const std::wstring& what) {
+    const std::vector<std::string> pkg = package_of(name);
+    auto r = std::make_unique<Report>();
+    r->name = name;
+    r->label = label;
+    r->log = log;
+    if (!pkg.empty()) r->package = utf8_to_wide(pkg[0]);
+    if (pkg.size() > 2) r->app_version = utf8_to_wide(pkg[2]);
+    auto set_text = [&r, &what](std::wstring own) {
+        r->text = own + (own.empty() || what.empty() ? L"" : L"\n\n") + what;
+    };
+
+    const std::wstring search = std::wstring(kIssuesUrl) + L"?q=" +
+                                url_escape(L"is:issue is:open \"" + (r->package.empty() ? label : r->package) + L"\"");
+    constexpr int kSend = 310, kForm = 311;
+    std::wstring own;
+    int pressed = 0;
+    for (;;) {
+        Prompt p;
+        p.question = fmt(L"Report a problem with {0}", {label});
+        p.note = tr(L"The report is public on GitHub: what you write, the versions, the graphics card and the log's error "
+                    L"lines. No account is needed.");
+        p.has_input = p.prose = true;
+        p.input = own;
+        p.input_hint = tr(L"What went wrong?");
+        p.link = tr(L"See what is sent");
+        p.on_link = [&p, &r, &set_text] {
+            set_text(edit_text(p.edit));
+            const fs::path f = logs_dir() / L"report.txt";
+            std::ofstream(f, std::ios::binary | std::ios::trunc)
+                << "\xEF\xBB\xBF" << wide_to_utf8(r->text) << "\n\n" << wide_to_utf8(report_facts(*r)) << "\n\n"
+                << r->lines(kSentLog) << "\n";
+            open_path(f);
+        };
+        p.link2 = tr(L"Check whether it was already reported");
+        p.on_link2 = [search] { ShellExecuteW(nullptr, L"open", search.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
+        p.buttons = {{kSend, tr(L"Send report")}, {kForm, tr(L"Open on GitHub")}, {IDCANCEL, tr(L"Cancel")}};
+        p.default_id = kSend;
+        pressed = run_dialog(p, parent);
+        own = p.input;
+        set_text(own);
+        // Nothing said and nothing in the log: there is no report to send, so it asks again.
+        if (pressed != kSend || !r->text.empty() || !r->lines(kSentLog).empty()) break;
+        MessageBeep(MB_ICONWARNING);
+    }
+    if (pressed == kForm) open_report_form(*r);
+    if (pressed != kSend) return;
+    ++g_reports_sending;
+    if (HANDLE t = CreateThread(nullptr, 0, report_thread, r.get(), 0, nullptr)) {
+        r.release();
+        CloseHandle(t);
+    } else {
+        report_sent(std::move(r));
+    }
 }
 
 std::vector<fs::path> pick_files(bool multiple, const wchar_t* title) {
@@ -8675,7 +8839,7 @@ void show_info(const App& app) {
             const fs::path log = fs::exists(run_log(a.name), ec2) ? run_log(a.name) : install_log(a.name);
             std::vector<Row> trouble = {
                 button_row(tr(L"Log"), tr(L"View the app's recent logs"), tr(L"Show log"), [log] { show_logs(log); }),
-                button_row(tr(L"Report a problem"), tr(L"Opens a GitHub issue with the app's details and log"),
+                button_row(tr(L"Report a problem"), tr(L"Sends the app's details and errors, without a GitHub account"),
                            tr(L"Report"), [a, log] { report_problem(g_main, a.name, a.label, log, {}); })};
             if (debug_mode()) {
                 trouble.push_back(button_row(tr(L"Threads"),
@@ -11843,6 +12007,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             store_app_downloaded(static_cast<StoreAppDownload>(wp));
             maybe_quit();
             return 0;
+        case kReportSent: report_sent(std::unique_ptr<Report>(reinterpret_cast<Report*>(lp))); return 0;
         case kUpdateChecked: {
             std::unique_ptr<UpdateCheck> c(reinterpret_cast<UpdateCheck*>(lp));
             update_checked(*c);
@@ -14435,7 +14600,7 @@ bool work_keeps_process() {
     return g_install_wnd || g_log_wnd || g_debug_wnd || !g_splashes.empty() || any_runs() || any_pending() ||
            g_forwarded_runs > 0 ||
            probes_pending() || mw::wait_for_window(g_maintenance != nullptr, g_closed_by_user) ||
-           g_update.downloading() || g_store_setup.busy();
+           g_update.downloading() || g_store_setup.busy() || g_reports_sending > 0;
 }
 
 // When the library is not shown, the process lives only for what it is doing (work_keeps_process), and for

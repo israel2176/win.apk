@@ -182,9 +182,19 @@ The [user guide](USER_GUIDE.md#logs) lists every log file.
 
 The quickest way is **Report a problem**: under the error in the launch window
 or a failed install, and on the app's details page (Troubleshooting) for a
-problem met inside the app. It first asks, with a link to the open reports
-that name the same app, so you can add to one instead of opening a second.
-Then:
+problem met inside the app. It asks what went wrong, with a link to the open
+reports that name the same app.
+
+**Send report** needs no GitHub account. What you wrote, the app's name, version
+and package, Win.apk's and Windows' versions, the graphics adapter and the log's
+error lines (below) go to the project's report server, which opens a **public**
+issue on GitHub; **See what is sent** shows the text first. The same error, while
+its issue is open, joins that issue. Your address is not in the issue; the server
+keeps a scrambled form of it for the day, to limit how many reports one sender
+opens (five a day). Replies are on the issue's page, whose link you get.
+
+**Open on GitHub** is for those with an account, who can then answer and attach
+files:
 
 - your browser opens GitHub's **An app does not work** form with Win.apk's
   version, the Windows version, the graphics adapter and the app's name,
@@ -197,7 +207,7 @@ Then:
 - Explorer opens the logs folder with the app's log selected, and its newest
   crash dump when there is one, ready to drag into the form.
 
-Nothing is uploaded by itself. Look the lines over before you post; the whole
+Nothing is sent before you press one of the two. Look the lines over first; the whole
 log, if you attach it, still has your user name and file names in it.
 
 What makes a report useful:

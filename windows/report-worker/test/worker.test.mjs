@@ -1,0 +1,123 @@
+// node --test windows/report-worker/test/*.mjs : the worker with GitHub played by a stand-in; no network, no packages.
+import assert from "node:assert";
+import { createVerify, generateKeyPairSync } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import worker, { Limits, failure, fenced, issueOf, parseReport } from "../src/index.js";
+
+const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const pem = keys.privateKey.export({ type: "pkcs1", format: "pem" }); // as GitHub's download is
+
+function setup() {
+  const db = new DatabaseSync(":memory:");
+  const sql = {
+    exec(q, ...args) {
+      const s = db.prepare(q);
+      const rows = /^SELECT/.test(q) ? s.all(...args) : (s.run(...args), []);
+      return { toArray: () => rows };
+    },
+  };
+  const limits = new Limits({ storage: { sql } });
+  const env = {
+    GITHUB_APP_ID: "7",
+    GITHUB_APP_KEY: pem,
+    GITHUB_REPO: "o/r",
+    LIMITS: { idFromName: (n) => n, get: () => ({ fetch: (u, i) => limits.fetch(new Request(u, i)) }) },
+  };
+  const gh = { issues: [], comments: [], fail: false };
+  globalThis.fetch = async (url, init) => {
+    const path = new URL(url).pathname;
+    const auth = init.headers.authorization.slice(7);
+    if (path === "/repos/o/r/installation" || path.startsWith("/app/")) {
+      const [h, p, s] = auth.split(".");
+      assert(createVerify("RSA-SHA256").update(`${h}.${p}`).verify(keys.publicKey, Buffer.from(s, "base64url")));
+      return Response.json(path.startsWith("/app/") ? { token: "tok" } : { id: 3 });
+    }
+    assert.equal(auth, "tok");
+    if (gh.fail) return new Response("no", { status: 500 });
+    const body = init.body && JSON.parse(init.body);
+    if (path.endsWith("/comments")) return gh.comments.push(body), Response.json({});
+    if (init.method === "GET") return Response.json(gh.issues[Number(path.split("/").pop()) - 1]);
+    const n = gh.issues.push({ ...body, state: "open", number: gh.issues.length + 1 });
+    gh.issues[n - 1].html_url = `https://github.com/o/r/issues/${n}`;
+    return Response.json(gh.issues[n - 1], { status: 201 });
+  };
+  const send = (body, ip = "1.2.3.4", headers = {}) =>
+    worker.fetch(new Request("https://w/report", {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": ip, ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }), env);
+  return { env, gh, send };
+}
+
+const crash = "[I] start\n[E] FATAL EXCEPTION: main\nProcess: com.a, PID: 12\njava.lang.RuntimeException: bad 0x12ab\n\tat x";
+const report = { app: "App", package: "com.a", appVersion: "1.2", winapk: "1.1.0", windows: "Windows 11", what: "", log: crash };
+
+test("a report opens an issue", async () => {
+  const { gh, send } = setup();
+  const res = await send({ ...report, what: "נסגר" });
+  assert.equal(res.status, 201);
+  assert.deepEqual(await res.json(), { url: "https://github.com/o/r/issues/1", number: 1 });
+  assert.equal(gh.issues[0].title, "App 1.2: נסגר");
+  assert.deepEqual(gh.issues[0].labels, ["app"]);
+  assert(!JSON.stringify(gh.issues).includes("1.2.3.4"));
+});
+
+test("the same failure is one issue while it is open", async () => {
+  const { gh, send } = setup();
+  await send(report);
+  const again = await send({ ...report, what: "@someone it closed", log: crash.replace("12ab", "99ff").replace("12\n", "40\n") });
+  assert.equal(again.status, 200);
+  assert.equal((await again.json()).duplicate, true);
+  assert.equal(gh.issues.length, 1);
+  assert.match(gh.comments[0].body, /```text\n@someone it closed\n```/);
+  gh.issues[0].state = "closed";
+  assert.equal((await send(report)).status, 201);
+  assert.match(gh.issues[1].body, /same failure as #1, which is closed/);
+  assert.equal((await send({ ...report, winapk: "1.2.0" })).status, 201);
+});
+
+test("a sender's and the day's limits", async () => {
+  const { gh, send } = setup();
+  for (let i = 0; i < 5; ++i) assert.equal((await send({ ...report, log: "", what: "x" })).status, 201);
+  assert.equal((await send({ ...report, log: "", what: "x" })).status, 429);
+  for (let i = 0; i < 95; ++i) assert.equal((await send({ ...report, log: "", what: "x" }, `5.5.5.${i}`)).status, 201);
+  assert.equal((await send({ ...report, log: "", what: "x" }, "9.9.9.9")).status, 429);
+  assert.equal(gh.issues.length, 100);
+});
+
+test("what is no report is refused, and opens nothing", async () => {
+  const { env, gh, send } = setup();
+  for (const bad of ["", "[]", "null", "{}", { ...report, app: "" }, { ...report, log: "" }, { ...report, app: 5 }])
+    assert.equal((await send(bad)).status, 400);
+  assert.equal((await send({ ...report, log: "x".repeat(100_001) })).status, 413);
+  assert.equal((await send(report, "1.1.1.1", { "content-type": "text/plain" })).status, 415);
+  assert.equal((await worker.fetch(new Request("https://w/report"), env)).status, 405);
+  assert.equal((await worker.fetch(new Request("https://w/"), env)).status, 404);
+  assert.equal((await worker.fetch(new Request("https://w/report", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), { ...env, GITHUB_APP_KEY: "" })).status, 503);
+  gh.fail = true;
+  assert.equal((await send(report)).status, 502);
+  assert.equal(gh.issues.length, 0);
+});
+
+test("the sender's text stays text", () => {
+  const evil = "```\n@all ![x](https://e/x.png)\n````\n#1";
+  const f = fenced(evil);
+  assert(f.startsWith("`````text\n") && f.endsWith("\n`````"));
+  const r = parseReport(JSON.stringify({ ...report, app: "A\nB\u202e", what: evil }));
+  assert.equal(r.app, "AB");
+  const { title, body } = issueOf(r);
+  assert(!title.includes("\n"));
+  // Nothing of it outside a code block.
+  assert(!body.replace(/(`{3,})text\n[\s\S]*?\n\1(?=\n)/g, "").includes("@all"));
+  const long = parseReport(JSON.stringify({ ...report, log: "x".repeat(60_000), what: "y".repeat(9000) }));
+  assert(issueOf(long).body.length < 65_536);
+});
+
+test("the line that failed, without what differs between runs", () => {
+  assert.equal(failure(crash), "java.lang.RuntimeException: bad #");
+  assert.equal(failure("a\n[win.apk] crash: access violation reading 0x0 at x.exe+0x599b40 (rip 0x7ff7a0d89b40, thread 7820)"),
+    "[win.apk] crash: access violation reading # at x.exe+# (rip #, thread #)");
+  assert.equal(failure("nothing"), "");
+});

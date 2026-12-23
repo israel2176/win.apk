@@ -67,7 +67,8 @@ as a phone's apps use the one in its network settings. Win.apk has no proxy
 setting of its own. [User guide](USER_GUIDE.md#wi-fi-and-bluetooth).
 
 **How do I report a problem?**
-Use **Report a problem** in Win.apk, or open an issue with the app's log.
+Use **Report a problem** in Win.apk (no GitHub account needed), or open an
+issue with the app's log.
 [Troubleshooting](troubleshooting.md#reporting-a-problem). Hebrew is welcome.
 
 **What is the relation to Mac.apk?**
