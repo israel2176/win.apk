@@ -2223,7 +2223,7 @@ jobs:
   deqp:
     # Android's must-pass lists for GLES2 and EGL, in Win.apk on Windows
     # (windows/test/deqp/run.py, docs/research/core-compat.md section 11). On pull requests only,
-    # informational, and not one of "CI result"'s stages. The whole lists: section 11.
+    # informational, and not one of "CI result"'s stages.
     name: dEQP in Win.apk (informational)
     needs: [changes, build, deqp-build]
     if: >-
