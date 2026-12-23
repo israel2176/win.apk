@@ -160,23 +160,39 @@ public final class HostDocumentsProvider extends DocumentsProvider {
     }
 
 
+    /** Where `f` really is, with '/' separators: every comparison of two host
+     *  paths and every document id is made from this. On Windows a path has '\\',
+     *  and getCanonicalPath may keep the junction (Music, in the volume) a path
+     *  goes through; toRealPath follows it. A file not there yet: its canonical
+     *  path. */
+    static String realPath(File f) throws IOException {
+        String p;
+        try { p = f.toPath().toRealPath().toString(); }
+        catch (IOException | java.nio.file.InvalidPathException e) { p = f.getCanonicalPath(); }
+        return slashes(p);
+    }
+
+    private static String slashes(String path) {
+        return File.separatorChar == '/' ? path : path.replace(File.separatorChar, '/');
+    }
+
     /** "primary:" + the volume-relative path of `f`, or null when `f` is not in
      *  the app's primary volume. */
     static String primaryIdFor(File f) {
         if (f == null) return null;
         try {
             File volume = SharedStorage.externalStorageRoot();
-            String canon = f.getCanonicalPath();
-            String vol = volume.getCanonicalPath();
+            String canon = realPath(f);
+            String vol = realPath(volume);
             if (canon.equals(vol)) return "primary:";
             if (canon.startsWith(vol + "/")) return "primary:" + canon.substring(vol.length() + 1);
             File[] kids = volume.listFiles();
             if (kids == null) return null;
             java.util.Arrays.sort(kids);
             for (File k : kids) {
-                if (!Files.isSymbolicLink(k.toPath())) continue;
+                if (!Files.isSymbolicLink(k.toPath()) && !SharedStorage.isJunction(k.toPath())) continue;
                 String t;
-                try { t = k.getCanonicalPath(); } catch (IOException e) { continue; }
+                try { t = realPath(k); } catch (IOException e) { continue; }
                 if (canon.equals(t)) return "primary:" + k.getName();
                 if (canon.startsWith(t + "/")) {
                     return "primary:" + k.getName() + "/" + canon.substring(t.length() + 1);
@@ -269,15 +285,15 @@ public final class HostDocumentsProvider extends DocumentsProvider {
      *  FileNotFoundException, as for an id this provider never minted. */
     private static Resolved resolve(String docId) throws FileNotFoundException {
         Resolved r = locate(docId, true);
-        File canonRoot, canon;
+        String canonRoot, canon;
         if (r.root != null) {
             try {
-                canonRoot = r.root.getCanonicalFile();
-                canon = r.file.getCanonicalFile();
+                canonRoot = realPath(r.root);
+                canon = realPath(r.file);
             } catch (IOException e) {
                 throw new FileNotFoundException("Failed to canonicalize path for " + docId);
             }
-            if (!contains(canonRoot.getPath(), canon.getPath())) {
+            if (!contains(canonRoot, canon)) {
                 throw new FileNotFoundException("no such document: " + docId);
             }
         }
@@ -353,8 +369,8 @@ public final class HostDocumentsProvider extends DocumentsProvider {
      *  .getDocIdForFile, relative to the granted root instead of the volume). */
     private static String docIdFor(Resolved in, File file) throws FileNotFoundException {
         if (in.token == null) throw new FileNotFoundException("not in a tree: " + file);
-        String rootPath = in.root.getAbsolutePath();
-        String path = file.getAbsolutePath();
+        String rootPath = slashes(in.root.getAbsolutePath());
+        String path = slashes(file.getAbsolutePath());
         if (path.equals(rootPath)) return in.token;
         if (!path.startsWith(rootPath.endsWith("/") ? rootPath : rootPath + "/")) {
             throw new FileNotFoundException("Failed to find root that contains " + path);
@@ -366,7 +382,8 @@ public final class HostDocumentsProvider extends DocumentsProvider {
     }
 
     /** android.os.FileUtils.contains(String, String) (android14-release
-     *  core/java/android/os/FileUtils.java:916-925). Both paths canonical. */
+     *  core/java/android/os/FileUtils.java:916-925). Both paths canonical, with
+     *  '/' separators (realPath, slashes). */
     static boolean contains(String dirPath, String filePath) {
         if (dirPath.equals(filePath)) return true;
         if (!dirPath.endsWith("/")) dirPath += "/";
@@ -405,8 +422,8 @@ public final class HostDocumentsProvider extends DocumentsProvider {
      *  below them on shared storage are never offered as a starting place. */
     static boolean restrictedInitial(File f) {
         try {
-            String p = f.getCanonicalPath();
-            String sd = SharedStorage.externalStorageRoot().getCanonicalPath();
+            String p = realPath(f);
+            String sd = realPath(SharedStorage.externalStorageRoot());
             for (String sub : new String[] {"data", "obb", "sandbox"}) {
                 String base = sd + "/" + android.os.Environment.DIRECTORY_ANDROID + "/" + sub;
                 if (containsIgnoreCase(base, p)) return true;
@@ -448,11 +465,11 @@ public final class HostDocumentsProvider extends DocumentsProvider {
     static String blockedFromTree(File dir) {
         try {
             if (dir == null || !dir.isDirectory()) return null;
-            String p = dir.getCanonicalPath();
+            String p = realPath(dir);
             if ("/".equals(p)) return "the host filesystem root";
-            String androidRoot = new File(SharedStorage.androidRoot()).getCanonicalPath();
+            String androidRoot = realPath(new File(SharedStorage.androidRoot()));
             if (p.equals(androidRoot)) return "the app's android root (its whole device filesystem)";
-            String sd = SharedStorage.externalStorageRoot().getCanonicalPath();
+            String sd = realPath(SharedStorage.externalStorageRoot());
             if (p.equals(sd)) return "the root of shared storage";
             if (p.equalsIgnoreCase(sd + "/" + android.os.Environment.DIRECTORY_DOWNLOADS)) {
                 return "shared storage's Download folder";
@@ -653,8 +670,8 @@ public final class HostDocumentsProvider extends DocumentsProvider {
      *  Android/obb and Android/sandbox of this app's shared storage. */
     private static boolean shouldShow(File file) {
         try {
-            String p = file.getCanonicalPath();
-            String sd = SharedStorage.externalStorageRoot().getCanonicalPath();
+            String p = realPath(file);
+            String sd = realPath(SharedStorage.externalStorageRoot());
             for (String sub : new String[] {"data", "obb", "sandbox"}) {
                 if (p.equalsIgnoreCase(sd + "/" + android.os.Environment.DIRECTORY_ANDROID + "/" + sub)) {
                     return false;
@@ -750,11 +767,10 @@ public final class HostDocumentsProvider extends DocumentsProvider {
     @Override
     public boolean isChildDocument(String parentDocId, String docId) {
         try {
-            final File parent = locate(parentDocId, false).file.getCanonicalFile();
+            final String parent = realPath(locate(parentDocId, false).file);
             final Resolved c = locate(docId, false);
             if (!c.file.exists()) throw new FileNotFoundException("Missing file for " + docId);
-            final File doc = c.file.getCanonicalFile();
-            return contains(parent.getPath(), doc.getPath());
+            return contains(parent, realPath(c.file));
         } catch (IOException e) {
             throw new IllegalArgumentException(
                     "Failed to determine if " + docId + " is child of " + parentDocId + ": " + e);
@@ -917,11 +933,12 @@ public final class HostDocumentsProvider extends DocumentsProvider {
                 : resolve(parentDocId).file;
         File doc = child.file;
         if (!doc.exists()) throw new FileNotFoundException(doc + " is not found.");
-        if (!contains(parent.getAbsolutePath(), doc.getAbsolutePath())) {
+        final String parentPath = slashes(parent.getAbsolutePath());
+        if (!contains(parentPath, slashes(doc.getAbsolutePath()))) {
             throw new FileNotFoundException(doc + " is not found under " + parent);
         }
         List<String> path = new ArrayList<>();
-        while (doc != null && contains(parent.getAbsolutePath(), doc.getAbsolutePath())) {
+        while (doc != null && contains(parentPath, slashes(doc.getAbsolutePath()))) {
             path.add(0, child.token != null ? docIdFor(child, doc) : childDocId);
             if (child.token == null || doc.getAbsolutePath().equals(child.root.getAbsolutePath())) break;
             doc = doc.getParentFile();
