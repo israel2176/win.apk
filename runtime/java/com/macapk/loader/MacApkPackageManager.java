@@ -3816,6 +3816,7 @@ public final class MacApkPackageManager extends PackageManager {
         if (providers.isEmpty()) return Collections.emptyList();
         java.util.List<ProviderInfo> out = new java.util.ArrayList<>();
         for (Manifest.ProviderEntry e : providers.values()) {
+            if (e.authorities.isEmpty()) continue;   // AOSP ComponentResolver.queryProviders
             try {
                 out.add(getProviderInfo(
                     new ComponentName(this.packageName, e.name), flags));

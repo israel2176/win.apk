@@ -285,4 +285,18 @@ public class ContentProviderClient implements AutoCloseable {
     public boolean release() { return mProvider != null; }
 
     @Override public void close() { release(); }
+
+    /** AOSP (hidden): close, whatever it throws. */
+    public static void releaseQuietly(ContentProviderClient client) {
+        if (client != null) {
+            try {
+                client.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** AOSP (@SystemApi): after this long with no answer the provider's process is reported as not
+     *  responding. A provider here answers in this process, so there is none to report. */
+    public void setDetectNotResponding(long timeoutMillis) { }
 }

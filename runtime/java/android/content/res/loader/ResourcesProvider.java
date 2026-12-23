@@ -58,10 +58,8 @@ public class ResourcesProvider implements AutoCloseable, java.io.Closeable {
         return new ResourcesProvider();
     }
 
-    // NOT IMPLEMENTED: loadOverlay(android.content.om.OverlayInfo). The whole
-    // android.content.om package (OverlayInfo, OverlayIdentifier,
-    // OverlayManager, OverlayManagerTransaction, FabricatedOverlay) is absent
-    // from this tree, so the parameter type does not exist and the method
-    // cannot be declared. It belongs with that package, not here.
+    // NOT IMPLEMENTED: loadOverlay(android.content.om.OverlayInfo). No overlay
+    // is ever registered: android.content.om is AOSP's
+    // (windows/scripts/aosp_app_take.sh), with no overlay service behind it.
     @Override public void close() { }
 }
