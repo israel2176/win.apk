@@ -2072,7 +2072,7 @@ jobs:
         id: program
         with:
           path: bionic-tests-out
-          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc') }}
+          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc', 'windows/test/jnicts/**') }}
       - name: Build
         if: steps.program.outputs.cache-hit != 'true'
         run: |
@@ -2082,6 +2082,9 @@ jobs:
           mkdir -p bionic-tests-out
           cp "$RUNNER_TEMP/bionictests/bionic-tests" "$RUNNER_TEMP/bionictests/not-compiled.txt" \
             "$RUNNER_TEMP/bionictests/not-linked.txt" bionic-tests-out/
+          # CtsJniTestCases as an app (windows/test/jnicts), on the same NDK.
+          ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/jnicts/build.sh "$RUNNER_TEMP/jnicts"
+          cp "$RUNNER_TEMP/jnicts/jnicts.apk" bionic-tests-out/
       - uses: actions/upload-artifact@v7
         with:
           name: bionic-tests-program
@@ -2122,6 +2125,22 @@ jobs:
             "$(cygpath -w "$PWD/bionic-root")" -- "$PWD/build/winapk-exec-test.exe" || rc=$?
           cat bionic-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-stage
+          path: stage
+      - name: CtsJniTestCases in Win.apk
+        continue-on-error: true
+        run: |
+          # Google's tests of JNI and of an app's library loading, as an app (windows/test/jnicts).
+          rc=0
+          windows/test/jnicts/run.sh ./stage/bin/winapk-runtime.exe bionic-tests-out/jnicts.apk jnicts-results || rc=$?
+          cat jnicts-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2132,6 +2151,8 @@ jobs:
             bionic-results/summary.md
             bionic-results/lost.txt
             bionic-results/logs/**
+            jnicts-results/*.txt
+            jnicts-results/run.log
 
   ui-oracle:
     # The UI gate's first half, on Linux and beside the Windows build: Android's

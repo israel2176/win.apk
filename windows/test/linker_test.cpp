@@ -497,6 +497,24 @@ int main(int argc, char** argv) {
     winapk::protector_compat_app_shown();
     check("a worker thread is parked after the first frame", winapk::protector_park_allowed(200));
     check("the main thread is never parked", !winapk::protector_park_allowed(100));
+    // A system library by its path: only where Android has it.
+    for (const char* there : {"/system/lib64/libc.so", "/apex/com.android.runtime/lib64/bionic/libc.so",
+                              "/system/lib64/liblog.so", "/apex/com.android.i18n/lib64/libicuuc.so", "libicuuc.so"}) {
+        void* handle = linker.open(there, winapk::GuestLinker::kRtldNow, &error);
+        check("a system library opens by its Android path", handle != nullptr, there);
+        if (handle) linker.close(handle, nullptr);
+    }
+    for (const char* absent : {"/system/lib64/libicuuc.so", "/system/lib/libc.so", "/data/app/x/lib/x86_64/liblog.so"}) {
+        error.clear();
+        check("... and by no other path", !linker.open(absent, winapk::GuestLinker::kRtldNow, &error) &&
+                                              error == std::string("library \"") + absent + "\" not found", error);
+    }
+    using LdPath = void(WINAPK_GUEST_ABI*)(char*, size_t);
+    const auto ld_path = reinterpret_cast<LdPath>(winapk::guest_libdl_resolve("android_get_LD_LIBRARY_PATH"));
+    char ld_paths[256] = "";
+    if (ld_path) ld_path(ld_paths, sizeof ld_paths);
+    check("libdl's android_get_LD_LIBRARY_PATH names /system/lib64 first",
+          std::strncmp(ld_paths, "/system/lib64:", 14) == 0, ld_paths);
     check("dlsym on root reaches libc through its system dependency",
           linker.lookup(root, "malloc", nullptr, &error) == winapk::mini_bionic_resolve("malloc"));
 
