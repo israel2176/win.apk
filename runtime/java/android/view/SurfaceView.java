@@ -2065,6 +2065,9 @@ public class SurfaceView extends View implements MetalSurfaceCallbacks {
                 drawBitmap = com.macapk.loader.gfx.GfxBackend.get().createFrameBitmap(w, h);
                 drawCanvas = new android.graphics.Canvas(drawBitmap);
             }
+            // AOSP: a canvas in its initial state at every lock. A matrix or clip left by the last
+            // frame added up: Pou scales its canvas once a frame, and shrank out of sight (#429).
+            drawCanvas.setBitmap(drawBitmap);
             return drawCanvas;
         }
         @Override public android.graphics.Canvas lockCanvas(android.graphics.Rect dirty) {
