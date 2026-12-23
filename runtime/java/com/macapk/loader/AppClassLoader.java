@@ -1620,13 +1620,16 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
      *  findLibrary handing the question on: a child loader's (BaseDexClassLoader,
      *  or an app's subclass of PathClassLoader that overrides findLibrary and
      *  calls super, which the JVM's loadLibrary then loads the answer of), or
-     *  java.lang.ClassLoader's own loadLibrary. */
+     *  java.lang.ClassLoader's own loadLibrary. With no other frame at all the
+     *  caller is the app's native code, over JNI on a thread of its own (Unity 6
+     *  with GameActivity asks for libil2cpp.so so, to dlopen it): the JVM and the
+     *  framework always have a Java frame under them. */
     private static boolean askedByApp() {
         Class<?> caller = CALLERS.walk(frames -> frames
             .map(StackWalker.StackFrame::getDeclaringClass)
             .filter(c -> !ClassLoader.class.isAssignableFrom(c))
             .findFirst().orElse(null));
-        return caller != null && caller.getClassLoader() instanceof dalvik.system.BaseDexClassLoader;
+        return caller == null || caller.getClassLoader() instanceof dalvik.system.BaseDexClassLoader;
     }
 
     /** Android's name for a file or directory of the install tree, for example
