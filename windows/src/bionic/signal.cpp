@@ -51,8 +51,8 @@
 // Layouts (x86_64, LP64): struct sigaction is {int sa_flags; handler;
 // sigset_t sa_mask; sa_restorer} (bits/signal_types.h), stack_t {sp, flags,
 // size}, sigset_t and sigset64_t one 64-bit word, siginfo_t 128 bytes,
-// ucontext_t glibc's 936-byte layout (sys/ucontext.h). POSIX timers are still
-// recorded only: they do not fire.
+// ucontext_t glibc's 936-byte layout (sys/ucontext.h). The timers that send
+// signals (alarm, setitimer, timer_create) are timers.cpp's.
 
 #include "bionic_internal.h"
 
@@ -91,6 +91,7 @@ constexpr uint32_t kSaSiginfo = 0x4, kSaOnstack = 0x08000000, kSaRestart = 0x100
                    kSaResethand = 0x80000000;
 // si_code values (include/uapi/asm-generic/siginfo.h).
 constexpr int kSiTkill = -6;  // raise() and kill() are tgkill() in Bionic
+constexpr int kSiTimer = -2;  // a POSIX timer's
 constexpr int kSegvMaperr = 1, kSegvAccerr = 2, kBusAdraln = 1, kBusAdrerr = 2, kIllIllopc = 1, kIllPrvopc = 5,
               kFpeIntdiv = 1, kFpeIntovf = 2, kFpeFltdiv = 3, kFpeFltovf = 4, kFpeFltund = 5, kFpeFltres = 6,
               kFpeFltinv = 7, kFpeFltsub = 8, kTrapBrkpt = 1, kTrapTrace = 2;
@@ -139,6 +140,11 @@ struct GuestSiginfo {
             uint32_t uid;
             uint64_t value;  // _rt._sigval
         } kill;
+        struct {
+            int32_t id;
+            int32_t overrun;
+            uint64_t value;
+        } timer;
         struct {
             void* addr;
         } fault;
@@ -368,6 +374,18 @@ struct ThreadPost {
     std::atomic<const void*> wait_addr{nullptr};
     std::atomic<void (*)()> wake{nullptr};
     HANDLE event = nullptr;
+    // What a signal sent to the whole process is placed by (signal_send_process): that the thread runs
+    // guest code, its blocked set (set_mask keeps it), and the set a sigwait of its waits for.
+    std::atomic<bool> guest{false};
+    std::atomic<uint64_t> mask{0};
+    std::atomic<uint64_t> waits_for{0};
+    // What came with a signal that is not a plain kill's (SignalInfo), by signal: written before the
+    // signal is posted, taken when it is delivered (take_info). A code of 0 is none.
+    struct Info {
+        std::atomic<int32_t> code{0}, timer{0};
+        std::atomic<uint64_t> value{0};
+    };
+    Info info[kSigCount + 1];
     ~ThreadPost() {
         if (event) CloseHandle(event);
     }
@@ -407,8 +425,60 @@ struct OwnPost {
 };
 thread_local OwnPost t_post;
 ThreadPost& own_post() {
-    if (!t_post.p) t_post.p = post_for(GetCurrentThreadId(), creation_time(GetCurrentThread()));
+    if (!t_post.p) {
+        t_post.p = post_for(GetCurrentThreadId(), creation_time(GetCurrentThread()));
+        t_post.p->mask = t_sig.mask;
+        t_post.p->guest = true;
+    }
     return *t_post.p;
+}
+void set_mask(ThreadSignals& ts, uint64_t mask) {
+    ts.mask = mask & ~kUnblockable;
+    if (t_post.p) t_post.p->mask = ts.mask;  // a record made later starts from it (own_post)
+}
+
+// Signals sent to the process while every thread blocks them: the first thread to unblock or wait
+// for one takes it (take_process_pending).
+std::atomic<uint64_t> g_process_pending{0};
+ThreadPost::Info g_process_info[kSigCount + 1];
+
+void put_info(ThreadPost::Info& to, const SignalInfo* info) {
+    to.value = info ? info->value : 0;
+    to.timer = info ? info->timer : 0;
+    to.code = info ? info->code : 0;
+}
+// Moves what is pending for the process and in `set` to the calling thread's pending set.
+void take_process_pending(uint64_t set) {
+    if (!(g_process_pending.load() & set)) return;
+    const uint64_t got = g_process_pending.fetch_and(~set) & set;
+    for (int sig = 1; sig <= kSigCount; ++sig) {
+        if (!(got & bit(sig))) continue;
+        const ThreadPost::Info& from = g_process_info[sig];
+        const SignalInfo info{from.code, from.timer, from.value};
+        put_info(own_post().info[sig], &info);
+        t_sig.pending |= bit(sig);
+    }
+}
+
+// The siginfo_t of `sig`, which is being delivered to the calling thread: what was sent with it, or
+// a kill's.
+void take_info(int sig, GuestSiginfo* out) {
+    std::memset(out, 0, sizeof(*out));
+    out->signo = sig;
+    ThreadPost::Info& from = own_post().info[sig];
+    const int code = from.code.exchange(0);
+    if (code == kSiTimer) {
+        out->code = code;
+        out->timer.id = from.timer;
+        out->timer.overrun = timer_signal_taken(from.timer);
+        out->timer.value = from.value;
+        return;
+    }
+    out->code = code ? code : kSiTkill;  // raise() is tgkill() in Bionic
+    if (code == kSiKernel) return;       // an interval timer's: from no process
+    out->kill.pid = static_cast<int32_t>(GetCurrentProcessId());
+    out->kill.uid = app_uid();
+    out->kill.value = from.value;
 }
 
 // Wakes the wait `post`'s thread sleeps in, if any. Called with no thread suspended: the wake
@@ -427,6 +497,7 @@ void wake_waiter(const ThreadPost& post) {
 // Delivers what was sent to this thread while blocked and is unblocked now.
 void deliver_pending() {
     ThreadSignals& ts = t_sig;
+    take_process_pending(~ts.mask);
     while (uint64_t ready = ts.pending & ~ts.mask) {
         int sig = 1;
         while (!(ready & bit(sig))) ++sig;
@@ -440,12 +511,11 @@ int apply_mask(int how, const uint64_t* set, uint64_t* old) {
     const uint64_t previous = ts.mask;
     if (set) {
         switch (how) {
-            case kSigBlock: ts.mask |= *set; break;
-            case kSigUnblock: ts.mask &= ~*set; break;
-            case kSigSetmask: ts.mask = *set; break;
+            case kSigBlock: set_mask(ts, previous | *set); break;
+            case kSigUnblock: set_mask(ts, previous & ~*set); break;
+            case kSigSetmask: set_mask(ts, *set); break;
             default: return kEINVAL;
         }
-        ts.mask &= ~kUnblockable;
     }
     if (old) *old = previous;
     if (set) {
@@ -463,7 +533,7 @@ WINAPK_GUEST_ABI int g_pthread_sigmask(int how, const uint64_t* set, uint64_t* o
     return apply_mask(how, set, old);  // an errno value, not -1
 }
 WINAPK_GUEST_ABI int g_sigpending(uint64_t* set) {
-    if (set) *set = t_sig.pending;
+    if (set) *set = t_sig.pending | g_process_pending.load();
     return 0;
 }
 
@@ -599,7 +669,7 @@ void run_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, CONTEXT
 
     uint64_t during = ts.mask | act.mask;
     if (!(static_cast<uint32_t>(act.flags) & kSaNodefer)) during |= bit(sig);
-    ts.mask = during & ~kUnblockable;
+    set_mask(ts, during);
 
     const bool use_alt = (static_cast<uint32_t>(act.flags) & kSaOnstack) && altstack_enabled(ts) && !already_on_alt &&
                          commit_own_altstack(ts);
@@ -635,7 +705,7 @@ void run_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, CONTEXT
     ucontext_to_context(uc, ctx);
     // rt_sigreturn restores the frame's uc_sigmask, which the handler may
     // have edited; untouched, it is the mask from before.
-    ts.mask = uc.sigmask & ~kUnblockable;
+    set_mask(ts, uc.sigmask);
     deliver_pending();
 }
 
@@ -904,6 +974,8 @@ int raise_self(int sig) {
         ts.pending |= bit(sig);
         return 0;
     }
+    alignas(16) GuestSiginfo info;
+    take_info(sig, &info);
     const GuestSigaction act = read_action(sig);
     const auto h = reinterpret_cast<uintptr_t>(act.handler);
     if (h == kSigIgn) return 0;
@@ -922,12 +994,6 @@ int raise_self(int sig) {
     alignas(16) CONTEXT ctx;
     std::memset(&ctx, 0, sizeof(ctx));
     RtlCaptureContext(&ctx);
-    alignas(16) GuestSiginfo info;
-    std::memset(&info, 0, sizeof(info));
-    info.signo = sig;
-    info.code = kSiTkill;  // raise() is tgkill() in Bionic
-    info.kill.pid = static_cast<int32_t>(GetCurrentProcessId());
-    info.kill.uid = app_uid();
     run_handler(sig, act, &info, &ctx);
     return 0;
 }
@@ -951,18 +1017,14 @@ extern "C" void winapk_sig_async_entry(int sig, CONTEXT* saved) {
     if (ts.mask & bit(sig)) {
         ts.pending |= bit(sig);
     } else {
+        alignas(16) GuestSiginfo info;
+        take_info(sig, &info);
         const GuestSigaction act = read_action(sig);
         const auto h = reinterpret_cast<uintptr_t>(act.handler);
         if (h == kSigDfl) {
             default_action(sig);
         } else if (h != kSigIgn && !handler_in_arm64_image(act.handler)) {
             if (static_cast<uint32_t>(act.flags) & kSaResethand) reset_action(sig);
-            alignas(16) GuestSiginfo info;
-            std::memset(&info, 0, sizeof(info));
-            info.signo = sig;
-            info.code = kSiTkill;
-            info.kill.pid = static_cast<int32_t>(GetCurrentProcessId());
-            info.kill.uid = app_uid();
             run_handler(sig, act, &info, saved);
         }
     }
@@ -1009,51 +1071,111 @@ constexpr int kInjectLooks = 20;
 // loader's) that the handler's own calls would wait on for good. What the decision needs is
 // gathered before the thread stops (the guest images' ranges, its record): between
 // SuspendThread and ResumeThread nothing may allocate, log or take a lock the target could
-// hold, the linker's included. Returns 0 or a Linux errno.
-int inject(uint32_t tid, int sig) {
-    HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION,
-                          FALSE, tid);
-    if (!h) return kESRCH;
+// hold, the linker's included. True once the signal is taken; false leaves it posted.
+bool look_at(HANDLE h, ThreadPost& post, int sig, int looks) {
     GuestLinker* linker = GuestLinker::process();
     const std::vector<std::pair<uintptr_t, uintptr_t>> guest =
         linker ? linker->x86_64_ranges() : std::vector<std::pair<uintptr_t, uintptr_t>>();
-    const std::shared_ptr<ThreadPost> post = post_for(tid, creation_time(h));
     const auto in_guest = [&guest](uint64_t rip) {
         for (const auto& r : guest) {
             if (rip >= r.first && rip < r.second) return true;
         }
         return false;
     };
-    int result = 0;
-    bool posted = false;
     for (int look = 0;; ++look) {
-        if (SuspendThread(h) == static_cast<DWORD>(-1)) {
-            if (!posted) result = kESRCH;
-            break;
-        }
+        if (SuspendThread(h) == static_cast<DWORD>(-1)) return true;  // it ended, and its signals with it
         alignas(16) CONTEXT ctx;
         std::memset(&ctx, 0, sizeof(ctx));
         ctx.ContextFlags = CONTEXT_FULL;
-        bool done = false;
-        if (GetThreadContext(h, &ctx) && in_guest(ctx.Rip) &&
-            (!posted || (post->posted.fetch_and(~bit(sig)) & bit(sig)))) {
-            // In guest code, and the signal not taken already at a safe point: run it there.
+        bool done = !(post.posted.load() & bit(sig));  // taken at a safe point
+        if (!done && GetThreadContext(h, &ctx) && in_guest(ctx.Rip) && (post.posted.fetch_and(~bit(sig)) & bit(sig))) {
+            // In guest code, and the signal not taken: run it there.
             done = redirect(h, ctx, sig);
-            if (!done && posted) post->posted.fetch_or(bit(sig));  // no room: it stays posted
-        } else if (posted && !(post->posted.load() & bit(sig))) {
-            done = true;  // taken where it waited
-        }
-        if (!done && !posted) {
-            post->posted.fetch_or(bit(sig));
-            posted = true;
+            if (!done) post.posted.fetch_or(bit(sig));  // no room: it stays posted
         }
         ResumeThread(h);
-        if (done || look >= kInjectLooks) break;
-        wake_waiter(*post);
+        if (done) return true;
+        wake_waiter(post);
+        if (look + 1 >= looks) return false;
         Sleep(look == 0 ? 0 : 1);
     }
-    CloseHandle(h);
-    return result;
+}
+
+// Threads that had a signal posted to them and were in Windows' or the runtime's code at every look:
+// a thread that calls the shim in a loop is in guest code for a sliver of the time, and one in Java
+// code comes back to it later. One thread of the process looks at them again, less and less often,
+// until they have taken what was posted or ended.
+struct Late {
+    HANDLE thread;
+    std::shared_ptr<ThreadPost> post;
+    int looks;
+    DWORD wait() const {  // ms until the next look: 1 for the first 200, then more, up to 500
+        return looks < 200 ? 1 : std::min<DWORD>((looks - 200) * 10, 500);
+    }
+};
+std::mutex g_late_lock;
+std::vector<Late>& late() {
+    static auto* v = new std::vector<Late>();  // never freed: the thread runs until the process ends
+    return *v;
+}
+HANDLE g_late_event = nullptr;
+
+DWORD WINAPI late_main(void*) {
+    for (std::vector<Late> mine;;) {
+        DWORD wait = INFINITE;
+        for (const Late& l : mine) wait = std::min(wait, l.wait());
+        WaitForSingleObject(g_late_event, wait);
+        {
+            std::lock_guard<std::mutex> hold(g_late_lock);
+            mine.insert(mine.end(), late().begin(), late().end());
+            late().clear();
+        }
+        for (size_t i = 0; i < mine.size();) {
+            Late& l = mine[i];
+            ++l.looks;
+            bool left = false;
+            const uint64_t posted = l.post->posted.load();
+            for (int sig = 1; sig <= kSigCount; ++sig) {
+                if ((posted & bit(sig)) && !look_at(l.thread, *l.post, sig, 1)) left = true;
+            }
+            if (left && WaitForSingleObject(l.thread, 0) == WAIT_TIMEOUT) {
+                ++i;
+                continue;
+            }
+            CloseHandle(l.thread);
+            l = mine.back();
+            mine.pop_back();
+        }
+    }
+}
+
+// Has the thread above look at `thread` (whose handle it closes) from now on.
+void look_later(HANDLE thread, const std::shared_ptr<ThreadPost>& post) {
+    std::lock_guard<std::mutex> hold(g_late_lock);
+    late().push_back({thread, post, 0});
+    if (!g_late_event) {
+        g_late_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        HANDLE h = CreateThread(nullptr, 256 * 1024, late_main, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+        if (h) CloseHandle(h);
+    }
+    SetEvent(g_late_event);
+}
+
+// Returns 0 or a Linux errno.
+int inject(uint32_t tid, int sig, const SignalInfo* info) {
+    HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION |
+                              SYNCHRONIZE,
+                          FALSE, tid);
+    if (!h) return kESRCH;
+    const std::shared_ptr<ThreadPost> post = post_for(tid, creation_time(h));
+    // Sent before and not taken yet: the two are one, as a pending signal is on Linux.
+    if (!(post->posted.load() & bit(sig))) {
+        put_info(post->info[sig], info);
+        post->posted.fetch_or(bit(sig));
+    }
+    if (look_at(h, *post, sig, kInjectLooks)) CloseHandle(h);
+    else look_later(h, post);
+    return 0;
 }
 
 WINAPK_GUEST_ABI int g_raise(int sig) {
@@ -1069,8 +1191,6 @@ WINAPK_GUEST_ABI int g_raise(int sig) {
 // (raise_self) or posted to it (inject), which sets its wait event: the wait sleeps on that event in
 // short slices, takes what was posted, and looks at what the calls left: the pending set, the count
 // of handlers run. The slices are for what nothing posts.
-// TODO(process-directed signals): kill(getpid(), sig) lands on its caller (misc.cpp), not on a thread
-// that waits for `sig` in sigwait, so that thread sleeps on; Linux would pick it.
 constexpr DWORD kSignalWaitSliceMs = 10;
 void wait_slice() {
     if (void* event = signal_wait_event()) {
@@ -1084,8 +1204,14 @@ void wait_slice() {
 int take_pending(uint64_t set, int64_t timeout_ms) {
     ThreadSignals& ts = t_sig;
     const ULONGLONG start = GetTickCount64();
+    struct Waiting {  // seen by a sender that looks for a thread to give `set`'s signals to
+        ThreadPost& post = own_post();
+        explicit Waiting(uint64_t set) { post.waits_for = set; }
+        ~Waiting() { post.waits_for = 0; }
+    } waiting(set);
     for (;;) {
         signal_take_posted();  // blocked, as sigwait's set is: into the pending set
+        take_process_pending(set);
         if (const uint64_t ready = ts.pending & set) {
             int sig = 1;
             while (!(ready & bit(sig))) ++sig;
@@ -1097,16 +1223,14 @@ int take_pending(uint64_t set, int64_t timeout_ms) {
     }
 }
 void fill_waited(GuestSiginfo* info, int sig) {
-    if (!info) return;
-    std::memset(info, 0, sizeof(*info));
-    info->signo = sig;
-    info->code = kSiTkill;
-    info->kill.pid = static_cast<int32_t>(GetCurrentProcessId());
-    info->kill.uid = app_uid();
+    GuestSiginfo taken;
+    take_info(sig, &taken);
+    if (info) *info = taken;
 }
 WINAPK_GUEST_ABI int g_sigwait(const uint64_t* set, int* sig) {
     if (!set || !sig) return kEINVAL;  // an errno value, not -1
     *sig = take_pending(*set, -1);
+    fill_waited(nullptr, *sig);
     return 0;
 }
 WINAPK_GUEST_ABI int g_sigwaitinfo(const uint64_t* set, GuestSiginfo* info) {
@@ -1141,63 +1265,24 @@ WINAPK_GUEST_ABI int g_sigsuspend(const uint64_t* mask) {
     ThreadSignals& ts = t_sig;
     const uint64_t saved = ts.mask;
     const uint64_t before = ts.handlers_run;
-    ts.mask = *mask & ~kUnblockable;
+    set_mask(ts, *mask);
     deliver_pending();  // what the temporary mask lets through
     if (ts.handlers_run == before) wait_for_handler();
-    ts.mask = saved;
+    set_mask(ts, saved);
     deliver_pending();
     return *guest_errno() = kEINTR, -1;
 }
 
-// ---- alarm, setitimer -------------------------------------------------------------------
-// Accepted, and SIGALRM never comes: said once. alarm cannot fail (it answers the seconds left of
-// the alarm before, 0), and a timer that is only cancelled has nothing to say.
-// TODO(interval timers): a timer-queue timer that sends the signal to the thread that armed it
-// (signal_send), for alarm, setitimer and the POSIX timers below.
-void note_no_alarm(const char* call) {
-    static std::atomic<bool> said{false};
-    say_once(said, call, "the app set an alarm timer; its signal (SIGALRM) is not delivered yet");
-}
-WINAPK_GUEST_ABI unsigned g_alarm(unsigned seconds) {
-    if (seconds) note_no_alarm("alarm()");
+// ---- sigqueue ---------------------------------------------------------------------------
+// A signal with a value for its handler's siginfo_t. One of each signal waits at a time, the
+// real-time ones too, which Linux queues: a second one sent before the first is taken is lost.
+WINAPK_GUEST_ABI int g_sigqueue(int pid, int sig, uint64_t value) {
+    if (pid != static_cast<int>(GetCurrentProcessId())) return *guest_errno() = kESRCH, -1;
+    const SignalInfo info{kSiQueue, 0, value};
+    const int err = signal_send_process(sig, &info, GetCurrentThreadId());
+    if (err) return *guest_errno() = err, -1;
     return 0;
 }
-WINAPK_GUEST_ABI int g_setitimer(int, const int64_t* value, void* old) {
-    if (value && (value[2] || value[3])) note_no_alarm("setitimer()");  // it_value: the third and fourth words
-    if (old) std::memset(old, 0, 32);  // struct itimerval: two timevals
-    return 0;
-}
-WINAPK_GUEST_ABI int g_getitimer(int, void* value) {
-    if (value) std::memset(value, 0, 32);
-    return 0;
-}
-
-// ---- POSIX timers ---------------------------------------------------------------------
-// Created and armed, but they do not fire (that would need a delivered
-// signal or SIGEV_THREAD callback); said once in the log.
-// TODO(posix timers): see the interval timers above; SIGEV_THREAD is a call on a pool thread.
-std::atomic<uintptr_t> g_next_timer{1};
-std::once_flag g_timer_note;
-
-WINAPK_GUEST_ABI int g_timer_create(int, const void*, void** id) {
-    std::call_once(g_timer_note, [] {
-        std::fprintf(stderr, "[win.apk] guest created a POSIX timer; timers do not fire yet\n");
-        std::fflush(stderr);
-    });
-    if (!id) return *guest_errno() = kEINVAL, -1;
-    *id = reinterpret_cast<void*>(g_next_timer.fetch_add(1));
-    return 0;
-}
-WINAPK_GUEST_ABI int g_timer_settime(void*, int, const void*, void* old) {
-    if (old) std::memset(old, 0, 32);  // struct itimerspec: two timespecs
-    return 0;
-}
-WINAPK_GUEST_ABI int g_timer_gettime(void*, void* value) {
-    if (value) std::memset(value, 0, 32);
-    return 0;
-}
-WINAPK_GUEST_ABI int g_timer_delete(void*) { return 0; }
-WINAPK_GUEST_ABI int g_timer_getoverrun(void*) { return 0; }
 
 // ---- scheduling priority ----------------------------------------------------------------
 // setpriority/getpriority: a thread's nice value, -20 (most favoured) to 19. On Linux PRIO_PROCESS names
@@ -1380,14 +1465,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("pause", g_pause),
     WINAPK_SHIM("sigsuspend", g_sigsuspend),
     WINAPK_SHIM("sigsuspend64", g_sigsuspend),
-    WINAPK_SHIM("alarm", g_alarm),
-    WINAPK_SHIM("setitimer", g_setitimer),
-    WINAPK_SHIM("getitimer", g_getitimer),
-    WINAPK_SHIM("timer_create", g_timer_create),
-    WINAPK_SHIM("timer_settime", g_timer_settime),
-    WINAPK_SHIM("timer_gettime", g_timer_gettime),
-    WINAPK_SHIM("timer_delete", g_timer_delete),
-    WINAPK_SHIM("timer_getoverrun", g_timer_getoverrun),
+    WINAPK_SHIM("sigqueue", g_sigqueue),
     WINAPK_SHIM("setpriority", g_setpriority),
     WINAPK_SHIM("getpriority", g_getpriority),
 };
@@ -1396,7 +1474,7 @@ const ShimSymbol kSymbols[] = {
 
 ShimTable signal_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 
-int signal_send(uint32_t tid, int sig) {
+int signal_send(uint32_t tid, int sig, const SignalInfo* info) {
     if (sig == 0) {  // kill(pid, 0) / pthread_kill(t, 0): does the target exist?
         if (tid == 0 || tid == GetCurrentThreadId()) return 0;
         HANDLE h = OpenThread(THREAD_QUERY_INFORMATION, FALSE, tid);
@@ -1410,8 +1488,49 @@ int signal_send(uint32_t tid, int sig) {
         TerminateProcess(GetCurrentProcess(), 128 + sig);
     }
     if (sig == kSigStop) return 0;  // nothing to stop a windowed app for
-    if (tid == 0 || tid == GetCurrentThreadId()) return raise_self(sig);
-    return inject(tid, sig);
+    if (tid == 0 || tid == GetCurrentThreadId()) {
+        if (!(t_sig.pending & bit(sig))) put_info(own_post().info[sig], info);  // pending already: the two are one
+        return raise_self(sig);
+    }
+    return inject(tid, sig, info);
+}
+
+int signal_send_process(int sig, const SignalInfo* info, uint32_t first) {
+    if (sig == 0) return 0;
+    if (!valid(sig)) return kEINVAL;
+    if (sig == kSigKill || sig == kSigStop) return signal_send(0, sig, info);
+    if (first == GetCurrentThreadId()) own_post();
+    // Which thread: `first` unless it blocks the signal, then one that waits for it (sigwait), then
+    // any that does not block it, one asleep in the shim before one that may be in Windows' code for
+    // long. Linux leaves the choice open.
+    uint32_t waiting = 0, asleep = 0, open = 0;
+    bool first_open = false;
+    {
+        std::lock_guard<std::mutex> hold(g_posts_lock);
+        for (const auto& [tid, p] : g_posts) {
+            if (!p->guest.load()) continue;
+            if (p->waits_for.load() & bit(sig)) waiting = tid;
+            if (p->mask.load() & bit(sig)) continue;
+            if (tid == first) first_open = true;
+            (p->wait_addr.load() ? asleep : open) = tid;
+        }
+    }
+    const uint32_t tid = first_open ? first : waiting ? waiting : asleep ? asleep : open;
+    if (!tid) {  // every thread blocks it: the first to unblock it takes it
+        if (!(g_process_pending.load() & bit(sig))) put_info(g_process_info[sig], info);
+        g_process_pending.fetch_or(bit(sig));
+        return 0;
+    }
+    if (tid != GetCurrentThreadId() && tid != waiting) {
+        // Ignored, or the end of the process: no thread has to take it for that.
+        const auto h = reinterpret_cast<uintptr_t>(read_action(sig).handler);
+        if (h == kSigIgn) {
+            if (info && info->code == kSiTimer) timer_signal_taken(info->timer);
+            return 0;
+        }
+        if (h == kSigDfl) return default_action(sig), 0;
+    }
+    return signal_send(tid, sig, info);
 }
 
 SignalWaitScope::SignalWaitScope(const void* addr, void (*wake)()) {
@@ -1464,7 +1583,7 @@ void signal_altstack_for_current_thread() {
 }
 uint64_t signal_mask_of_current_thread() { return t_sig.mask; }
 void signal_set_mask_of_current_thread(uint64_t mask) {
-    t_sig.mask = mask & ~kUnblockable;
+    set_mask(t_sig, mask);
     deliver_pending();
 }
 

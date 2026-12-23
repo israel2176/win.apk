@@ -54,6 +54,7 @@ ShimTable pthread_symbols();  // pthread.cpp: threads, mutexes, conditions, keys
 ShimTable stdio_symbols();    // stdio.cpp: FILE, file descriptors, directories, stat
 ShimTable setjmp_symbols();   // setjmp.cpp: setjmp and longjmp for x86_64 guests
 ShimTable misc_symbols();     // misc.cpp: time, sysconf, system properties, environment, math
+ShimTable timer_symbols();    // timers.cpp: alarm, setitimer, POSIX timers
 ShimTable signal_symbols();   // signal.cpp: sigaction, sigaltstack, masks, delivery of faults and self-sent signals
 ShimTable fd_symbols();       // fd.cpp: pipe, eventfd, poll, select, epoll
 ShimTable socket_symbols();   // socket.cpp: BSD sockets on Winsock, getaddrinfo, inet_*
@@ -109,7 +110,26 @@ uint64_t guest_caller(void* ret);
 // signal.cpp: sends `sig` to the thread with Windows id `tid` (0: the calling
 // thread) the way tgkill does: delivered now if it is this thread, injected
 // into the other one otherwise. Returns 0 or a Linux errno.
-int signal_send(uint32_t tid, int sig);
+// `info`, when given, is what its siginfo_t says beside the signal (a plain kill's otherwise).
+struct SignalInfo {
+    int32_t code;    // si_code
+    int32_t timer;   // the POSIX timer's id (timers.cpp), for kSiTimer
+    uint64_t value;  // si_value
+};
+constexpr int kSiKernel = 0x80, kSiQueue = -1;  // si_code: sent by the kernel; sigqueue()
+int signal_send(uint32_t tid, int sig, const SignalInfo* info = nullptr);
+// The same to the whole process: to thread `first` unless it blocks the signal, else to one that
+// waits for it or does not block it; with none, it stays pending until a thread unblocks it.
+int signal_send_process(int sig, const SignalInfo* info, uint32_t first);
+// timers.cpp: a POSIX timer's signal is being delivered (or was ignored). Returns how many more
+// times the timer expired since it was sent.
+int timer_signal_taken(int timer);
+// fd.cpp: a CLOCK_* clock's time, in nanoseconds.
+int64_t clock_now_ns(int clock);
+// pthread.cpp: pthread_create, for a guest thread the shim starts itself; always detached. Its Windows
+// id in `tid`. Returns 0 or a Linux errno.
+int start_guest_thread(void* (WINAPK_GUEST_ABI* start)(void*), void* arg, const void* attr, const char* name,
+                       uint32_t* tid);
 // The calling thread's blocked set, for sigsetjmp/siglongjmp (setjmp.cpp).
 uint64_t signal_mask_of_current_thread();
 void signal_set_mask_of_current_thread(uint64_t mask);

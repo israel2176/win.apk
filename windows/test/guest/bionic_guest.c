@@ -2162,6 +2162,182 @@ static void test_signal_ends_wait(void) {
     sigaction(10, &dfl, 0);
 }
 
+// ---- timers that send signals, and signals to the whole process ----------------------------
+// alarm, setitimer and the POSIX timers expire (src/bionic/timers.cpp), with the kernel's siginfo_t;
+// a signal sent to the process goes to a thread that does not block it or waits for it; a thread
+// starts with its creator's blocked set.
+unsigned alarm(unsigned);
+int setitimer(int, const long*, long*);  // struct itimerval: interval and value, seconds and microseconds
+int getitimer(int, long*);
+int timer_settime(void*, int, const struct itimerspec*, struct itimerspec*);
+int timer_gettime(void*, struct itimerspec*);
+int timer_delete(void*);
+int timer_getoverrun(void*);
+int sigqueue(int, int, long);
+int gettid(void);
+int sigwait(const unsigned long*, int*);
+struct guest_sigevent {
+    long value;
+    int signo, notify;
+    union {
+        int tid;
+        struct {
+            void (*function)(long);
+            void* attributes;
+        } thread;
+    } u;
+    char rest[32];
+};
+static volatile int g_timer_hits, g_timer_code, g_timer_tid, g_timer_overruns;
+static volatile long g_timer_value;
+static void on_timer(int sig, guest_siginfo* info, void* uc) {
+    (void)sig, (void)uc;
+    g_timer_code = info->code;
+    g_timer_value = *(long*)((char*)info + 24);  // si_value, a timer's and sigqueue's alike
+    if (info->code == -2) g_timer_overruns += ((int*)info)[5];
+    g_timer_tid = gettid();
+    ++g_timer_hits;
+}
+static volatile int g_call_hits, g_call_tid;
+static volatile long g_call_value;
+static void on_timer_call(long value) {
+    g_call_value = value;
+    g_call_tid = gettid();
+    ++g_call_hits;
+}
+static volatile int g_waiter_ready, g_waiter_sig, g_waiter_blocked;
+static void* sigwait_thread(void* arg) {
+    (void)arg;
+    unsigned long now = 0;
+    const unsigned long usr2 = 1ul << 11;
+    sigprocmask(2, 0, &now);
+    g_waiter_blocked = (now & usr2) != 0;  // inherited: this thread blocked nothing itself
+    g_waiter_ready = 1;
+    int sig = 0;
+    sigwait(&usr2, &sig);
+    g_waiter_sig = sig;
+    return 0;
+}
+static void spin_until(volatile int* flag, int want, int ms) {  // awake, in guest code
+    const long t0 = ms_now(1);
+    while (*flag < want && ms_now(1) - t0 < ms) {}
+}
+static void test_timers(void) {
+    char b[160];
+    struct guest_sigaction act = {SA_SIGINFO | SA_RESTART, 0, (void*)on_timer, 0, 0}, dfl = {0, 0, 0, 0, 0};
+    sigaction(14, &act, 0);  // SIGALRM
+    long it[4] = {0, 0, 0, 50000}, old[4];
+
+    long t0 = ms_now(1);
+    check("setitimer(ITIMER_REAL) arms", setitimer(0, it, old) == 0 && old[2] == 0 && old[3] == 0, 0);
+    check("getitimer shows what is left", getitimer(0, old) == 0 && old[2] == 0 && old[3] > 0 && old[3] <= 50000, 0);
+    spin_until(&g_timer_hits, 1, 2000);
+    snprintf(b, sizeof b, "hits %d after %ld ms, si_code %d", g_timer_hits, ms_now(1) - t0, g_timer_code);
+    check("SIGALRM arrives when it expires, from the kernel, on the thread that armed it",
+          g_timer_hits == 1 && ms_now(1) - t0 >= 49 && g_timer_code == 0x80 && g_timer_tid == gettid(), b);
+    usleep(80000);
+    check("once", g_timer_hits == 1 && getitimer(0, old) == 0 && old[3] == 0, 0);
+
+    g_timer_hits = 0;
+    it[1] = it[3] = 20000;
+    setitimer(0, it, 0);
+    spin_until(&g_timer_hits, 3, 2000);
+    it[1] = it[3] = 0;
+    setitimer(0, it, old);
+    const int stopped = g_timer_hits;
+    usleep(60000);
+    snprintf(b, sizeof b, "%d hits, %d after the stop", stopped, g_timer_hits - stopped);
+    check("an interval repeats until it is set to nothing", stopped >= 3 && g_timer_hits == stopped && old[1] == 20000, b);
+    check("setitimer refuses a million microseconds and a timer it does not know",
+          (it[3] = 1000000, setitimer(0, it, 0)) == -1 && *__errno() == 22 && setitimer(3, 0, 0) == -1, 0);
+
+    check("alarm answers the seconds left of the one before", alarm(100) == 0 && alarm(0) == 100 && alarm(0) == 0, 0);
+    g_timer_hits = 0;
+    alarm(1);
+    struct timespec three = {3, 0};
+    t0 = ms_now(1);
+    const int slept = nanosleep(&three, 0);
+    check("alarm ends a sleep with EINTR", slept == -1 && *__errno() == 4 && g_timer_hits == 1 && ms_now(1) - t0 < 2500, 0);
+
+    sigaction(27, &act, 0);  // SIGPROF, on the process's CPU time
+    g_timer_hits = 0;
+    it[1] = 0, it[3] = 60000;
+    setitimer(2, it, 0);
+    spin_until(&g_timer_hits, 1, 5000);
+    check("ITIMER_PROF counts processor time", g_timer_hits == 1, 0);
+    sigaction(27, &dfl, 0);
+
+    // POSIX timers.
+    struct guest_sigevent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.value = 0x1122334455667788;
+    ev.signo = 10;
+    sigaction(10, &act, 0);
+    void* timer = 0;
+    struct itimerspec ts = {0, 0, 0, 30000000}, left = {0, 0, 0, 0};
+    g_timer_hits = 0;
+    check("timer_create(SIGEV_SIGNAL)", timer_create(1, &ev, &timer) == 0 && timer, 0);
+    check("timer_settime arms it", timer_settime(timer, 0, &ts, 0) == 0 && timer_gettime(timer, &left) == 0 &&
+                                       left.value_nsec > 0 && left.value_nsec <= 30000000, 0);
+    spin_until(&g_timer_hits, 1, 2000);
+    snprintf(b, sizeof b, "hits %d, si_code %d, value %lx", g_timer_hits, g_timer_code, g_timer_value);
+    check("its signal has SI_TIMER and the value", g_timer_hits == 1 && g_timer_code == -2 && g_timer_value == ev.value, b);
+    check("a one-shot timer is disarmed after it", timer_gettime(timer, &left) == 0 && left.value_nsec == 0, 0);
+
+    // Expiries while the signal is blocked are one signal, and the rest its overrun.
+    const unsigned long usr1 = 1ul << 9;
+    sigprocmask(0, &usr1, 0);
+    g_timer_hits = g_timer_overruns = 0;
+    ts.interval_nsec = ts.value_nsec = 10000000;
+    timer_settime(timer, 0, &ts, 0);
+    usleep(150000);
+    ts.interval_nsec = 0, ts.value_nsec = 900000000;
+    sigprocmask(1, &usr1, 0);
+    const int first = g_timer_overruns, count = timer_getoverrun(timer);
+    timer_settime(timer, 0, &ts, 0);
+    snprintf(b, sizeof b, "si_overrun %d, timer_getoverrun %d", first, count);
+    check("expiries of a blocked signal are its overrun", first >= 5 && count >= 0, b);
+    check("timer_delete, and the id is gone", timer_delete(timer) == 0 && timer_gettime(timer, &left) == -1 && *__errno() == 22, 0);
+
+    ev.notify = 2;  // SIGEV_THREAD
+    ev.u.thread.function = on_timer_call;
+    ev.u.thread.attributes = 0;
+    ts.interval_nsec = ts.value_nsec = 20000000;
+    check("timer_create(SIGEV_THREAD)", timer_create(0, &ev, &timer) == 0 && timer_settime(timer, 0, &ts, 0) == 0, 0);
+    spin_until(&g_call_hits, 1, 2000);
+    usleep(100000);
+    timer_delete(timer);
+    usleep(30000);
+    const int calls = g_call_hits;
+    usleep(80000);
+    snprintf(b, sizeof b, "%d calls", calls);
+    check("it calls its function on a thread of its own, until it is deleted",
+          calls >= 3 && g_call_hits == calls && g_call_value == ev.value && g_call_tid != gettid(), b);
+    ev.notify = 9;
+    check("timer_create refuses what is no notification, and an unknown clock",
+          timer_create(1, &ev, &timer) == -1 && *__errno() == 22 && timer_create(55, 0, &timer) == -1, 0);
+
+    // To the process.
+    g_timer_hits = 0;
+    check("sigqueue's value reaches the handler", sigqueue(getpid(), 10, 77) == 0 && g_timer_hits == 1 &&
+                                                      g_timer_code == -1 && g_timer_value == 77, 0);
+    const unsigned long usr2 = 1ul << 11;
+    sigprocmask(0, &usr2, 0);
+    pthread_t w;
+    pthread_create(&w, 0, sigwait_thread, 0);
+    wait_for_flag(&g_waiter_ready, 1, 2000);
+    check("a thread starts with its creator's blocked signals", g_waiter_blocked, 0);
+    usleep(30000);
+    kill(getpid(), 12);
+    wait_for_flag(&g_waiter_sig, 12, 2000);
+    check("kill(getpid()) of a signal the caller blocks reaches the thread in sigwait", g_waiter_sig == 12, 0);
+    if (g_waiter_sig != 12) pthread_kill(w, 12);
+    pthread_join(w, 0);
+    sigprocmask(1, &usr2, 0);
+    sigaction(10, &dfl, 0);
+    sigaction(14, &dfl, 0);
+}
+
 // ---- *at() calls and Android's CA store ----------------------------------------
 // Dart's dart:io opens every file with openat and lists directories with
 // fdopendir; its TLS loads /system/etc/security/cacerts that way. The runner
@@ -3286,6 +3462,7 @@ EXPORT int bionic_test(const char* dir) {
     test_signals_and_paths(dir);
     test_signal_delivery();
     test_signal_ends_wait();
+    test_timers();
     test_sweep_gaps(dir);
     test_missing_forms(dir);
     test_file_modes(dir);
