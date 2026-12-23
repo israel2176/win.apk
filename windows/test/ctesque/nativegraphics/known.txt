@@ -1,0 +1,24 @@
+# Tests of nativegraphics that do not pass, and why. run.sh fails on any other, and says when one of these passes.
+# Robolectric's own: its MediaStore draws a picture for an address no provider serves, and its Shadow classes
+# refuse to look into native objects. On a phone these would not pass.
+org.robolectric.shadows.MediaStoreTest.getBitmap_legacyAPI_alwaysReturnsABitmap
+org.robolectric.shadows.ShadowNativeMatrixTest.legacyShadowPathAPIs_notSupported
+org.robolectric.shadows.ShadowNativePathTest.legacyShadowPathAPIs_notSupported
+# A window drawn into by the CPU or a HardwareRenderer and read back by an ImageReader: AImageReader's window
+# is a stub in windows/hwui_build/glue/stubs.cpp.
+org.robolectric.shadows.ShadowNativeBitmapTest.testCreateBitmap_picture_immutable
+org.robolectric.shadows.ShadowNativeBitmapTest.testCreateBitmap_picture_requiresHWAcceleration_checkPixels
+org.robolectric.shadows.ShadowNativeHardwareRendererTest.hardwareRenderer_drawDisplayList_validateARGB
+org.robolectric.shadows.ShadowNativeHardwareRendererTest.imageReader_readsRenderedDisplayList
+org.robolectric.shadows.ShadowNativeImageReaderTest.imageReader_lockHardwareCanvas_drawColor
+org.robolectric.shadows.ShadowNativeImageReaderTest.imageReader_setOnImageAvailableListener
+org.robolectric.shadows.ShadowNativeImageReaderTest.testGetHardwareBuffer
+org.robolectric.shadows.ShadowNativeImageReaderTest.test_imageReader_getSurface_acquireNextImage
+# StrictMode finds no violations in Win.apk.
+org.robolectric.shadows.ShadowNativeBitmapTest.testCompressInStrictMode
+# Windows does not shorten a file while it is mapped, and the font of the test before is until it is collected.
+org.robolectric.shadows.ShadowNativeTypefaceTest.testCreateFromFileByFileReference
+# 21 to 32 pixels of an edge differ from the pictures the tests keep, drawn by another build of Skia.
+org.robolectric.shadows.ShadowNativeVectorDrawableTest.testBasicVectorDrawables
+org.robolectric.shadows.ShadowNativeVectorDrawableTest.testLMVectorDrawables
+org.robolectric.shadows.ShadowNativeVectorDrawableTest.testVectorDrawableGradient

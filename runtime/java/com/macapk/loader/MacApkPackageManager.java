@@ -395,7 +395,8 @@ public final class MacApkPackageManager extends PackageManager {
                             new ComponentName(this.packageName, e.name), flags));
                     } catch (NameNotFoundException ignored) {}
                 }
-                info.services = out.toArray(new ServiceInfo[0]);
+                // Null when none matched, as AOSP's ArrayUtils.trimToSize leaves it (componentArray too).
+                if (!out.isEmpty()) info.services = out.toArray(new ServiceInfo[0]);
             }
             if ((flags & GET_PROVIDERS) != 0 && !providers.isEmpty()) {
                 java.util.List<ProviderInfo> out = new java.util.ArrayList<>();
@@ -405,7 +406,7 @@ public final class MacApkPackageManager extends PackageManager {
                             new ComponentName(this.packageName, e.name), flags));
                     } catch (NameNotFoundException ignored) {}
                 }
-                info.providers = out.toArray(new ProviderInfo[0]);
+                if (!out.isEmpty()) info.providers = out.toArray(new ProviderInfo[0]);
             }
             // GET_PERMISSIONS. AOSP fills BOTH the permissions the package
             // DEFINES (<permission>) and the ones it REQUESTS
@@ -580,7 +581,7 @@ public final class MacApkPackageManager extends PackageManager {
             if (!macapkIsComponentEnabled(e.name, e.enabled, flags)) continue;
             out.add(toActivityInfo(e, flags));
         }
-        return out.toArray(new android.content.pm.ActivityInfo[0]);
+        return out.isEmpty() ? null : out.toArray(new android.content.pm.ActivityInfo[0]);
     }
 
     // The APK's signing certificate(s), as a device's PackageManager reports
@@ -4636,6 +4637,21 @@ public final class MacApkPackageManager extends PackageManager {
         {
             Manifest m = manifest();
             info.enabled = (m == null) || m.applicationEnabled;
+            // PackageInfoUtils.updateApplicationInfo: setApplicationEnabledSetting's value over it.
+            switch (applicationEnabledSetting) {
+                case COMPONENT_ENABLED_STATE_ENABLED:
+                    info.enabled = true;
+                    break;
+                case COMPONENT_ENABLED_STATE_DISABLED:
+                case COMPONENT_ENABLED_STATE_DISABLED_USER:
+                    info.enabled = false;
+                    break;
+                case COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED:
+                    info.enabled = (flags & MATCH_DISABLED_UNTIL_USED_COMPONENTS) != 0;
+                    break;
+                default:
+                    break;
+            }
         }
         // AOSP reports the INSTALLED apk's absolute path. Ours is whatever path
         // the launcher was handed, which can be relative -- and a relative

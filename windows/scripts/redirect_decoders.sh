@@ -3,8 +3,8 @@
 # at windows/java/aosp_gfx's com.winapk.aospgfx.HostImageDecode for their decoding natives
 # (AospCallRedirect.java): the native runtime has no HEIF codec (a device's comes from its media stack),
 # and HostImageDecode calls AOSP's native and, when that fails on a HEIF or AVIF file, decodes it with
-# the host's WIC (NativeImageCodec), as Java2D's graphics did. build_aosp_gfx.sh runs it on the jar's
-# classes, windows/test/heif/run.sh on android-all's for its test.
+# the host's WIC (NativeImageCodec), as Java2D's graphics did; a file
+# descriptor it reads itself. build_aosp_gfx.sh runs it on the jar's classes, windows/test/heif/run.sh on android-all's for its test.
 #
 #   windows/scripts/redirect_decoders.sh <java> <classes dir>
 #
@@ -25,7 +25,8 @@ SRC='Landroid/graphics/ImageDecoder$Source;'
 "$JAVA" "$TOOL" "$CLASSES" $BF $BF \
     nativeDecodeByteArray "([BII${OPTS}JJ)$BM" $TO \
     nativeDecodeStream "(Ljava/io/InputStream;[BLandroid/graphics/Rect;${OPTS}JJ)$BM" \
-    nativeDecodeFileDescriptor "(Ljava/io/FileDescriptor;Landroid/graphics/Rect;${OPTS}JJ)$BM"
+    nativeDecodeFileDescriptor "(Ljava/io/FileDescriptor;Landroid/graphics/Rect;${OPTS}JJ)$BM" \
+    nativeIsSeekable '(Ljava/io/FileDescriptor;)Z'
 # ImageDecoder's asset nCreate is left: Win.apk's AssetInputStream has no native Asset to hand it.
 "$JAVA" "$TOOL" "$CLASSES" $ID $ID \
     nCreate "(Ljava/io/InputStream;[BZ${SRC})L$ID;" $TO \

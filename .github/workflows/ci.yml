@@ -2085,6 +2085,25 @@ jobs:
           # CtsJniTestCases as an app (windows/test/jnicts), on the same NDK.
           ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/jnicts/build.sh "$RUNNER_TEMP/jnicts"
           cp "$RUNNER_TEMP/jnicts/jnicts.apk" bionic-tests-out/
+      - uses: actions/cache@v6
+        id: ctesque
+        with:
+          path: ctesque-out
+          key: ctesque-${{ hashFiles('windows/test/ctesque/**', 'windows/test/aospgfx/fetch.sh') }}
+      - name: Build Robolectric's tests of the framework
+        # As two apps (windows/test/ctesque); a server that does not answer must not cost the job Bionic's tests.
+        if: steps.ctesque.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          windows/test/ctesque/build.sh "$RUNNER_TEMP/ctesque"
+          mkdir -p ctesque-out
+          cp "$RUNNER_TEMP"/ctesque/*.apk ctesque-out/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ctesque-apps
+          retention-days: 3
+          path: ctesque-out
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: bionic-tests-program
@@ -2141,6 +2160,20 @@ jobs:
           windows/test/jnicts/run.sh ./stage/bin/winapk-runtime.exe bionic-tests-out/jnicts.apk jnicts-results || rc=$?
           cat jnicts-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - uses: actions/download-artifact@v8
+        id: ctesque
+        continue-on-error: true
+        with:
+          name: ctesque-apps
+          path: ctesque-out
+      - name: Robolectric's tests of the framework in Win.apk
+        if: steps.ctesque.outcome == 'success'
+        continue-on-error: true
+        run: |
+          rc=0
+          windows/test/ctesque/run.sh ./stage/bin/winapk-runtime.exe ctesque-out ctesque-results || rc=$?
+          cat ctesque-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2153,6 +2186,9 @@ jobs:
             bionic-results/logs/**
             jnicts-results/*.txt
             jnicts-results/run.log
+            ctesque-results/summary.md
+            ctesque-results/*/results.txt
+            ctesque-results/*/run.log
 
   ui-oracle:
     # The UI gate's first half, on Linux and beside the Windows build: Android's

@@ -347,8 +347,12 @@ if(WINAPK_JNI_INCLUDE)
   enable_language(C)
   add_library(winapk_sqlite STATIC ${WINAPK_SQLITE_DIR}/sqlite3.c)
   target_include_directories(winapk_sqlite PUBLIC ${WINAPK_SQLITE_DIR})
+  # What Android's own build has that SQL can tell (external/sqlite's Android.bp): the plain full-text query
+  # syntax, ALTER TABLE as before 3.26, a view's rowid, dbstat; its ICU functions are native_sqlite.cpp's. FTS5 and
+  # R*Tree, which it lacks, stay.
   target_compile_definitions(winapk_sqlite PRIVATE
-    SQLITE_THREADSAFE=1 SQLITE_ENABLE_FTS3 SQLITE_ENABLE_FTS3_PARENTHESIS SQLITE_ENABLE_FTS4
+    SQLITE_THREADSAFE=1 SQLITE_ENABLE_FTS3 SQLITE_ENABLE_FTS4
+    SQLITE_DEFAULT_LEGACY_ALTER_TABLE SQLITE_ALLOW_ROWID_IN_VIEW SQLITE_ENABLE_DBSTAT_VTAB
     SQLITE_ENABLE_FTS5 SQLITE_ENABLE_RTREE SQLITE_ENABLE_COLUMN_METADATA)
 
   # libwebp's decoder for NativeImageCodec: most APK drawables are WebP, which

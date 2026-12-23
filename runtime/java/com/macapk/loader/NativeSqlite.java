@@ -97,5 +97,9 @@ public final class NativeSqlite {
     public static native int    nativeChanges(long dbHandle);
     public static native long   nativeLastInsertRowid(long dbHandle);
     public static native String nativeErrmsg(long dbHandle);
+    /** sqlite3_extended_errcode: the last failed call's. */
+    public static native int    nativeErrcode(long dbHandle);
+    /** sqlite3_db_handle: the connection a statement belongs to. */
+    public static native long   nativeDbHandle(long stmtHandle);
     public static native String nativeLibversion();
 }

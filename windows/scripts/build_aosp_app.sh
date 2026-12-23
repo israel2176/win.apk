@@ -111,6 +111,8 @@ source "$HERE/aosp_app_take.sh"
 aosp_app_take "$WORK/all.txt" > "$WORK/take.txt"
 extract() { (cd "$CLASSES" && xargs -d '\n' unzip -qo "$1" < "$2"); }
 extract "$ALL" "$WORK/take.txt"
+# What DefaultMimeMapFactory reads.
+(cd "$CLASSES" && unzip -qo "$ALL" 'res/*.mime.types')
 echo "[aosp-app]   $(wc -l < "$WORK/take.txt") classes of android.app's lifecycle"
 
 # What those classes name that Win.apk's framework (with AOSP's graphics, resources and views) lacks,

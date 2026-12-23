@@ -157,8 +157,9 @@ public abstract class CookieManager {
             // value is a Set-Cookie style string: "name=val; Path=/; ..."
             String pair = value.split(";", 2)[0].trim();
             int eq = pair.indexOf('=');
-            String name = eq >= 0 ? pair.substring(0, eq) : pair;
-            String v = eq >= 0 ? pair.substring(eq + 1) : "";
+            // Chrome's: with no '=' the cookie has no name, and getCookie gives its value alone.
+            String name = eq >= 0 ? pair.substring(0, eq) : "";
+            String v = eq >= 0 ? pair.substring(eq + 1) : pair;
             store.computeIfAbsent(host, k -> new ConcurrentHashMap<>()).put(name, v);
         }
 
@@ -174,7 +175,8 @@ public abstract class CookieManager {
             StringBuilder sb = new StringBuilder();
             for (Map.Entry<String, String> e : jar.entrySet()) {
                 if (sb.length() > 0) sb.append("; ");
-                sb.append(e.getKey()).append('=').append(e.getValue());
+                if (!e.getKey().isEmpty()) sb.append(e.getKey()).append('=');
+                sb.append(e.getValue());
             }
             return sb.toString();
         }

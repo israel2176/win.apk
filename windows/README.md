@@ -1005,8 +1005,10 @@ before these changes.
   drawables and icon pixels.
 - Still to do (step 2's rest, then 3): `<animated-image>` (not on the
   probe or the sweeps, so unchecked); the present without the copy. `dalvik.system.VMRuntime.addressOf` is the framework's
-  (0): in the jar only `PathIterator` (API 34's `Path.getPathIterator`) uses
-  it, so the text classes do not need the test's direct-buffer kind. HWUI's
+  (0): in the jar only `PathIterator` (API 34's `Path.getPathIterator`) used
+  it, and is Win.apk's copy over native scratch memory
+  (`windows/java/aosp_gfx/android/graphics/PathIterator.java`), so the text
+  classes do not need the test's direct-buffer kind. HWUI's
   surface natives read `android.view.Surface.mNativeObject`, which Win.apk's
   `Surface` has not (bound against the stand-in, and not called: frames are
   software). Compose (`drawRenderNode` on a software canvas throws in AOSP)
@@ -4190,8 +4192,7 @@ every such change is listed here:
   same one; the FileProvider was given the other's ProviderInfo, with no paths, and the app died at start
   (#469). Not Windows-specific.
 - What AOSP's own apps call that the framework lacked (#469): `ContentResolver.getTypeInfo` answers from
-  AOSP's `MimeIconUtils` (it threw for every type; `libcore/content/type/MimeMap.java`, new, over
-  `MimeTypeMap`), `getCache`/`putCache`, `ContentProviderClient.releaseQuietly` and `setDetectNotResponding`,
+  AOSP's `MimeIconUtils` (it threw for every type), over AOSP's `MimeMap`, `getCache`/`putCache`, `ContentProviderClient.releaseQuietly` and `setDetectNotResponding`,
   `ShortcutManager.getMaxShortcutCountForActivity`, `DocumentsContract.buildDocumentUriAsUser`,
   `ContactsContract.Contacts.getLookupUri(ContentResolver, Uri)`, `PhoneNumberUtils.formatNumber(Editable,
   int)`. `android.content.om` is AOSP's (`windows/scripts/aosp_app_take.sh`), with no `OverlayManager` handed
@@ -4630,6 +4631,24 @@ every such change is listed here:
   `setScreenOnWhilePlaying` are AOSP's (both did nothing); `android/view/SurfaceView.java`: the holder's
   `setKeepScreenOn` is the view's; `android/widget/VideoView.java` asks for the screen while it plays, as AOSP's.
   `windows/test/java/com/macapk/loader/HostWakeLocksTest.java` (CI).
+- What Robolectric's tests of the framework found (#392, `windows/test/ctesque/`, `docs/research/core-compat.md`
+  section 10). None Windows-specific but the last:
+  - `android/util/Rational.java`, `android/text/SpannableString.java`, `SpannedString.java`,
+    `android/webkit/MimeTypeMap.java` and `libcore/content/type/MimeMap.java` are gone: AOSP's are taken
+    (`windows/scripts/aosp_app_take.sh`), with the platform's lists of types; `Boot.java` gives `MimeMap` its factory.
+  - `android/text/format/Time.java` formats as AOSP's `TimeFormatter`; `android/util/TimeFormatException.java`.
+  - `android/database/sqlite/` (`SQLiteStatement.java`, `SQLiteDatabase.java`, `SQLiteRawStatement.java`,
+    `SQLiteCursorImpl.java`), `com/macapk/loader/NativeSqlite.java`, `runtime/src/native_sqlite.cpp`: an SQLite error
+    is the exception and the message AOSP's `throw_sqlite3_exception` makes; a query that fails midway throws instead
+    of ending its results; `REGEXP` works. SQLite is built with Android's options (`windows/CMakeLists.txt`).
+  - `android/view/MotionEvent.java`: no window offset for a joystick, a touchpad or a relative mouse, a second
+    `recycle()` throws, a parcel's counts are checked; `KeyCharacterMap.java`: `getEvents`.
+  - `android/content/ContentResolver.java`: `openInputStream`, `openOutputStream` and `open*AssetFileDescriptor` throw
+    `FileNotFoundException` for an address no provider serves, where they gave null, and open `android.resource:`.
+  - `android/webkit/CookieManager.java`: a cookie with no `=` has no name.
+  - `com/macapk/loader/MacApkPackageManager.java`: `ApplicationInfo.enabled` follows
+    `setApplicationEnabledSetting`; a package's empty component lists are null.
+  - `windows/host/sqlite_paths.cpp`: a database is opened so that it can be deleted while open, as on Android.
 
 ## License
 

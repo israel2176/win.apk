@@ -135,6 +135,7 @@ public class SQLiteCursorImpl extends AbstractWindowedCursor {
                 rc = NativeSqlite.nativeStep(stmt);
                 if (rc == NativeSqlite.SQLITE_ROW) c++;
             } while (rc == NativeSqlite.SQLITE_ROW);
+            if (rc != NativeSqlite.SQLITE_DONE) throw SQLiteStatement.stepFailure(stmt);
         }
         count = c;
         NativeSqlite.nativeReset(stmt);
@@ -172,8 +173,8 @@ public class SQLiteCursorImpl extends AbstractWindowedCursor {
             }
             if (rc != NativeSqlite.SQLITE_ROW) {
                 if (rc != NativeSqlite.SQLITE_DONE) {
-                    com.macapk.loader.NativeLog.w("SQLiteCursor",
-                        "step rc=" + rc + " (treating as end-of-results)");
+                    exhausted = true;
+                    throw SQLiteStatement.stepFailure(stmt);
                 }
                 exhausted = true;
                 return false;
