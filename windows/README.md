@@ -2960,7 +2960,7 @@ every such change is listed here:
   table). Play services' modules add their APK's resources this way (Maps'
   `MapsDynamite`); the descriptor was read as a table before, and the module's
   drawables were not found (`windows/test/java/com/winapk/aospres/ApkAssetsFdTest.java`).
-  `nativeLibraryDir` too, the app's own and another package's
+  `nativeLibraryDir` is an Android path too, the app's own and another package's
   (`/data/app/.../lib/<isa>`, the name `/proc/self/maps` has for the libraries;
   GitHub #345): the class loader knows a library by its host file (a stub per
   ELF), so `AppClassLoader.hostLibraryFile` turns a name in the install tree
