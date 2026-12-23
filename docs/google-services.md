@@ -87,7 +87,8 @@ for you, and installs a copy only when Google signed it.
    downloads the version of each app chosen for it (below) from APKPure,
    with the [apkeep](https://github.com/EFForg/apkeep) tool it ships, into
    `%LOCALAPPDATA%\Win.apk\downloads\google\`, one app at a time and up to
-   three tries each, then checks each file and installs it. APKPure has served
+   three tries each, then checks each file and installs it; the download is
+   deleted afterwards. APKPure has served
    altered apps before, so its copies are trusted no more than any other file:
    a copy that **Google did not sign**, or whose signature does not verify, is
    refused.

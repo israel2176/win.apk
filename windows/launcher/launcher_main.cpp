@@ -1926,7 +1926,7 @@ using SplitFile = std::pair<fs::path, std::wstring>;
 struct InstallJob {
     fs::path source;
     std::wstring name;
-    bool temporary;     // the Store's app as Win.apk downloaded it, removed once it is in the library
+    bool temporary;     // a file Win.apk downloaded (the Store's app, Google's), removed once it is in the library
     std::vector<SplitFile> splits = {};  // the other APKs of its session (several files of one app, install_files)
 };
 
@@ -5028,9 +5028,9 @@ std::wstring install_name(const fs::path& source) {
 
 // Queues an install. A quiet one (the Store's own app, which Win.apk downloads)
 // installs a download it then removes, and shows no install window: the Store's
-// page shows its progress.
+// page shows its progress. `downloaded`: a file Win.apk downloaded, removed too.
 void install(const fs::path& source, std::wstring name = L"", bool quiet = false,
-             std::vector<SplitFile> splits = {}) {
+             std::vector<SplitFile> splits = {}, bool downloaded = false) {
     if (name.empty()) name = install_name(source);
     if (is_pending(name)) return;  // the same file twice
     if (!any_pending() && !g_install_wnd) g_jobs.clear();
@@ -5039,8 +5039,8 @@ void install(const fs::path& source, std::wstring name = L"", bool quiet = false
     job.file = source.filename().wstring();
     job.update = find_app(name) != nullptr;
     g_jobs.push_back(job);
-    CloseHandle(CreateThread(nullptr, 0, install_thread, new InstallJob{source, name, quiet, std::move(splits)}, 0,
-                             nullptr));
+    CloseHandle(CreateThread(nullptr, 0, install_thread, new InstallJob{source, name, quiet || downloaded,
+                                                                               std::move(splits)}, 0, nullptr));
     update_timer();
     rebuild_tiles();
     if (!quiet || g_install_wnd) show_install_window();
@@ -7222,7 +7222,7 @@ void setup_checked(std::unique_ptr<SetupCheck> c) {
         const std::wstring name = install_name(c->file);
         g_setup.installing[c->pkg] = name;
         g_setup_names.insert(name);
-        install(c->file, name);
+        install(c->file, name, false, {}, fetched);
     }
     // A copy from APKPure that did not pass: the row's button opens APKMirror from now on.
     if (fetched && !passed && !c->pkg.empty()) g_setup.fetch_failed.insert(c->pkg);
@@ -7977,6 +7977,21 @@ void remove_old_store_data() {
     if (HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
             std::error_code e;
             fs::remove_all(data_dir() / L"store", e);
+            return 0;
+        }, nullptr, 0, nullptr)) {
+        CloseHandle(t);
+    }
+}
+
+// What an earlier run left half done, removed at start in the background: what the Google services setup
+// downloaded (the setup keeps no list of it past its process, so nothing reads it again), and the sessions of
+// stores that ended before they installed them, with the install helper's logs, after the days Android keeps a
+// session.
+void remove_leftovers() {
+    if (HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
+            std::error_code e;
+            fs::remove_all(data_dir() / L"downloads" / L"google", e);
+            winapk::launcher::remove_older_than(data_dir() / L"staging", winapk::launcher::kSessionMaxAge);
             return 0;
         }, nullptr, 0, nullptr)) {
         CloseHandle(t);
@@ -11350,6 +11365,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             refresh();
             refresh_account();
             remove_old_store_data();
+            remove_leftovers();
             SetTimer(hwnd, kUpdateTimer, 3600 * 1000, nullptr);
             SetTimer(hwnd, kMaintenanceTimer, mw::kCheckMinutes * 60 * 1000, nullptr);
             SetTimer(hwnd, kRunningTimer, 2000, nullptr);
