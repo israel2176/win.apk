@@ -191,6 +191,27 @@ jclass load_class(JNIEnv* env, const Reflection& r, const char* name) {
 
 constexpr jint kAccNative = 0x100;
 
+// jdk.internal.util.WinApkNet.names0(int[]): each interface index's name as getifaddrs gives it.
+jobjectArray JNICALL interface_names(JNIEnv* env, jclass, jintArray indexes) {
+    const jsize n = env->GetArrayLength(indexes);
+    jclass string = env->FindClass("java/lang/String");
+    jobjectArray out = string ? env->NewObjectArray(n, string, nullptr) : nullptr;
+    if (!out || n == 0) return out;
+    std::vector<jint> index(static_cast<size_t>(n));
+    env->GetIntArrayRegion(indexes, 0, n, index.data());
+    const auto names = winapk::guest_interface_names();
+    for (jsize i = 0; i < n; ++i) {
+        for (const auto& known : names) {
+            if (static_cast<jint>(known.first) != index[static_cast<size_t>(i)]) continue;
+            jstring name = env->NewStringUTF(known.second.c_str());
+            env->SetObjectArrayElement(out, i, name);
+            env->DeleteLocalRef(name);
+            break;
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 bool register_host_natives(JNIEnv* env, jvmtiEnv* jvmti, NativeStats* stats) {
@@ -255,6 +276,14 @@ bool register_host_natives(JNIEnv* env, jvmtiEnv* jvmti, NativeStats* stats) {
     // shim maps them to.
     java_io_set_path_mapper(&winapk::android_host_path);
     java_io_open_init(env);
+    // java.net.NetworkInterface's names (the java.base overlay): the guest shim's.
+    if (jclass net = env->FindClass("jdk/internal/util/WinApkNet")) {
+        JNINativeMethod m{const_cast<char*>("names0"), const_cast<char*>("([I)[Ljava/lang/String;"),
+                          reinterpret_cast<void*>(&interface_names)};
+        if (env->RegisterNatives(net, &m, 1) != JNI_OK) env->ExceptionClear();
+    } else {
+        env->ExceptionClear();
+    }
     sqlite_android_paths_init();
     // Arm the pairip integrity-gate capture before the app loads VMRunner, so
     // the NativeMethodBind event records the real executeVM address when

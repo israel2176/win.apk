@@ -2990,6 +2990,12 @@ every such change is listed here:
   through `java.io.File` and `java.nio.file.Path`, and maps it to the host file
   it names for every call that reaches Win32 (`host0`, bound in
   `windows/host/java_io_open.cpp`). `file.separator` stays `\`.
+- `windows/java/java_base_patch/java/net/NetworkInterface.java` and
+  `jdk/internal/util/WinApkNet.java` (new): an interface has the name
+  `getifaddrs` gives it in the guest shim (`eth0`, `wlan0`, `lo`), as on
+  Android, not the JDK's `ethernet_32769`; one that is down, which the shim
+  does not list, keeps the JDK's. WebRTC drops a native interface that
+  `LinkProperties.getInterfaceName()` does not name (#431).
 - `windows/java/java_base_patch/sun/nio/fs/WinApkPosixFileAttributeView.java`
   (new), `WindowsFileSystemProvider.java`, `WindowsFileSystem.java`,
   `WindowsFileStore.java` (OpenJDK 21u's, with `// Win.apk` changes): the

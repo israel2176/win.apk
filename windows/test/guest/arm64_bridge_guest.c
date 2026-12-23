@@ -473,8 +473,9 @@ EXPORT int arm64_fdsan(void) {
 }
 
 // WebRTC's interface listing on Android (rtc::getifaddrs, ifaddrs_android.cc), as Provision Home's
-// libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent with send() over a
-// NETLINK_ROUTE socket and read with recv() in 4096-byte reads, then if_indextoname and SIOCGIFFLAGS
+// libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent over a
+// NETLINK_ROUTE socket and read in 4096-byte reads (with sendto() and recvfrom(), what Bionic's fortified
+// send() and recv() are, #431; the second request uses the plain calls), then if_indextoname and SIOCGIFFLAGS
 // for each address. Returns the number of addresses when every step worked, each name resolved, each
 // interface is up and running and the count is libc getifaddrs' count; a negative step number
 // otherwise. *unsupported is 1 when another request got NLMSG_ERROR EOPNOTSUPP.
@@ -482,6 +483,8 @@ typedef long ssize_t;
 int socket(int, int, int);
 ssize_t send(int, const void*, size_t, int);
 ssize_t recv(int, void*, size_t, int);
+ssize_t sendto(int, const void*, size_t, int, const void*, unsigned);
+ssize_t recvfrom(int, void*, size_t, int, void*, unsigned*);
 int ioctl(int, int, ...);
 int close(int);
 char* if_indextoname(unsigned, char*);
@@ -530,11 +533,11 @@ EXPORT int arm64_netlink_ifaddrs(int* unsupported) {
     req.h.type = 22;      // RTM_GETADDR
     req.h.flags = 0x301;  // NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH, as WebRTC asks
     req.h.seq = 1;
-    if (send(fd, &req, req.h.len, 0) != (ssize_t)req.h.len) return -2;
+    if (sendto(fd, &req, req.h.len, 0, 0, 0) != (ssize_t)req.h.len) return -2;
     static char buf[4096];
     int addresses = 0, done = 0;
     while (!done) {
-        const ssize_t n = recv(fd, buf, sizeof buf, 0);
+        const ssize_t n = recvfrom(fd, buf, sizeof buf, 0, 0, 0);
         if (n <= 0) return -3;
         for (ssize_t at = 0; at + (ssize_t)sizeof(struct nl_hdr) <= n && !done;) {
             const struct nl_hdr* h = (const struct nl_hdr*)(buf + at);

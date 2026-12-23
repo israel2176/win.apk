@@ -19,6 +19,7 @@
 
 #include "bionic_internal.h"
 #include "winapk/fd_transfer.h"
+#include "winapk/mini_bionic.h"
 
 #include <algorithm>
 #include <atomic>
@@ -986,6 +987,10 @@ WINAPK_GUEST_ABI int64_t g_recv(int fd, void* buf, size_t n, int flags) {
     return -1;
 }
 WINAPK_GUEST_ABI int64_t g_sendto(int fd, const void* buf, size_t n, int flags, const void* addr, uint32_t len) {
+    const auto o = fd_object(fd);
+    // Bionic's fortified send() is an inline sendto(), and recv() a recvfrom(): how WebRTC built with
+    // the NDK sends its RTM_GETADDR request. The address is the kernel's, the only peer there is.
+    if (auto* nl = netlink_of(o.get())) return netlink_send(*nl, buf, n);
     auto s = socket_of(fd);
     if (!s) return -1;
     if (!addr || s->socket_pair()) return s->send_flags(buf, n, flags);
@@ -1000,6 +1005,16 @@ WINAPK_GUEST_ABI int64_t g_sendto(int fd, const void* buf, size_t n, int flags, 
                             Socket::host_msg_flags(flags), reinterpret_cast<sockaddr*>(&h), hl));
 }
 WINAPK_GUEST_ABI int64_t g_recvfrom(int fd, void* buf, size_t n, int flags, void* addr, uint32_t* len) {
+    const auto o = fd_object(fd);
+    if (auto* nl = netlink_of(o.get())) {
+        const int64_t got = netlink_recv(*nl, buf, n, flags);
+        if (got >= 0 && addr && len) {
+            const uint16_t kernel[6] = {16};  // sockaddr_nl: AF_NETLINK, port 0 (the kernel), no groups
+            std::memcpy(addr, kernel, std::min<size_t>(*len, sizeof kernel));
+            *len = sizeof kernel;
+        }
+        return got;
+    }
     auto s = socket_of(fd);
     if (!s) return -1;
     if (s->socket_pair()) {
@@ -2247,3 +2262,19 @@ int socket_import(const FdTransfer& t) {
 ShimTable socket_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 
 }  // namespace winapk::bionic
+
+namespace winapk {
+
+std::vector<std::pair<unsigned, std::string>> guest_interface_names() {
+    std::vector<char> buf;
+    std::vector<bionic::Interface> list;
+    std::vector<std::pair<unsigned, std::string>> out;
+    if (!bionic::list_interfaces(&buf, &list)) return out;
+    for (const auto& i : list) {
+        out.emplace_back(i.adapter->IfIndex, i.name);
+        out.emplace_back(i.adapter->Ipv6IfIndex, i.name);
+    }
+    return out;
+}
+
+}  // namespace winapk
