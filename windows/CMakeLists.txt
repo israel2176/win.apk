@@ -151,6 +151,11 @@ target_link_libraries(winapk-art-stand-in-test PRIVATE winapk_loader)
 
 add_executable(winapk-bionic-test test/bionic_test.cpp)
 target_link_libraries(winapk-bionic-test PRIVATE winapk_loader)
+# The time zones, where the shim looks for them: beside the program, as stage_runtime.sh puts them.
+add_custom_command(TARGET winapk-bionic-test POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:winapk-bionic-test>/aosp/tz
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tzdata/tzdata
+          $<TARGET_FILE_DIR:winapk-bionic-test>/aosp/tz/tzdata VERBATIM)
 
 # <resolv.h> and android_res_* against a name server of the test's own (src/bionic/resolver.cpp).
 add_executable(winapk-resolver-test test/resolver_test.cpp)
