@@ -456,9 +456,30 @@ for `enabled`: it does not.
    that name (4 apps), and a meta-data value given as a resource, which the
    test's own reading leaves a reference (3 values).
 
-   Next, in this order: activities and receivers (`generateActivityInfo`),
-   services, providers. Their generators take the same state, and the
-   enabled setting of each component with it.
+   **The third is built: activities and receivers.** An activity's, an alias'
+   and a receiver's record is `PackageInfoUtils.generateActivityInfo`'s, for
+   the app's own components and for another installed package's (from that
+   package's file; its label, icon and theme ids are still dropped, since they
+   are loaded from this app's table). `MacApkPackageManager` still decides
+   which components are answered: `setComponentEnabledSetting` and the
+   caller's flags. The same comparison, over the 1,756 activities and
+   receivers of the 92 apps and every public field of the record
+   (`ACTIVITY-DIFF`), says what Win.apk's reading had wrong or left out:
+
+   - `processName` was the attribute's text (`:acra`) and is the process's name
+     (`com.ichi2.anki:acra`): 11 components.
+   - `taskAffinity` was the package for one declared empty, which has none (16
+     activities), and for a receiver of an application that names its own (7).
+     `Tasks.finishAffinity` compares it as `ActivityRecord` does, none included.
+   - `flags` had the hardware acceleration bit alone, and receivers had it too;
+     now what the manifest declares (`noHistory`, `excludeFromRecents`,
+     `showWhenLocked`...). An app reads them; `Tasks` does not act on
+     `noHistory` yet.
+   - `resizeMode` was always 2 (942), a declared `maxRecents` (2) and a banner
+     (1) were not read, receivers carried an activity's `configChanges` and
+     `maxRecents` (518), and 8 labels named another resource.
+
+   Next, in this order: services, then providers.
 
 ## 7. ART's run-tests through the DEX converter
 

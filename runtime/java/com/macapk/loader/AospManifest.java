@@ -10,7 +10,8 @@
 // (none without an action); the permissions the package requests; and the permissions and
 // permission groups it declares, each made into the record PackageManager hands out by the system
 // server's own PackageInfoUtils; and the application's own record, ApplicationInfo, made by the
-// same class from the parse and the system's state of the package (applicationInfo below).
+// same class from the parse and the system's state of the package (applicationInfo below), with an
+// activity's and a receiver's, ActivityInfo (activityInfo below).
 //
 // One parse per file, kept. Where AOSP's parser cannot read the file (a bundle that is not an APK,
 // one split alone, a manifest Android would refuse at install, a JVM with no AOSP resources or
@@ -58,6 +59,8 @@ final class AospManifest {
     private final List<com.android.server.pm.pkg.component.ParsedPermissionGroup> permissionGroups;
     private final String packageName;
     private final ParsedPackage pkg;
+    /** The activities, aliases and receivers by class name. */
+    private final Map<String, com.android.server.pm.pkg.component.ParsedActivity> activities = new HashMap<>();
 
     private AospManifest(ParsedPackage p) {
         packageName = p.getPackageName();
@@ -65,11 +68,15 @@ final class AospManifest {
         applicationEnabled = p.isEnabled();
         note(p.getActivities());
         for (com.android.server.pm.pkg.component.ParsedActivity act : p.getActivities()) {
+            activities.put(act.getName(), act);
             taskAffinity.put(act.getName(), act.getTaskAffinity());
             configChanges.put(act.getName(), act.getConfigChanges());
             noteFilters(act);
         }
-        for (com.android.server.pm.pkg.component.ParsedActivity r : p.getReceivers()) noteFilters(r);
+        for (com.android.server.pm.pkg.component.ParsedActivity r : p.getReceivers()) {
+            activities.put(r.getName(), r);
+            noteFilters(r);
+        }
         for (com.android.server.pm.pkg.component.ParsedUsesPermission u : p.getUsesPermissions()) {
             usesPermissions.add(new String[] { u.getName(), Integer.toString(u.getUsesPermissionFlags()) });
         }
@@ -161,16 +168,10 @@ final class AospManifest {
      *  this: the uid, the installed files' paths, the native library directory. */
     android.content.pm.ApplicationInfo applicationInfo(long flags, int enabledSetting) {
         if (TRANSIENT == null) return null;
-        Map<String, Object> user = new HashMap<>();
-        user.put("isInstalled", true);
-        user.put("getEnabledState", enabledSetting);
-        Map<String, Object> state = new HashMap<>();
-        state.put("getTransientState", TRANSIENT);
-        com.android.server.pm.pkg.PackageStateInternal setting =
-                state(com.android.server.pm.pkg.PackageStateInternal.class, state);
+        com.android.server.pm.pkg.PackageUserStateInternal user = userState(enabledSetting);
+        com.android.server.pm.pkg.PackageStateInternal setting = packageState(user);
         android.content.pm.ApplicationInfo info =
-                com.android.server.pm.parsing.PackageInfoUtils.generateApplicationInfo(pkg, flags,
-                        state(com.android.server.pm.pkg.PackageUserStateInternal.class, user), 0, setting);
+                com.android.server.pm.parsing.PackageInfoUtils.generateApplicationInfo(pkg, flags, user, 0, setting);
         if (info == null) return null;
         // The manifest's flags. The server computes the three words once, when it finishes the
         // package at the end of an install (PackageImpl.hideAsFinal), and the generator starts from
@@ -193,12 +194,39 @@ final class AospManifest {
         return info;
     }
 
+    /** ActivityInfo of an activity, an alias or a receiver as the system server makes it for these
+     *  flags (PackageInfoUtils.generateActivityInfo), owned by this application's record; null when
+     *  the parse has none of that class name. Whether the component is enabled for the caller is
+     *  the caller's to ask first, as the server does. */
+    android.content.pm.ActivityInfo activityInfo(String className, long flags,
+                                                 android.content.pm.ApplicationInfo application) {
+        com.android.server.pm.pkg.component.ParsedActivity a = activities.get(className);
+        if (a == null || TRANSIENT == null) return null;
+        return com.android.server.pm.parsing.PackageInfoUtils.generateActivityInfo(pkg, a, flags,
+                INSTALLED, application, 0, INSTALLED_STATE);
+    }
+
     // The system's state of a package, PackageStateInternal and PackageUserStateInternal, is the
     // system server's PackageSetting on a device. Win.apk keeps no such table: what it knows of an
     // installed package (its uid, its files, its enabled setting) is the package manager's, and
     // the generators are given an object that answers those and, for the rest of the two
     // interfaces, what a package installed for the one user with nothing else set answers: false,
     // zero, none.
+    private static com.android.server.pm.pkg.PackageUserStateInternal userState(int enabledSetting) {
+        Map<String, Object> user = new HashMap<>();
+        user.put("isInstalled", true);
+        user.put("getEnabledState", enabledSetting);
+        return state(com.android.server.pm.pkg.PackageUserStateInternal.class, user);
+    }
+
+    private static com.android.server.pm.pkg.PackageStateInternal packageState(
+            com.android.server.pm.pkg.PackageUserStateInternal user) {
+        Map<String, Object> state = new HashMap<>();
+        state.put("getTransientState", TRANSIENT);
+        state.put("getUserStateOrDefault", user);
+        return state(com.android.server.pm.pkg.PackageStateInternal.class, state);
+    }
+
     private static <T> T state(Class<T> type, Map<String, Object> answers) {
         return type.cast(java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type },
                 (proxy, method, args) -> {
@@ -226,6 +254,10 @@ final class AospManifest {
         }
         TRANSIENT = t;
     }
+
+    /** The state of an installed package with nothing set, all a component's record asks for. */
+    private static final com.android.server.pm.pkg.PackageUserStateInternal INSTALLED = userState(0);
+    private static final com.android.server.pm.pkg.PackageStateInternal INSTALLED_STATE = packageState(INSTALLED);
 
     // path -> { length, modified, AospManifest or NONE }
     private static final Map<String, Object[]> PARSED = new ConcurrentHashMap<>();

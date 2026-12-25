@@ -315,14 +315,10 @@ public final class Tasks {
         }
     }
 
-    /** An activity's task affinity: its own, else the application's, else the package (the manifest's
-     *  defaults, as PackageParser fills ActivityInfo.taskAffinity). */
+    /** An activity's task affinity as its record has it: the manifest's defaults are resolved there
+     *  (the application's, else the package), and null is one declared empty, no affinity. */
     private static String affinityOf(Record r) {
-        if (r.info.taskAffinity != null) return r.info.taskAffinity;
-        if (r.info.applicationInfo != null && r.info.applicationInfo.taskAffinity != null) {
-            return r.info.applicationInfo.taskAffinity;
-        }
-        return r.info.packageName;
+        return r.info.taskAffinity;
     }
 
     /** The starts not launched yet: records waiting for the top to pause. */

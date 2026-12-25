@@ -1559,15 +1559,16 @@ public final class MacApkPackageManager extends PackageManager {
      *  (its packageName, process, default task affinity and ApplicationInfo). */
     private android.content.pm.ActivityInfo registryActivityInfo(
             InstalledRegistry.Row row, Manifest.ActivityEntry e, int flags) {
-        android.content.pm.ActivityInfo info = toActivityInfo(e, flags);
-        // toActivityInfo resolves @-references against THIS app's resource table,
-        // so for another app's component those ids name nothing of theirs (or
-        // something of ours). Drop them: loadLabel then falls back to the
+        android.content.pm.ActivityInfo info = toActivityInfo(registryManifest(row), e, flags);
+        // Labels and icons are loaded from THIS app's resource table, where
+        // another app's component ids name nothing of theirs (or something of
+        // ours). Drop them: loadLabel then falls back to the
         // application label (the registry row's), and loadIcon to the app icon
         // (macapkRegistryAppIcon). A literal android:label is kept.
         // MACAPK_XAPP_IMPLICIT=0 keeps the old ids.
         info.icon = 0;
         info.logo = 0;
+        info.banner = 0;
         info.labelRes = 0;
         info.theme = 0;
         info.packageName = row.pkg;
@@ -2215,12 +2216,22 @@ public final class MacApkPackageManager extends PackageManager {
 
     private android.content.pm.ActivityInfo toActivityInfo(
             Manifest.ActivityEntry e, int flags) {
-        android.content.pm.ActivityInfo info =
-            new android.content.pm.ActivityInfo();
+        return toActivityInfo(manifest(), e, flags);
+    }
+
+    /** The record of a component `m` declares: AOSP's, made of its parse by the system server's
+     *  PackageInfoUtils (Manifest.activityInfo), or, where there is no AOSP parse of the file,
+     *  filled from Manifest's reading below. */
+    private android.content.pm.ActivityInfo toActivityInfo(
+            Manifest m, Manifest.ActivityEntry e, int flags) {
+        ApplicationInfo application = makeAppInfo(flags);
+        android.content.pm.ActivityInfo info = m != null ? m.activityInfo(e.name, flags, application) : null;
+        if (info != null) return info;
+        info = new android.content.pm.ActivityInfo();
         info.name        = e.name;
         info.packageName = this.packageName;
         info.processName = e.processName != null ? e.processName : this.packageName;
-        info.applicationInfo = makeAppInfo(flags);
+        info.applicationInfo = application;
         info.enabled     = e.enabled;
         info.exported    = e.exported;
         info.directBootAware = e.directBootAware;

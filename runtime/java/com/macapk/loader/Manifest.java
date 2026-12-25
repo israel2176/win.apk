@@ -552,6 +552,24 @@ public final class Manifest {
     }
     private boolean aospAppInfoFailed;
 
+    /** An activity's, alias' or receiver's record as the system server makes it for these flags from
+     *  AOSP's parse (AospManifest.activityInfo), owned by `application`, or null when there is no
+     *  AOSP parse of this file: the caller then fills one from the entry. */
+    public android.content.pm.ActivityInfo activityInfo(String className, long flags,
+                                                        android.content.pm.ApplicationInfo application) {
+        if (aosp == null) return null;
+        try {
+            return aosp.activityInfo(className, flags, application);
+        } catch (Throwable t) {
+            if (!aospActivityInfoFailed) {
+                aospActivityInfoFailed = true;
+                NativeLog.w("Win.apk.AospManifest", "no AOSP activity record of " + className + " (" + t + ")");
+            }
+            return null;
+        }
+    }
+    private boolean aospActivityInfoFailed;
+
     /** PackageInfo.permissions for these flags: every `<permission>` and `<permission-tree>` in
      *  order, each the record the system server's PackageInfoUtils makes of AOSP's parse (label,
      *  description, icon, background permission and known certificates with the rest). Where AOSP

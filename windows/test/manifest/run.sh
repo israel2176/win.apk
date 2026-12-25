@@ -42,7 +42,7 @@ status=0
     -Dwinapk.test.host="$OUT/libplainjvm_host.so" \
     -cp "$CP:$OUT/classes" ManifestCompare "${files[@]}" > "$OUT/manifest-compare.txt" 2>&1 || status=$?
 
-grep -a -E '^(AOSP-ERROR|AOSP-THROW|OWN-THROW|APPINFO-THROW|REGISTRY|SUMMARY)' "$OUT/manifest-compare.txt" || true
+grep -a -E '^(AOSP-ERROR|AOSP-THROW|OWN-THROW|APPINFO-THROW|ACTIVITY-THROW|REGISTRY|SUMMARY)' "$OUT/manifest-compare.txt" || true
 {
     echo "### Manifest reader against AOSP's parser"
     echo
@@ -54,7 +54,9 @@ grep -a -E '^(AOSP-ERROR|AOSP-THROW|OWN-THROW|APPINFO-THROW|REGISTRY|SUMMARY)' "
     echo
     grep -a '^SUMMARY-APPINFO	' "$OUT/manifest-compare.txt" | sed 's/^SUMMARY-APPINFO	/Application records: /; s/	/, /g' || true
     echo
-    grep -a -E '^(AOSP-ERROR|AOSP-THROW|OWN-THROW|APPINFO-THROW)	' "$OUT/manifest-compare.txt" | cut -c1-300 | sed 's/^/- /' || true
+    grep -a '^SUMMARY-ACTIVITIES	' "$OUT/manifest-compare.txt" | sed 's/^SUMMARY-ACTIVITIES	/Activity and receiver records: /; s/	/, /g' || true
+    echo
+    grep -a -E '^(AOSP-ERROR|AOSP-THROW|OWN-THROW|APPINFO-THROW|ACTIVITY-THROW)	' "$OUT/manifest-compare.txt" | cut -c1-300 | sed 's/^/- /' || true
     grep -a -E '^REGISTRY	(DIFFERS|THROW)' "$OUT/manifest-compare.txt" | cut -c1-300 | sed 's/^/- /' || true
 } > "$OUT/summary.md"
 exit "$status"

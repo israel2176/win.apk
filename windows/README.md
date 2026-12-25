@@ -1923,8 +1923,10 @@ every such change is listed here:
   `Manifest.java` gains `applicationInfo`, the record AOSP's
   `PackageInfoUtils.generateApplicationInfo` makes of the parse
   (`AospManifest.applicationInfo`, with the system's state of the package it
-  asks for), which `MacApkPackageManager.makeAppInfo` starts from and sets the
-  uid, the installed files and the directories on; it fills the record from
+  asks for), and `activityInfo`, an activity's or receiver's by
+  `generateActivityInfo`, which `MacApkPackageManager.toActivityInfo` answers
+  with. `MacApkPackageManager.makeAppInfo` starts from the first and sets the
+  uid, the installed files and the directories on; both fill the record from
   `Manifest`'s reading only where there is no AOSP parse. Every other place
   that makes an `ApplicationInfo` sets the app uid Win.apk's class started at
   (`MacApkPackageManager.java`, `PackageManager.java`, `Context.java`,

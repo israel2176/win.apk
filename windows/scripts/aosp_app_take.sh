@@ -27,8 +27,9 @@
 # (the parsed components, PackageImpl) and the few classes of the package manager those name. They
 # are the system server's on a device; here they run in the app's process, as the package service
 # does (docs/research/core-compat.md, section 6). With them PackageInfoUtils, which makes the
-# records PackageManager hands out from a parse: a permission's, a permission group's and the
-# application's so far. The application's asks for the system's state of the package, the
+# records PackageManager hands out from a parse: a permission's, a permission group's, the
+# application's, an activity's and a receiver's so far. From the application's on they ask for the
+# system's state of the package, the
 # interfaces PackageStateInternal and PackageUserStateInternal, which com.macapk.loader.AospManifest
 # answers.
 #
@@ -61,7 +62,7 @@ PARSED_TAKE='android/os/PatternMatcher|android/content/(IntentFilter|ComponentNa
 PARSED_TAKE+='|android/content/pm/(PermissionInfo|PermissionGroupInfo|Signature|ActivityInfo|ServiceInfo|ProviderInfo|ApplicationInfo)'
 
 PARSER_TAKE='com/android/server/pm/(pkg/component|pkg/parsing|parsing/pkg|split)/[^/]*'
-PARSER_TAKE+='|com/android/server/pm/(SharedUidMigration|permission/CompatibilityPermissionInfo|parsing/PackageInfoUtils)([$].*)?'
+PARSER_TAKE+='|com/android/server/pm/(SharedUidMigration|permission/CompatibilityPermissionInfo|parsing/(PackageInfoUtils|ParsedComponentStateUtils))([$].*)?'
 PARSER_TAKE+='|com/android/server/pm/pkg/(AndroidPackage|AndroidPackageSplit|AndroidPackageSplitImpl)([$].*)?'
 PARSER_TAKE+='|android/app/AppDetailsActivity|android/content/pm/PackageParser[$](Callback|PackageParserException)'
 PARSER_TAKE+='|com/android/internal/util/SizedInputStream|android/permission/PermissionManager[$]SplitPermissionInfo'

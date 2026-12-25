@@ -76,13 +76,13 @@ public final class NetworkSecurityConfigResTest {
         eq("dump has AOSP's line", r.lines.contains("networkSecurityConfigRes=0x7f150004"), true);
         eq("TrustKit's parse of the dump", r.id, 0x7f150004);
 
-        // The line sits where AOSP prints it: after supportsRtl, before category.
-        int rtl = -1, nsc = -1;
+        // The line sits where AOSP prints it: after crossProfile.
+        int cross = -1, nsc = -1;
         for (int i = 0; i < r.lines.size(); i++) {
-            if (r.lines.get(i).startsWith("supportsRtl=")) rtl = i;
+            if (r.lines.get(i).startsWith("crossProfile=")) cross = i;
             if (r.lines.get(i).startsWith("networkSecurityConfigRes=")) nsc = i;
         }
-        eq("line after supportsRtl", rtl >= 0 && nsc == rtl + 1, true);
+        eq("line after crossProfile", cross >= 0 && nsc == cross + 1, true);
 
         // A copy keeps it.
         eq("copy constructor", nsc(new ApplicationInfo(ai)), 0x7f150004);
