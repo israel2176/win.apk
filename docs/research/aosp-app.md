@@ -596,7 +596,7 @@ but it lived only in memory.
   (`MacApkUriGrants`) must still see them (A2/A3).
 - **Two package managers.** The context's is `MacApkPackageManager`; the
   layer's `IPackageManager` answers 2 of the 8 calls it makes.
-- **API level.** As for the views: AOSP 14's app layer presenting SDK 35/36.
+- **API level.** As for the views; settled by #496, every app is presented 34.
 
 Not verified:
 

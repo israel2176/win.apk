@@ -3,10 +3,8 @@
 //
 // The version identity (SDK_INT, RELEASE, and everything derived from
 // them, fingerprint included) comes from com.macapk.loader.PresentedSdk,
-// the single source for "what Android version is this device?". Default
-// presentation is Android 10 (API 29), unchanged; the PresentedSdk gates
-// (MACAPK_SDK_INT, MACAPK_SDK_FROM_TARGET) can raise it per process --
-// see that class's header for the model and the clamp evidence.
+// the single source for "what Android version is this device?": Android 14
+// (API 34), or the app's minSdkVersion when that is higher.
 //
 // NOTE the fields stay `static final` on purpose: the level is
 // process-constant (one app per process), and apps read these as fields
@@ -302,7 +300,7 @@ public class Build {
 
     public static class VERSION {
         public static final String INCREMENTAL = "1";
-        // SDK_INT and RELEASE are the presented level (default 29/"10");
+        // SDK_INT and RELEASE are the presented level (34/"14");
         // com.macapk.loader.PresentedSdk is the single source, see the
         // class header above for why the initializer is a method call.
         public static final int    SDK_INT     = com.macapk.loader.PresentedSdk.get();

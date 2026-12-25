@@ -10,10 +10,10 @@
 // which system_server filled with the changes disabled for the app's target
 // SDK: a change it does not list, an app-defined one among them, is enabled.
 // The other overloads ask the platform_compat service about another package.
-// Win.apk presents the app's target SDK (PresentedSdk) and keeps no compat
-// config, so every change is enabled, as AOSP's own classes are answered
-// (com.winapk.aospviews.Compat, com.winapk.aospapp.Compat). How it differs: a
-// change gated on a target SDK above another package's reads enabled for it.
+// Win.apk keeps no compat config, so every change is enabled, as AOSP's own
+// classes are answered (com.winapk.aospviews.Compat, com.winapk.aospapp.Compat).
+// How it differs: a change gated on a target SDK above the app's, or another
+// package's, reads enabled for it.
 //
 // Mirrors core/java/android/app/compat/CompatChanges.java's isChangeEnabled
 // methods (API 36's system API); the override methods are system_server's.

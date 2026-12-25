@@ -25,7 +25,7 @@
 //   TARGETSDK the base manifest's targetSdkVersion (its minSdkVersion when it
 //             gives none; 0 when unknown)
 //   VERSIONCODE, VERSIONNAME  the base manifest's versionCode and versionName
-//   SDK       the newest API level Win.apk presents (PresentedSdk's ceiling)
+//   SDK       the API level Win.apk presents (PresentedSdk.PLATFORM_SDK)
 //   SIGNER    the SHA-256 of each current signer's certificate, lowercase hex, comma-separated (empty when
 //             the signature does not verify)
 //   PAST      the SHA-256 of each certificate of the rotation lineage, oldest first (empty without one)
@@ -134,7 +134,7 @@ public final class ApkCheck {
         out.println("TARGETSDK\t" + manifest.targetSdk);
         out.println("VERSIONCODE\t" + manifest.versionCode);
         out.println("VERSIONNAME\t" + oneLine(manifest.versionName));
-        out.println("SDK\t" + presentedCeiling());
+        out.println("SDK\t" + presentedLevel());
         out.println("SIGNER\t" + digests(r.verified ? r.signers : null));
         out.println("PAST\t" + digests(r.verified ? r.past : null));
         out.println("SUBJECT\t" + oneLine(r.verified && !r.signers.isEmpty() ? subject(r.signers.get(0)) : ""));
@@ -296,15 +296,14 @@ public final class ApkCheck {
         }
     }
 
-    /** PresentedSdk's ceiling (MACAPK_SDK_CEILING applied), the newest level an app is shown; 36 when it cannot
-     *  be read. */
-    static int presentedCeiling() {
+    /** PresentedSdk.PLATFORM_SDK, the level apps are shown; 34 when it cannot be read. */
+    static int presentedLevel() {
         try {
-            java.lang.reflect.Field f = Class.forName("com.macapk.loader.PresentedSdk").getDeclaredField("CEILING");
+            java.lang.reflect.Field f = Class.forName("com.macapk.loader.PresentedSdk").getDeclaredField("PLATFORM_SDK");
             f.setAccessible(true);
             return f.getInt(null);
         } catch (Throwable t) {
-            return 36;
+            return 34;
         }
     }
 

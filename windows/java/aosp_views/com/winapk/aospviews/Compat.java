@@ -247,8 +247,8 @@ public final class Compat {
     public static boolean isProxy(android.os.IInterface iface) { return false; }
 
     /** CompatChanges / Compatibility.isChangeEnabled: an app process asks AppCompatCallbacks, which
-     *  system_server filled with the changes disabled for the app's target SDK. Win.apk presents
-     *  the app's target SDK (PresentedSdk), so every change the views gate is on. (AOSP's default
+     *  system_server filled with the changes disabled for the app's target SDK. Win.apk
+     *  keeps no such list: every change the views gate is on, for any target SDK. (AOSP's default
      *  delegate would log through ART's System.logW, which HotSpot lacks.) */
     public static boolean isChangeEnabled(long changeId) { return true; }
 

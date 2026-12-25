@@ -11,7 +11,7 @@ import java.util.WeakHashMap;
 
 /**
  * Android 15's and 16's (API 35, 36) members of the classes lib/aosp-app.jar takes from AOSP 14, which
- * an app targeting them is told it runs on (PresentedSdk) and so calls: androidx.browser's
+ * an app needing them (its minSdkVersion, PresentedSdk) is told it runs on and so calls: androidx.browser's
  * CustomTabsIntent.Builder.build() calls ActivityOptions.setAllowPassThroughOnTouchOutside whenever
  * SDK_INT >= 36, and Jerboa died opening a link (docs/research/api-gaps.md). build_aosp_app.sh adds each
  * public static method here as an instance method of its first parameter's class

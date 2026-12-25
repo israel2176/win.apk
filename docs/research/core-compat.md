@@ -426,15 +426,23 @@ for `enabled`: it does not.
 
    Found on the way: AOSP's parser refuses the platform's own file, whose
    `minSdkVersion` is 34, in a process that presents a lower API level.
-   Win.apk presents each app its own (`PresentedSdk`: the app's targetSdk
-   within 29..36, never below its minSdk; 29 where there is no app, as in the
-   test), so the refusal meets the platform's file for every app targeting
-   below 34, and another package's file that needs more than this app is
-   presented. The platform's permissions are therefore still Win.apk's
-   reading there: right in name, group, protection level and flags, with no
-   label or description. One API level for every app, the platform's, as a
-   device has, would end it; what that costs is a question of its own, not
-   answered here.
+   Win.apk presented each app its own then (`PresentedSdk`: the app's targetSdk
+   within 29..36, never below its minSdk), so the platform's permissions are
+   still Win.apk's reading: right in name, group, protection level and flags,
+   with no label or description.
+
+   **One API level for every app (#496).** Measured on CI's Windows machines,
+   the same code twice (runs 51803776894 and 51807236349), at each app's own
+   level and with 34 for all: of the 92 apps, 69 target 35 or 36, 13 target 34
+   and 10 less, and none needs more than 34. Every app had the same result, the
+   same exceptions and no missing native or function; the only last frames that
+   differed are of apps whose frames differ between two runs of one level too;
+   the UI gate's lines are the same. What it cannot see is what lies behind an
+   app's first screen or an account. So every app is presented 34 now, as on an
+   Android 14 device. How it still differs from one: an app whose `minSdkVersion`
+   is above 34 runs, presented that, where a device would not install it. The
+   parser's refusal is gone with it; reading the platform's permissions through
+   the parser is left to do.
    `getGroupOfPlatformPermission` and `getPlatformPermissionsForGroup` stay
    as they were: on a device they are PermissionController's table, which
    Win.apk has no copy of.

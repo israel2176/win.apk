@@ -7149,7 +7149,7 @@ struct SetupCheck {
     std::wstring reason;
     std::wstring abis;  // the ABIs its native code is for, comma-separated; empty: none
     int min_sdk = 0;    // its minSdkVersion (0: unknown; kPreviewMinSdk and above: a preview's codename)
-    int sdk = 0;        // the API level Win.apk presents at most (PresentedSdk's ceiling; 0: unknown)
+    int sdk = 0;        // the API level Win.apk presents (PresentedSdk; 0: unknown)
 };
 
 struct SetupState {

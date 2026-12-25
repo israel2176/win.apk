@@ -23,7 +23,7 @@ import java.util.WeakHashMap;
 
 /**
  * Android 16's (API 36) members of the classes lib/aosp-views.jar takes from AOSP 14, which an app
- * targeting 36 is told it runs on (PresentedSdk) and so calls: androidx.core reads
+ * whose minSdkVersion is 36 is told it runs on (PresentedSdk) and so calls: androidx.core reads
  * AccessibilityNodeInfo.getChecked behind SDK_INT >= 36, androidx.activity reads
  * BackEvent.getFrameTimeMillis from every back event (docs/research/api-gaps.md). build_aosp_views.sh
  * adds each public static method here as an instance method of its first parameter's class
