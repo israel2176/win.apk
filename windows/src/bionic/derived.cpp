@@ -11,6 +11,7 @@
 #include "winapk/mini_bionic.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -158,6 +159,149 @@ WINAPK_GUEST_ABI void h_error_at_line(int status, int error, const char* file, u
 WINAPK_GUEST_ABI void g_psignal(int sig, const char* message) {
     static const auto name = libc_fn<WINAPK_GUEST_ABI const char*(int)>("strsignal");
     err_text((message && *message ? std::string(message) + ": " : std::string()) + name(sig) + "\n");
+}
+
+WINAPK_GUEST_ABI void g_psiginfo(const int32_t* info, const char* message) { g_psignal(info[0], message); }
+
+// ---- <malloc.h> ----------------------------------------------------------------------
+
+// Bionic's allocator settings. The tuning ones are taken and mean nothing to the host's heap, which is
+// asked to give back what it does not use for the two purges; memory tagging needs hardware x86_64 has
+// not, so only "none" (0) can be set. 1 for done, 0 for a setting there is none of; errno stays.
+WINAPK_GUEST_ABI int g_mallopt(int param, int value) {
+    switch (param) {
+        case -101: case -104: _heapmin(); return 1;                                        // M_PURGE, M_PURGE_ALL
+        case -100: case -103: case -200: case -201: case -202: case -203: return 1;        // decay, caches, zero init
+        case -102: return value == 0 || value == 1;                                        // M_MEMTAG_TUNING
+        case -204: return value == 0;  // M_BIONIC_SET_HEAP_TAGGING_LEVEL
+        default: return 0;
+    }
+}
+// Scudo's XML of the live allocations, a line for each size there is: this heap keeps no such counts,
+// as mallinfo's zeros say, so there is no line.
+WINAPK_GUEST_ABI int g_malloc_info(int options, void* file) {
+    if (options) return fail(kEINVAL);
+    const std::string xml = "<malloc version=\"scudo-1\">\n</malloc>\n";
+    file_write(file, xml.data(), xml.size());
+    return 0;
+}
+// The hooks Bionic calls when the process runs with LIBC_HOOKS_ENABLE set, which no app's does. They
+// hold the allocator, as there: a library that keeps the old one to call it gets memory.
+WINAPK_GUEST_ABI void* hook_malloc(size_t n, const void*) {
+    return libc_fn<WINAPK_GUEST_ABI void*(size_t)>("malloc")(n);
+}
+WINAPK_GUEST_ABI void* hook_realloc(void* p, size_t n, const void*) {
+    return libc_fn<WINAPK_GUEST_ABI void*(void*, size_t)>("realloc")(p, n);
+}
+WINAPK_GUEST_ABI void hook_free(void* p, const void*) { libc_fn<WINAPK_GUEST_ABI void(void*)>("free")(p); }
+WINAPK_GUEST_ABI void* hook_memalign(size_t alignment, size_t n, const void*) {
+    return libc_fn<WINAPK_GUEST_ABI void*(size_t, size_t)>("memalign")(alignment, n);
+}
+void* g_malloc_hook = reinterpret_cast<void*>(&hook_malloc);
+void* g_realloc_hook = reinterpret_cast<void*>(&hook_realloc);
+void* g_free_hook = reinterpret_cast<void*>(&hook_free);
+void* g_memalign_hook = reinterpret_cast<void*>(&hook_memalign);
+
+// ---- processes and sessions ----------------------------------------------------------
+
+// daemon(3) goes on in a forked copy: fork's failure is the answer (misc.cpp says why it fails).
+WINAPK_GUEST_ABI int g_daemon(int, int) { return libc_fn<WINAPK_GUEST_ABI int()>("fork")(); }
+WINAPK_GUEST_ABI int g_login_tty(int fd) {
+    libc_fn<WINAPK_GUEST_ABI int()>("setsid")();
+    constexpr int kTiocsctty = 0x540e;
+    if (libc_fn<WINAPK_GUEST_ABI int(int, int, void*)>("ioctl")(fd, kTiocsctty, nullptr) == -1) return -1;
+    static const auto guest_dup2 = libc_fn<WINAPK_GUEST_ABI int(int, int)>("dup2");
+    for (int to = 0; to <= 2; ++to) guest_dup2(fd, to);
+    if (fd > 2) libc_fn<WINAPK_GUEST_ABI int(int)>("close")(fd);
+    return 0;
+}
+// Advice about another process's pages, by a pidfd: the kernels of Android 14 have it and so does the
+// call, but there is no pidfd of any process here.
+WINAPK_GUEST_ABI int64_t g_process_madvise(int, const void*, size_t, int, unsigned) { return fail(kEBADF); }
+// The zygote's, for a child to have stack guards of its own: this process was not forked.
+WINAPK_GUEST_ABI void g_android_reset_stack_guards() {}
+
+// ---- <arpa/inet.h>'s OSI addresses, <rpc/rpc.h>, <nsswitch.h> --------------------------
+
+int hex_digit(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    c |= 0x20;
+    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+WINAPK_GUEST_ABI unsigned g_inet_nsap_addr(const char* text, uint8_t* out, int max) {
+    if (text[0] != '0' || (text[1] != 'x' && text[1] != 'X')) return 0;
+    unsigned n = 0;
+    for (text += 2; *text && n < static_cast<unsigned>(max); ++text) {
+        if (*text == '.' || *text == '+' || *text == '/') continue;
+        const int high = hex_digit(*text), low = high < 0 ? -1 : hex_digit(text[1]);
+        if (low < 0) return 0;
+        out[n++] = static_cast<uint8_t>(high << 4 | low);
+        ++text;
+    }
+    return n;
+}
+WINAPK_GUEST_ABI char* g_inet_nsap_ntoa(int n, const uint8_t* binary, char* ascii) {
+    static thread_local char own[2 + 255 * 2 + 128 + 1];
+    char* const start = ascii ? ascii : own;
+    char* p = start;
+    *p++ = '0';
+    *p++ = 'x';
+    n = std::min(n, 255);
+    for (int i = 0; i < n; ++i) {
+        for (const int nibble : {binary[i] >> 4, binary[i] & 15}) *p++ = "0123456789ABCDEF"[nibble];
+        if (i % 2 == 0 && i + 1 < n) *p++ = '.';
+    }
+    *p = '\0';
+    return start;
+}
+
+// A reserved port, the first free one of 600 to 1023 from where the last call stopped.
+WINAPK_GUEST_ABI int g_bindresvport(int fd, uint8_t* sin) {
+    constexpr int kFirst = 600, kPorts = 1024 - kFirst;
+    static const auto guest_bind = libc_fn<WINAPK_GUEST_ABI int(int, const void*, uint32_t)>("bind");
+    static std::atomic<int> next{static_cast<int>(GetCurrentProcessId() % kPorts)};
+    alignas(4) uint8_t any[16] = {2, 0};  // struct sockaddr_in of AF_INET
+    if (!sin) sin = any;
+    if (sin[0] != 2 || sin[1] != 0) return fail(96);  // EPFNOSUPPORT
+    for (int tried = 0; tried < kPorts; ++tried) {
+        const int port = kFirst + next++ % kPorts;
+        sin[2] = static_cast<uint8_t>(port >> 8);
+        sin[3] = static_cast<uint8_t>(port);
+        if (guest_bind(fd, sin, 16) == 0) return 0;
+        if (*guest_errno() != 98) return -1;  // EADDRINUSE: the next one
+    }
+    return -1;
+}
+
+// NetBSD's switch: the caller's functions for the sources it names, in its order, until one's answer is
+// a reason to stop. Android has no nsswitch.conf and no built-in sources.
+struct NsSource {
+    const char* name;
+    uint32_t flags;
+};
+using NsMethod = int(WINAPK_GUEST_ABI*)(void*, void*, void* /*va_list*/);
+struct NsEntry {
+    const char* source;
+    NsMethod method;
+    void* data;
+};
+WINAPK_GUEST_ABI int h_nsdispatch(void* result, const NsEntry* table, const char* database, const char* method,
+                                  const NsSource* sources, SysVVaList* args) {
+    constexpr int kUnavailable = 2, kNotFound = 4, kForceAll = 0x100, kStatus = 0xff;
+    if (!database || !method || !sources) return kUnavailable;
+    int status = 0;
+    for (const NsSource* s = sources; s->name; ++s) {
+        const NsEntry* entry = table;
+        while (entry && entry->source && strcasecmp(entry->source, s->name) != 0) ++entry;
+        status = 0;
+        if (!entry || !entry->source || !entry->method) continue;
+        SysVVaList its = *args;  // each reads them from the first
+        status = entry->method(result, entry->data, &its);
+        if (sources->flags & kForceAll) continue;
+        if (static_cast<uint32_t>(status) & s->flags) break;
+    }
+    status &= kStatus;
+    return status ? status : kNotFound;
 }
 
 // ---- <signal.h> ----------------------------------------------------------------------
@@ -670,6 +814,21 @@ ShimTable derived_symbols() {
             {"error_print_progname", &g_error_print_progname},
             {"error_one_per_line", &g_error_one_per_line},
             WINAPK_SHIM("psignal", g_psignal),
+            WINAPK_SHIM("psiginfo", g_psiginfo),
+            WINAPK_SHIM("mallopt", g_mallopt),
+            WINAPK_SHIM("malloc_info", g_malloc_info),
+            {"__malloc_hook", &g_malloc_hook},
+            {"__realloc_hook", &g_realloc_hook},
+            {"__free_hook", &g_free_hook},
+            {"__memalign_hook", &g_memalign_hook},
+            WINAPK_SHIM("daemon", g_daemon),
+            WINAPK_SHIM("login_tty", g_login_tty),
+            WINAPK_SHIM("process_madvise", g_process_madvise),
+            WINAPK_SHIM("android_reset_stack_guards", g_android_reset_stack_guards),
+            WINAPK_SHIM("inet_nsap_addr", g_inet_nsap_addr),
+            WINAPK_SHIM("inet_nsap_ntoa", g_inet_nsap_ntoa),
+            WINAPK_SHIM("bindresvport", g_bindresvport),
+            {"nsdispatch", variadic(5, &h_nsdispatch)},
             WINAPK_SHIM("sigblock", g_sigblock),
             WINAPK_SHIM("sigsetmask", g_sigsetmask),
             WINAPK_SHIM("sighold", g_sighold),

@@ -226,7 +226,10 @@ after Bionic's own sources and the BSD ones it takes them from: users and
 groups (libc/bionic/grp_pwd.cpp), services (libc/dns/net/getservent.c), the
 mount table (libc/bionic/mntent.cpp), iconv (libc/bionic/iconv.cpp), vswprintf
 and lsearch (OpenBSD's), fts (OpenBSD's), strptime (libc/tzcode, OpenBSD's),
-getsubopt (FreeBSD's) and cpow's formula (NetBSD's, after Cephes).
+getsubopt (FreeBSD's) and cpow's formula (NetBSD's, after Cephes). Its time
+zone code as it is (windows/third_party/tzcode: IANA's tzcode, public domain;
+strftime.c (c) 1989 The Regents of the University of California), over IANA's
+tzdata 2026f (public domain), bin/aosp/tz/tzdata.
 Copyright (C) The Android Open Source Project; (c) The Regents of the
 University of California; (c) the OpenBSD and NetBSD authors named in each
 file. Source: https://android.googlesource.com/platform/bionic , tag

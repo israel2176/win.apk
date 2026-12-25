@@ -42,6 +42,7 @@
 
 #include "exec_main.h"
 #include "winapk/abi_thunk.h"
+#include "winapk/fs_tls_patch.h"
 #include "winapk/linker.h"
 #include "winapk/mini_bionic.h"
 
@@ -148,6 +149,8 @@ DWORD WINAPI program_thread(void* p) {
     if (!entry) cannot_link(prog.args[0], "no entry point");
     // The environment main gets is the shim's own (__libc_init passes `environ`); the spawner's
     // variables on the stack are what a program that walks past argv finds.
+    // The whole stack mapped, as on Linux: guest code does not touch each page of a large frame in turn.
+    winapk::commit_guest_stack_for_current_thread();
     run(reinterpret_cast<void*>(image->load_bias() + entry), prog.args, prog.env);
 }
 

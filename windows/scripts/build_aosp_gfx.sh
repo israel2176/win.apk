@@ -20,6 +20,8 @@
 #   <out>/bin/aosp/icu/*.res                the time zone rules and names' tables (zoneinfo64,
 #                                           metaZones, timezoneTypes, windowsZones) of a newer tzdata,
 #                                           which a device's tz module gives and Android's ICU data lacks
+#   <out>/bin/aosp/tz/tzdata                Android's one file of all time zones (third_party/tzdata), for
+#                                           the shim's localtime and the apps that read it themselves
 #   <out>/bin/aosp/fonts/                   Android's fonts.xml and the fonts it names, but Noto CJK
 #                                           (Windows' own CJK fonts stand in, HostCjkFonts)
 #   <out>/bin/aosp/hyphen-data/             the hyphenation patterns
@@ -239,7 +241,12 @@ for entry in "${TZ_FILES[@]}"; do
     fi
     cp -f "$cached" "$OUT/bin/aosp/icu/$name"
 done
-echo "[aosp-gfx] ICU's time zone tables: tzdata $TZ_VERSION"
+# The same version as Android's one zone file, which the Bionic shim's localtime and an app's own code read.
+[[ "$(head -c 11 "$HERE/../third_party/tzdata/tzdata")" == "tzdata$TZ_VERSION" ]] ||
+    { echo "[aosp-gfx] third_party/tzdata is not $TZ_VERSION: scripts/update_tzdata.sh" >&2; exit 1; }
+mkdir -p "$OUT/bin/aosp/tz"
+cp -f "$HERE/../third_party/tzdata/tzdata" "$OUT/bin/aosp/tz/tzdata"
+echo "[aosp-gfx] time zones: tzdata $TZ_VERSION"
 rm -rf "$OUT/bin/aosp/fonts" "$OUT/bin/aosp/hyphen-data"
 # Only the fonts fonts.xml names: SystemFonts opens nothing else, and a device has nothing else in
 # /system/fonts either. The dist carries more, for Robolectric's older SDKs: NotoSansCJK's six other

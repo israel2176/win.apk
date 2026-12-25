@@ -150,6 +150,15 @@ const char* cacerts_rest(const char* p) {
     return nullptr;
 }
 
+// The same for the time zone file's folder (time_zone.cpp), which Go's runtime and cctz read themselves.
+const char* tzdata_rest(const char* p) {
+    for (const char* dir : {"/system/usr/share/zoneinfo", "/apex/com.android.tzdata/etc/tz"}) {
+        const size_t n = std::strlen(dir);
+        if (std::strncmp(p, dir, n) == 0 && (p[n] == 0 || p[n] == '/')) return p + n;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 // The device's other spellings of two directories: the app's own data
@@ -474,6 +483,7 @@ std::wstring mapped_path(const char* p) {
         const std::wstring dir = android_cacerts_dir(root);
         if (!dir.empty()) return dir + host_names(rest, std::strlen(rest));
     }
+    if (const char* rest = tzdata_rest(p)) return tzdata_dir() + host_names(rest, std::strlen(rest));
 
     std::lock_guard<std::mutex> hold(g_lock);
     if (!g_fonts_dirs.empty()) {

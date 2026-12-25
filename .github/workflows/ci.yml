@@ -356,11 +356,13 @@ jobs:
           name: winapk-binaries
           # build/java/android-framework.jar: the framework as compiled (stage_runtime.sh), for the
           # tests that run it on a plain JVM; the stage's lacks what AOSP's views and resources shadow.
+          # build/aosp/tz/tzdata: the time zones, beside the exes as in the stage, for the Bionic shim test.
           path: |
             build/*.exe
             build/winapk-aot-test-dll.dll
             build/winapk-aot-guard-dll.dll
             build/java/android-framework.jar
+            build/aosp/tz/tzdata
           compression-level: 1
       # The versions of Google's three apps the launcher's Google services setup installs
       # (windows/launcher/google_apps.h), downloaded from APKPure with the staged apkeep exactly as

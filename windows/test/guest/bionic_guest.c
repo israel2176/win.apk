@@ -1338,6 +1338,10 @@ static int pw_is(const struct passwd* p, const char* name, unsigned uid, const c
            !strcmp(p->pw_shell, "/bin/sh") && p->pw_passwd == 0 && p->pw_gecos == 0;
 }
 
+struct passwd* getpwent(void);
+void setpwent(void);
+void endpwent(void);
+
 static void test_users_and_groups(void) {
     check("getpwuid(0) is root, at home in /", pw_is(getpwuid(0), "root", 0, "/"), 0);
     check("getpwnam(system) is uid 1000", pw_is(getpwnam("system"), "system", 1000, "/"), 0);
@@ -1410,6 +1414,105 @@ int endmntent(FILE*);
 char* hasmntopt(const struct mntent*, const char*);
 
 static int be16(int port) { return ((port & 0xff) << 8) | ((port >> 8) & 0xff); }
+
+// The names #388 added: a stack read back, the user walk, the hosts file, a path's limits, the process's
+// limits, the character classes past Latin-1.
+int backtrace(void**, int);
+char** backtrace_symbols(void* const*, int);
+long pathconf(const char*, int);
+int gethostname(char*, size_t);
+struct rlimit_g { unsigned long cur, max; };
+int setrlimit(int, const void*);
+int iswlower(unsigned);
+int iswupper(unsigned);
+unsigned towupper(unsigned);
+struct hostent_n { char* name; char** aliases; int addrtype, length; char** addrs; };
+struct hostent_n* gethostbyaddr(const void*, unsigned, int);
+static __attribute__((noinline)) int backtrace_below(void** frames, int size) {
+    const int n = backtrace(frames, size);
+    __asm__ volatile("");
+    return n;
+}
+static void test_bionic_names(void) {
+    void* frames[32];
+    const int n = backtrace_below(frames, 32);
+    int here = 0;
+    for (int i = 0; i < n; i++) {
+        const char* at = (const char*)frames[i];
+        here |= at > (const char*)test_bionic_names && at < (const char*)test_bionic_names + 4096;
+    }
+    check("backtrace finds the caller's caller", n >= 2 && here, 0);
+    char** names = backtrace_symbols(frames, n);
+    check("backtrace_symbols names the library", names && strstr(names[0], ".so"), names ? names[0] : 0);
+    free(names);
+
+    setpwent();
+    const struct passwd* first = getpwent();
+    check("getpwent starts at root", first && !strcmp(first->pw_name, "root") && getpwent(), 0);
+    endpwent();
+
+    const unsigned char loopback[4] = {127, 0, 0, 1};
+    const struct hostent_n* he = gethostbyaddr(loopback, 4, 2);
+    check("gethostbyaddr(127.0.0.1) is localhost", he && !strcmp(he->name, "localhost") && he->length == 4, 0);
+    char host[65];
+    check("gethostname is localhost, never the PC's name", gethostname(host, sizeof host) == 0 &&
+                                                               !strcmp(host, "localhost"), host);
+    check("gethostname into a short buffer: ENAMETOOLONG", gethostname(host, 4) == -1 && *__errno() == 36, 0);
+
+    check("pathconf: _PC_NAME_MAX, _PC_PATH_MAX, _PC_PIPE_BUF",
+          pathconf("/", 4) == 255 && pathconf("/", 5) == 4096 && pathconf("/", 6) == 4096, 0);
+    check("pathconf of no path: ENOENT", pathconf("/no/such/path", 4) == -1 && *__errno() == 2, 0);
+
+    struct rlimit_g was, now;
+    const struct rlimit_g half = {1024, 8192};
+    check("setrlimit is read back", getrlimit(7, &was) == 0 && setrlimit(7, &half) == 0 && getrlimit(7, &now) == 0 &&
+                                        now.cur == 1024 && setrlimit(7, &was) == 0, 0);
+    check("setrlimit does not raise the hard limit",
+          setrlimit(7, &(struct rlimit_g){1024, was.max + 1}) == -1 && *__errno() == 1, 0);
+
+    // Greek delta and Cyrillic ya; Hebrew alef has no case.
+    check("iswlower, iswupper and towupper past Latin-1",
+          iswlower(0x3b4) && iswupper(0x394) && towupper(0x44f) == 0x42f && !iswupper(0x5d0) && !iswlower(0x5d0), 0);
+}
+
+// The calendar on Bionic's tzcode and Android's zone file.
+struct tm_g { int sec, min, hour, mday, mon, year, wday, yday, isdst; long gmtoff; const char* zone; };
+struct tm_g* localtime_r(const long*, struct tm_g*);
+struct tm_g* gmtime_r(const long*, struct tm_g*);
+long mktime(void*);
+unsigned long strftime(char*, unsigned long, const char*, const void*);
+int unsetenv(const char*);
+void tzset(void);
+extern char* tzname[2];
+extern long timezone;
+static void test_time_zones(void) {
+    struct tm_g t;
+    const long before = -86400;
+    check("gmtime_r before 1970", gmtime_r(&before, &t) && t.year == 69 && t.mon == 11 && t.mday == 31, 0);
+    setenv("TZ", "Asia/Jerusalem", 1);
+    const long summer = 1719835200, winter = 1704110400;  // 1 July and 1 January 2024, 12:00 UTC
+    check("TZ=Asia/Jerusalem in summer is IDT, +3", localtime_r(&summer, &t) && t.hour == 15 && t.isdst == 1 &&
+                                                         t.gmtoff == 10800 && !strcmp(t.zone, "IDT"), t.zone);
+    check("and in winter IST, +2", localtime_r(&winter, &t) && t.hour == 14 && t.isdst == 0 && t.gmtoff == 7200 &&
+                                       !strcmp(t.zone, "IST"), t.zone);
+    check("mktime reads it back", mktime(&t) == winter, 0);
+    char text[64];
+    strftime(text, sizeof text, "%F %T %Z %z %s", &t);
+    check("strftime %Z, %z and %s", !strcmp(text, "2024-01-01 14:00:00 IST +0200 1704110400"), text);
+    tzset();
+    check("tzname and timezone",
+          !strcmp(tzname[0], "IST") && !strcmp(tzname[1], "IDT") && timezone == -7200, tzname[0]);
+    unsetenv("TZ");
+    char zone[92];
+    check("persist.sys.timezone names the device's zone",
+          __system_property_get("persist.sys.timezone", zone) > 2, zone);
+    check("with no TZ, localtime has a zone", localtime_r(&summer, &t) && t.zone && *t.zone, t.zone);
+    char head[7] = "";
+    const int fd = open("/apex/com.android.tzdata/etc/tz/tzdata", 0);
+    check("the zone file opens by its Android path",
+          fd >= 0 && read(fd, head, 6) == 6 && !strcmp(head, "tzdata"), head);
+    close(fd);
+}
 
 static void test_net_databases_and_mounts(const char* dir) {
     struct servent* sv = getservbyname("ssh", "tcp");
@@ -3551,8 +3654,6 @@ ldiv_t ldiv(long, long);
 ldiv_t lldiv(long, long);
 int ilogbf(float);
 char* strcasestr(const char*, const char*);
-struct tm_g { int sec, min, hour, mday, mon, year, wday, yday, isdst; long gmtoff; const char* zone; };
-struct tm_g* gmtime_r(const long*, struct tm_g*);
 char* asctime_r(const struct tm_g*, char*);
 char* ctime(const long*);
 struct rusage_g { long utime[2], stime[2], maxrss, rest[13]; };
@@ -4034,6 +4135,8 @@ EXPORT int bionic_test(const char* dir) {
     test_wide_stdio(dir);
     test_search_and_small_libc(dir);
     test_users_and_groups();
+    test_bionic_names();
+    test_time_zones();
     test_net_databases_and_mounts(dir);
     test_at_and_cacerts(dir);
     test_zlib(dir);

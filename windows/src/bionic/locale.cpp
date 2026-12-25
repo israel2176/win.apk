@@ -254,6 +254,22 @@ WINAPK_GUEST_ABI size_t g_wcrtomb(char* s, wchar32 c, void* ps) {
     if (n != kIllegal) std::memcpy(s, buf, n);
     return n;
 }
+// Without a character or for a NUL the state is the initial one again; a state that is mid-character
+// otherwise is an error, and reset too.
+WINAPK_GUEST_ABI size_t g_c32rtomb(char* s, wchar32 c, void* ps) {
+    static thread_local MbState internal;
+    MbState* st = state_or(ps, &internal);
+    if (!s || c == 0) {
+        *st = {};
+        if (s) *s = '\0';
+        return 1;
+    }
+    if (mid_character(st)) {
+        *st = {};
+        return kIllegal;
+    }
+    return g_wcrtomb(s, c, nullptr);
+}
 WINAPK_GUEST_ABI int g_wctomb(char* s, wchar32 c) {
     if (!s) return 0;
     const size_t n = g_wcrtomb(s, c, nullptr);
@@ -340,35 +356,68 @@ WINAPK_GUEST_ABI size_t g_wcstombs(char* dst, const wchar32* src, size_t len) {
     return g_wcsnrtombs(dst, &src, SIZE_MAX, len, nullptr);
 }
 
-// ---- <wctype.h> (ASCII and Latin-1 classes, like Bionic's "C" locale) --------
+// ---- <wctype.h> ----------------------------------------------------------------
+// As Bionic's (libc/bionic/wctype.cpp): ICU's properties of the character, in every locale. ICU is
+// Windows' (icu.cpp). Without it, before Windows 10 1903, ASCII and Latin-1 are known, and any other
+// character is a letter with no case.
 bool latin1_letter(wchar32 c) { return c >= 0xc0 && c <= 0xff && c != 0xd7 && c != 0xf7; }
-WINAPK_GUEST_ABI int g_iswupper(wchar32 c) { return (c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7); }
-WINAPK_GUEST_ABI int g_iswlower(wchar32 c) { return (c >= 'a' && c <= 'z') || (c >= 0xdf && c <= 0xff && c != 0xf7); }
-WINAPK_GUEST_ABI int g_iswalpha(wchar32 c) {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || latin1_letter(c) || c > 0xff;
-}
-WINAPK_GUEST_ABI int g_iswdigit(wchar32 c) { return c >= '0' && c <= '9'; }
-WINAPK_GUEST_ABI int g_iswxdigit(wchar32 c) {
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-}
-WINAPK_GUEST_ABI int g_iswalnum(wchar32 c) { return g_iswalpha(c) || g_iswdigit(c); }
-WINAPK_GUEST_ABI int g_iswspace(wchar32 c) {
+bool latin1_space(wchar32 c) {
     return c == ' ' || (c >= '\t' && c <= '\r') || c == 0x85 || c == 0xa0 || c == 0x1680 ||
-           (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f ||
-           c == 0x3000;
+           (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
 }
-WINAPK_GUEST_ABI int g_iswblank(wchar32 c) { return c == ' ' || c == '\t'; }
-WINAPK_GUEST_ABI int g_iswcntrl(wchar32 c) { return c < 0x20 || (c >= 0x7f && c < 0xa0); }
-WINAPK_GUEST_ABI int g_iswprint(wchar32 c) { return !g_iswcntrl(c) && c <= 0x10ffff; }
-WINAPK_GUEST_ABI int g_iswgraph(wchar32 c) { return g_iswprint(c) && !g_iswspace(c); }
-WINAPK_GUEST_ABI int g_iswpunct(wchar32 c) { return g_iswgraph(c) && !g_iswalnum(c); }
+bool latin1_control(wchar32 c) { return c < 0x20 || (c >= 0x7f && c < 0xa0) || c > 0x10ffff; }
+bool latin1_upper(wchar32 c) { return (c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7); }
+bool latin1_lower(wchar32 c) { return (c >= 'a' && c <= 'z') || (c >= 0xdf && c <= 0xff && c != 0xf7); }
+bool latin1_digit(wchar32 c) { return c >= '0' && c <= '9'; }
+bool latin1_alpha(wchar32 c) {
+    return (c < 0x80 && (latin1_upper(c) || latin1_lower(c))) || latin1_letter(c) || (c > 0xff && c <= 0x10ffff);
+}
+bool latin1_graph(wchar32 c) { return !latin1_control(c) && !latin1_space(c); }
+
+// A property of ICU's (UProperty) for a character past ASCII, whose classes need no lookup.
+int property_or(wchar32 c, int32_t property, bool without_icu) {
+    if (c < 0x80) return without_icu;
+    using Fn = int8_t(WINAPK_GUEST_ABI*)(int32_t, int32_t);
+    static const auto has = reinterpret_cast<Fn>(icu_resolve("u_hasBinaryProperty"));
+    return has ? has(static_cast<int32_t>(c), property) : without_icu;
+}
+WINAPK_GUEST_ABI int g_iswalpha(wchar32 c) { return property_or(c, 0, latin1_alpha(c)); }
+WINAPK_GUEST_ABI int g_iswlower(wchar32 c) { return property_or(c, 22, latin1_lower(c)); }
+WINAPK_GUEST_ABI int g_iswupper(wchar32 c) { return property_or(c, 30, latin1_upper(c)); }
+WINAPK_GUEST_ABI int g_iswspace(wchar32 c) { return property_or(c, 31, latin1_space(c)); }
+WINAPK_GUEST_ABI int g_iswalnum(wchar32 c) { return property_or(c, 44, latin1_alpha(c) || latin1_digit(c)); }
+WINAPK_GUEST_ABI int g_iswblank(wchar32 c) { return property_or(c, 45, c == ' ' || c == '\t'); }
+WINAPK_GUEST_ABI int g_iswgraph(wchar32 c) { return property_or(c, 46, latin1_graph(c)); }
+WINAPK_GUEST_ABI int g_iswprint(wchar32 c) { return property_or(c, 47, !latin1_control(c)); }
+WINAPK_GUEST_ABI int g_iswxdigit(wchar32 c) {
+    return property_or(c, 48, latin1_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
+}
+using CharacterTest = int8_t(WINAPK_GUEST_ABI*)(int32_t);
+WINAPK_GUEST_ABI int g_iswcntrl(wchar32 c) {
+    static const auto type = reinterpret_cast<CharacterTest>(icu_resolve("u_charType"));
+    return c >= 0x80 && type ? type(static_cast<int32_t>(c)) == 15 : latin1_control(c);  // U_CONTROL_CHAR
+}
+WINAPK_GUEST_ABI int g_iswdigit(wchar32 c) {
+    static const auto digit = reinterpret_cast<CharacterTest>(icu_resolve("u_isdigit"));
+    return c >= 0x80 && digit ? digit(static_cast<int32_t>(c)) : latin1_digit(c);
+}
+WINAPK_GUEST_ABI int g_iswpunct(wchar32 c) {
+    static const auto punct = reinterpret_cast<CharacterTest>(icu_resolve("u_ispunct"));
+    if (c >= 0x80 && punct) return punct(static_cast<int32_t>(c));
+    return latin1_graph(c) && !latin1_alpha(c) && !latin1_digit(c);
+}
+using CharacterMap = int32_t(WINAPK_GUEST_ABI*)(int32_t);
 WINAPK_GUEST_ABI wchar32 g_towupper(wchar32 c) {
-    if ((c >= 'a' && c <= 'z') || (c >= 0xe0 && c <= 0xfe && c != 0xf7)) return c - 0x20;
-    return c;
+    if (c < 0x80) return c >= 'a' && c <= 'z' ? c - 0x20 : c;
+    static const auto upper = reinterpret_cast<CharacterMap>(icu_resolve("u_toupper"));
+    if (upper) return static_cast<wchar32>(upper(static_cast<int32_t>(c)));
+    return c >= 0xe0 && c <= 0xfe && c != 0xf7 ? c - 0x20 : c;
 }
 WINAPK_GUEST_ABI wchar32 g_towlower(wchar32 c) {
-    if ((c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7)) return c + 0x20;
-    return c;
+    if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 0x20 : c;
+    static const auto lower = reinterpret_cast<CharacterMap>(icu_resolve("u_tolower"));
+    if (lower) return static_cast<wchar32>(lower(static_cast<int32_t>(c)));
+    return c >= 0xc0 && c <= 0xde && c != 0xd7 ? c + 0x20 : c;
 }
 
 // wctype/iswctype: Bionic's wctype_t values are 1 + the class index below.
@@ -639,19 +688,21 @@ WINAPK_GUEST_ABI wchar32 g_towctrans(wchar32 c, uintptr_t mapping) {
 // ---- <uchar.h> -------------------------------------------------------------------------------
 // char32_t is wchar_t here, so mbrtoc32 and c32rtomb are mbrtowc and wcrtomb. A char16_t above the
 // basic plane is two surrogates: the second waits in the state (count 0x80, mbrtoc16's low one;
-// 0x81, c16rtomb's high one), as Bionic keeps it.
+// 0x81, c16rtomb's high one). Bionic's mbrtoc16 answers -3 for the first and the bytes read for the
+// second.
 WINAPK_GUEST_ABI size_t g_mbrtoc16(char16_t* pc16, const char* s, size_t n, void* ps) {
     static thread_local MbState internal;
     MbState* st = state_or(ps, &internal);
     if (st->count == 0x80) {
         if (pc16) *pc16 = static_cast<char16_t>(st->seq[0] | (st->seq[1] << 8));
         st->count = 0;
-        return static_cast<size_t>(-3);
+        return st->seq[2];
     }
     if (!s) {
         st->count = 0;
         return 0;
     }
+    if (n == 0) return 0;
     wchar32 c = 0;
     const size_t r = decode(&c, s, n, st);
     if (r == kIllegal || r == kIncomplete) return r;
@@ -664,8 +715,9 @@ WINAPK_GUEST_ABI size_t g_mbrtoc16(char16_t* pc16, const char* s, size_t n, void
     if (pc16) *pc16 = static_cast<char16_t>(0xd800 | (v >> 10));
     st->seq[0] = static_cast<unsigned char>(low & 0xff);
     st->seq[1] = static_cast<unsigned char>(low >> 8);
+    st->seq[2] = static_cast<unsigned char>(r);
     st->count = 0x80;
-    return r;
+    return static_cast<size_t>(-3);
 }
 WINAPK_GUEST_ABI size_t g_c16rtomb(char* s, char16_t c16, void* ps) {
     static thread_local MbState internal;
@@ -923,7 +975,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("mbtowc", g_mbtowc),
     WINAPK_SHIM("mblen", g_mblen),
     WINAPK_SHIM("mbsinit", g_mbsinit),
-    WINAPK_SHIM("wcrtomb", g_wcrtomb),
+    WINAPK_SHIM("wcrtomb", g_c32rtomb),
     WINAPK_SHIM("wctomb", g_wctomb),
     WINAPK_SHIM("btowc", g_btowc),
     WINAPK_SHIM("wctob", g_wctob),
@@ -994,7 +1046,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("iconv_open", g_iconv_open),
     WINAPK_SHIM("iconv", g_iconv),
     WINAPK_SHIM("iconv_close", g_iconv_close),
-    WINAPK_SHIM("c32rtomb", g_wcrtomb),
+    WINAPK_SHIM("c32rtomb", g_c32rtomb),
     WINAPK_SHIM("mbrtoc16", g_mbrtoc16),
     WINAPK_SHIM("c16rtomb", g_c16rtomb),
     WINAPK_SHIM("wcpcpy", g_wcpcpy),

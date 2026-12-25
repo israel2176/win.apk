@@ -782,6 +782,16 @@ WINAPK_GUEST_ABI int g_equal(Thread* a, Thread* b) { return a == b; }
 WINAPK_GUEST_ABI int g_gettid() { return static_cast<int>(GetCurrentThreadId()); }
 WINAPK_GUEST_ABI int g_pthread_gettid_np(Thread* t) { return t ? static_cast<int>(t->tid) : -1; }
 
+// The thread's id, negated, above the bits for "all its time" (2) and "a thread's" (4): misc.cpp's
+// clock_gettime reads it.
+WINAPK_GUEST_ABI int g_getcpuclockid(Thread* t, int* clock) {
+    if (!t) return kESRCH;
+    *clock = static_cast<int>(~static_cast<uint32_t>(t->tid) << 3) | 6;
+    return 0;
+}
+// A thread of SCHED_OTHER has the one priority, 0.
+WINAPK_GUEST_ABI int g_setschedprio(Thread* t, int priority) { return !t ? kESRCH : priority ? kEINVAL : 0; }
+
 WINAPK_GUEST_ABI int g_setname_np(Thread* t, const char* name) {
     using SetDescription = HRESULT(WINAPI*)(HANDLE, PCWSTR);
     static const auto set = reinterpret_cast<SetDescription>(
@@ -1141,6 +1151,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__pthread_cleanup_push", g_cleanup_push),
     WINAPK_SHIM("__pthread_cleanup_pop", g_cleanup_pop),
     WINAPK_SHIM("pthread_gettid_np", g_pthread_gettid_np),
+    WINAPK_SHIM("pthread_getcpuclockid", g_getcpuclockid),
+    WINAPK_SHIM("pthread_setschedprio", g_setschedprio),
     WINAPK_SHIM("pthread_setname_np", g_setname_np),
     WINAPK_SHIM("prctl", g_prctl),
     WINAPK_SHIM("pthread_getname_np", g_getname_np),
