@@ -1400,6 +1400,15 @@ jobs:
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/dexfile-entries-test windows/test/java/DexFileEntriesTest.java
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/dexfile-entries-test)" DexFileEntriesTest             2>&1 | tee dexfile-entries-test.log
           grep -q "ALL PASSED" dexfile-entries-test.log
+      - name: Run the split interface call test
+        run: |
+          # A static interface method called from another converted file (an isolated split's class
+          # loader): the constant's tag is put right as the class is defined.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/split-interface-test windows/test/java/SplitInterfaceCallTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/split-interface-test)" SplitInterfaceCallTest             2>&1 | tee split-interface-test.log
+          grep -q "ALL PASSED" split-interface-test.log
       - name: Run the scan record test
         run: |
           # android.bluetooth.le.ScanRecord's parser over the advertising bytes

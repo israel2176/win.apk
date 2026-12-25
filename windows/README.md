@@ -2341,6 +2341,13 @@ every such change is listed here:
   directory, and loads through an on-demand stub bound to that loader (Play
   services' `CronetDynamite.apk` in a client app). Upstream drops the path.
   `windows/test/java/LibrarySearchPathTest.java` runs on any JVM.
+- `runtime/java/dalvik/system/BaseDexClassLoader.java`,
+  `com/macapk/loader/AppClassLoader.java`: the interface tag put right on a
+  call whose interface is in another converted file (`fixInterfaceMethodrefs`)
+  moved from the app's loader to the base class, so that every dex loader has
+  it: an isolated split's own `PathClassLoader` threw
+  `IncompatibleClassChangeError` in Chrome (issue #492).
+  `windows/test/java/SplitInterfaceCallTest.java` runs on any JVM.
 - `runtime/java/dalvik/system/DexPathList.java`, `DexFile.java`,
   `BaseDexClassLoader.java`, `LazyDexSource.java`: AOSP's
   `DexPathList.makeInMemoryDexElements`, `Element` with its `DexFile`,
