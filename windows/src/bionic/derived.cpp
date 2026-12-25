@@ -1,5 +1,5 @@
 // derived.cpp -- the calls of libc that Bionic itself makes out of other calls: warn() is fprintf,
-// sighold() is sigprocmask, lockf() is fcntl. Each is Bionic's own body (AOSP 14, libc/bionic and
+// sighold() is sigprocmask, lockf() is fcntl, glob() is opendir and fnmatch. Each is Bionic's own body (AOSP 14, libc/bionic and
 // libc/upstream-openbsd), over the shim's functions, looked up by name (libc_fn) as the guest's
 // would be. With them the calls Android's kernel refuses an app whatever it asks (setresuid to
 // another user, init_module). A name missing here was the loader's stub, which answers 0: "done",
@@ -10,6 +10,7 @@
 #include "winapk/abi_thunk.h"
 #include "winapk/mini_bionic.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -21,6 +22,8 @@
 #include <windows.h>
 
 namespace winapk::bionic {
+
+int glob_with_stat(const char* pattern, int flags, void* errfunc, void* result, size_t mode_at);
 
 namespace {
 
@@ -432,7 +435,208 @@ WINAPK_GUEST_ABI int g_wcswidth(const uint32_t* s, size_t n) {
     return width;
 }
 
+// ---- <glob.h> ------------------------------------------------------------------------
+// glob, with the results and flags of Bionic's (FreeBSD's glob.c), over opendir, lstat and fnmatch, or
+// the caller's functions (GLOB_ALTDIRFUNC).
+struct GuestGlob {  // Bionic's glob_t on LP64
+    size_t pathc, matchc, offs;
+    int flags;
+    char** pathv;
+    int(WINAPK_GUEST_ABI* errfunc)(const char*, int);
+    void(WINAPK_GUEST_ABI* closedir)(void*);
+    void*(WINAPK_GUEST_ABI* readdir)(void*);
+    void*(WINAPK_GUEST_ABI* opendir)(const char*);
+    int(WINAPK_GUEST_ABI* lstat)(const char*, void*);
+    int(WINAPK_GUEST_ABI* stat)(const char*, void*);
+};
+static_assert(sizeof(GuestGlob) == 88, "Bionic's glob_t on LP64");
+constexpr int kGlobAppend = 0x1, kGlobDoOffs = 0x2, kGlobErr = 0x4, kGlobMark = 0x8, kGlobNoCheck = 0x10,
+              kGlobNoSort = 0x20, kGlobAltDir = 0x40, kGlobBrace = 0x80, kGlobMagChar = 0x100,
+              kGlobNoMagic = 0x200, kGlobTilde = 0x800, kGlobNoEscape = 0x2000;
+constexpr int kGlobNoSpace = -1, kGlobAborted = -2, kGlobNoMatch = -3;
+
+class Globber {
+public:
+    // `mode_at`: where the caller's struct stat keeps st_mode, for its own lstat.
+    Globber(GuestGlob* g, int flags, size_t mode_at) : g_(*g), flags_(flags) {
+        if (flags & kGlobAltDir) {
+            mode_at_ = mode_at;
+            return;
+        }
+        g_.opendir = libc_fn<WINAPK_GUEST_ABI void*(const char*)>("opendir");
+        g_.readdir = libc_fn<WINAPK_GUEST_ABI void*(void*)>("readdir");
+        g_.closedir = reinterpret_cast<decltype(g_.closedir)>(mini_bionic_resolve("closedir"));
+        g_.lstat = libc_fn<WINAPK_GUEST_ABI int(const char*, void*)>("lstat");
+        g_.stat = libc_fn<WINAPK_GUEST_ABI int(const char*, void*)>("stat");
+    }
+
+    // One pattern with no braces left: what it matches is added to `found`, in order.
+    int match(std::string pattern, std::vector<std::string>* found) {
+        if ((flags_ & kGlobTilde) && pattern[0] == '~' && (pattern.size() == 1 || pattern[1] == '/')) {
+            static const auto getenv = libc_fn<WINAPK_GUEST_ABI const char*(const char*)>("getenv");
+            if (const char* home = getenv("HOME")) pattern = home + pattern.substr(1);
+        }
+        std::vector<std::string> here;
+        if (const int r = walk("", pattern, 0, &here)) return r;
+        if (!(flags_ & kGlobNoSort)) std::sort(here.begin(), here.end());
+        found->insert(found->end(), here.begin(), here.end());
+        return 0;
+    }
+    // {a,b}: each alternative in turn. An unmatched brace, and "{}" (find's), stand for themselves.
+    int braces(const std::string& pattern, std::vector<std::string>* found) {
+        for (size_t open = 0; (flags_ & kGlobBrace) && open < pattern.size(); ++open) {
+            if (pattern[open] == '\\' && escapes()) {
+                ++open;
+                continue;
+            }
+            if (pattern[open] != '{' || pattern.compare(open, 2, "{}") == 0) continue;
+            std::vector<size_t> cuts{open};
+            int depth = 0;
+            for (size_t i = open; i < pattern.size(); ++i) {
+                const char c = pattern[i];
+                if (c == '\\' && escapes()) {
+                    ++i;
+                } else if (c == '[') {  // braces and commas in a bracket are its own
+                    const size_t end = pattern.find(']', i + 2);
+                    if (end != std::string::npos) i = end;
+                } else if (c == '{') {
+                    ++depth;
+                } else if (c == ',' && depth == 1) {
+                    cuts.push_back(i);
+                } else if (c == '}' && --depth == 0) {
+                    cuts.push_back(i);
+                    break;
+                }
+            }
+            if (depth != 0) break;
+            const std::string head = pattern.substr(0, open), tail = pattern.substr(cuts.back() + 1);
+            for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+                const std::string one = pattern.substr(cuts[i] + 1, cuts[i + 1] - cuts[i] - 1);
+                if (const int r = braces(head + one + tail, found)) return r;
+            }
+            return 0;
+        }
+        return match(pattern, found);
+    }
+    bool magic() const { return magic_; }
+    std::string unescaped(const std::string& s) const {
+        std::string out;
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '\\' && escapes() && i + 1 < s.size()) ++i;
+            out += s[i];
+        }
+        return out;
+    }
+
+private:
+    bool escapes() const { return !(flags_ & kGlobNoEscape); }
+    bool has_magic(const std::string& s) const {
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '\\' && escapes()) ++i;
+            else if (s[i] == '*' || s[i] == '?' || (s[i] == '[' && s.find(']', i + 2) != std::string::npos)) return true;
+        }
+        return false;
+    }
+    bool exists(const std::string& path, bool* dir) {
+        alignas(16) char st[256] = {};
+        if (g_.lstat(path.c_str(), st) != 0) return false;
+        uint32_t mode;
+        std::memcpy(&mode, st + mode_at_, sizeof(mode));
+        *dir = (mode & 0170000) == 0040000;
+        return true;
+    }
+    // `path` so far, and the pattern from `at` on: a component with nothing magic is a name as it is.
+    int walk(std::string path, const std::string& pattern, size_t at, std::vector<std::string>* found) {
+        for (;;) {
+            while (at < pattern.size() && pattern[at] == '/') path += pattern[at++];
+            if (at == pattern.size()) {
+                bool dir = false;
+                if (path.empty() || !exists(path, &dir)) return 0;
+                if ((flags_ & kGlobMark) && dir && path.back() != '/') path += '/';
+                found->push_back(path);
+                return 0;
+            }
+            const size_t end = std::min(pattern.find('/', at), pattern.size());
+            const std::string part = pattern.substr(at, end - at);
+            at = end;
+            if (has_magic(part)) return expand(path, part, pattern, at, found);
+            path += unescaped(part);
+        }
+    }
+    int expand(const std::string& path, const std::string& part, const std::string& pattern, size_t at,
+               std::vector<std::string>* found) {
+        magic_ = true;
+        *guest_errno() = 0;
+        void* d = g_.opendir(path.empty() ? "." : path.c_str());
+        if (!d) {
+            const bool stop = g_.errfunc && g_.errfunc(path.c_str(), *guest_errno());
+            return stop || (flags_ & kGlobErr) ? kGlobAborted : 0;
+        }
+        static const auto fnmatch = libc_fn<WINAPK_GUEST_ABI int(const char*, const char*, int)>("fnmatch");
+        std::vector<std::string> names;
+        constexpr size_t kNameAt = 19;  // struct dirent's d_name
+        while (const void* e = g_.readdir(d)) {
+            const char* name = static_cast<const char*>(e) + kNameAt;
+            if (name[0] == '.' && part[0] != '.') continue;  // an initial period is matched by one only
+            if (fnmatch(part.c_str(), name, escapes() ? 0 : 1 /* FNM_NOESCAPE */) == 0) names.push_back(name);
+        }
+        g_.closedir(d);
+        for (const std::string& name : names) {
+            if (const int r = walk(path + name, pattern, at, found)) return r;
+        }
+        return 0;
+    }
+
+    GuestGlob g_;
+    const int flags_;
+    size_t mode_at_ = 24;  // x86_64's, the shim's own
+    bool magic_ = false;
+};
+
+WINAPK_GUEST_ABI int g_glob(const char* pattern, int flags, void* errfunc, GuestGlob* g) {
+    return glob_with_stat(pattern, flags, errfunc, g, 24);
+}
+WINAPK_GUEST_ABI void g_globfree(GuestGlob* g) {
+    static const auto guest_free = libc_fn<WINAPK_GUEST_ABI void(void*)>("free");
+    if (!g->pathv) return;
+    for (size_t i = 0; i < g->pathc; ++i) guest_free(g->pathv[g->offs + i]);
+    guest_free(g->pathv);
+    g->pathv = nullptr;
+}
+
 }  // namespace
+
+int glob_with_stat(const char* pattern, int flags, void* errfunc, void* result, size_t mode_at) {
+    static const auto guest_realloc = libc_fn<WINAPK_GUEST_ABI void*(void*, size_t)>("realloc");
+    static const auto guest_strdup = libc_fn<WINAPK_GUEST_ABI char*(const char*)>("strdup");
+    auto* g = static_cast<GuestGlob*>(result);
+    if (!(flags & kGlobAppend)) {
+        g->pathc = 0;
+        g->pathv = nullptr;
+        if (!(flags & kGlobDoOffs)) g->offs = 0;
+    }
+    g->flags = flags & ~kGlobMagChar;
+    g->errfunc = reinterpret_cast<decltype(g->errfunc)>(errfunc);
+    g->matchc = 0;
+    Globber globber(g, flags, mode_at);
+    std::vector<std::string> found;
+    if (const int r = globber.braces(pattern, &found)) return r;
+    if (globber.magic()) g->flags |= kGlobMagChar;
+    g->matchc = found.size();
+    if (found.empty()) {
+        if (!(flags & kGlobNoCheck) && !((flags & kGlobNoMagic) && !globber.magic())) return kGlobNoMatch;
+        found.push_back(globber.unescaped(pattern));
+    }
+    auto** list = static_cast<char**>(guest_realloc(g->pathv, (g->offs + g->pathc + found.size() + 1) * sizeof(char*)));
+    if (!list) return kGlobNoSpace;
+    if (!g->pathv) std::fill_n(list, g->offs, nullptr);
+    g->pathv = list;
+    for (const std::string& path : found) {
+        if (!(list[g->offs + g->pathc] = guest_strdup(path.c_str()))) return kGlobNoSpace;
+        list[g->offs + ++g->pathc] = nullptr;
+    }
+    return 0;
+}
 
 ShimTable derived_symbols() {
     static const std::vector<ShimSymbol> symbols = [] {
@@ -493,6 +697,8 @@ ShimTable derived_symbols() {
             WINAPK_SHIM("init_module", g_not_permitted),
             WINAPK_SHIM("delete_module", g_not_permitted),
             WINAPK_SHIM("klogctl", g_not_permitted),
+            WINAPK_SHIM("glob", g_glob),
+            WINAPK_SHIM("globfree", g_globfree),
             WINAPK_SHIM("lockf", g_lockf),
             WINAPK_SHIM("lockf64", g_lockf),
             WINAPK_SHIM("ftok", g_ftok),
@@ -520,3 +726,9 @@ ShimTable derived_symbols() {
 }
 
 }  // namespace winapk::bionic
+
+namespace winapk {
+int glob_with_stat(const char* pattern, int flags, void* errfunc, void* result, size_t mode_at) {
+    return bionic::glob_with_stat(pattern, flags, errfunc, result, mode_at);
+}
+}  // namespace winapk

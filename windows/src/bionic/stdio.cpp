@@ -30,6 +30,7 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -479,6 +480,26 @@ WINAPK_GUEST_ABI int g_creat(const char* path, unsigned mode) { return g_open(pa
 // Pipes, eventfds, epoll and sockets are objects (fd.cpp); each descriptor
 // call checks for one first.
 void flock_forget(int fd);  // below, with flock
+void record_locks_forget(int fd);
+int record_lock(int fd, int cmd, void* lock);
+int crt_access_mode(int fd);  // below, with fcntl
+
+// What closing a file's descriptor does beside the file: its locks go, and an inotify watch is told of
+// a file that was open for writing (after the close, by its path).
+class FileClosing {
+public:
+    explicit FileClosing(int fd) {
+        flock_forget(fd);
+        record_locks_forget(fd);
+        if (inotify_in_use() && !fd_object(fd) && crt_access_mode(fd) != 0) host_path_of_fd(fd, &written_);
+    }
+    ~FileClosing() {
+        if (!written_.empty()) inotify_closed(written_);
+    }
+
+private:
+    std::wstring written_;
+};
 
 // ---- fdsan (<android/fdsan.h>, API 29+): the error level -----------------------
 // Provision Home's liba4xsignal looks android_fdsan_set_error_level up with
@@ -490,7 +511,7 @@ WINAPK_GUEST_ABI int g_fdsan_set_error_level(int level) { return g_fdsan_level.e
 WINAPK_GUEST_ABI int g_close(int fd) {
     if (fd_close(fd)) return 0;
     if (fd_is_host_std(fd)) return 0;  // the runtime's log stays open
-    flock_forget(fd);
+    const FileClosing closing(fd);
     return _close(fd) < 0 ? fail_crt() : 0;
 }
 // The owner tags, one a descriptor, as Bionic's (libc/bionic/fdsan.cpp); what breaks one is reported
@@ -637,7 +658,7 @@ WINAPK_GUEST_ABI int g_dup2(int fd, int to) {
     // The guest's own 0-2 are the runtime's streams too: a file put there (a
     // /dev/null, a log file) would take the runtime's log with it.
     if (fd_is_host_std(to)) return to;
-    flock_forget(to);  // the file `to` named is closed
+    const FileClosing closing(to);
     return _dup2(fd, to) < 0 ? fail_crt() : to;
 }
 WINAPK_GUEST_ABI int g_dup3(int fd, int to, int) { return g_dup2(fd, to); }
@@ -824,16 +845,9 @@ WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
         case 1030: return g_dup(fd);                   // F_DUPFD_CLOEXEC
         case 1: case 2: case 4: return 0;              // F_GETFD, F_SETFD, F_SETFL
         case 3: return crt_access_mode(fd);            // F_GETFL
-        // Locks are always granted, so F_GETLK answers that nothing holds
-        // one: l_type, the struct flock's first field on both ABIs, is
-        // F_UNLCK. Left as the caller set it, SQLite's own VFS (an app's
-        // bundled libsqlite3) saw a lock it never got and failed with
-        // SQLITE_PROTOCOL ("locking protocol" in X).
-        case 5:                                        // F_GETLK
-            if (arg) *reinterpret_cast<int16_t*>(arg) = 2;
-            return 0;
-        case 6: case 7: return 0;                      // F_SETLK, F_SETLKW
-        default: (void)arg; *guest_errno() = kEINVAL; return -1;
+        case 5: case 6: case 7:                        // F_GETLK, F_SETLK, F_SETLKW
+            return record_lock(fd, cmd, reinterpret_cast<void*>(arg));
+        default: *guest_errno() = kEINVAL; return -1;
     }
 }
 WINAPK_GUEST_ABI int g_ioctl(int fd, int request, void* arg) {
@@ -1013,6 +1027,10 @@ WINAPK_GUEST_ABI int g_memfd_create(const char* name, unsigned flags) {
 
 // flock: LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8, on the whole file.
 //
+// The lock is advisory, where Windows' keeps every other handle from the bytes it covers. So it is one
+// byte no file reaches, and the locks of fcntl (below) lie past it: each kind meets only its own, as on
+// Linux, and nobody's reads and writes meet either.
+//
 // Linux keeps one flock lock per open file: asking again for the mode held does nothing, and asking for
 // the other mode converts the lock ("the existing lock is first removed, and then a new lock is
 // established", flock(2)). Windows' LockFileEx stacks locks instead, and an exclusive request on a range
@@ -1021,6 +1039,13 @@ WINAPK_GUEST_ABI int g_memfd_create(const char* name, unsigned flags) {
 // Application.onCreate (issue #198). So the mode each handle holds is kept here, and a conversion
 // releases the lock before asking for the new one, as Linux does. The file's identity is kept with it:
 // a handle value Windows reuses for another file after a close starts with no lock.
+constexpr uint64_t kFlockByte = 0x7fffffffffffffff, kRecordLockBase = 0x8000000000000000;
+OVERLAPPED lock_at(uint64_t offset) {
+    OVERLAPPED at{};
+    at.Offset = static_cast<DWORD>(offset);
+    at.OffsetHigh = static_cast<DWORD>(offset >> 32);
+    return at;
+}
 struct FlockHeld {
     int mode = 0;  // 1 shared, 2 exclusive
     DWORD volume = 0;
@@ -1078,17 +1103,17 @@ WINAPK_GUEST_ABI int g_flock(int fd, int op) {
         const int now = flock_mode_locked(h, volume, index);
         if (now == want) return 0;
         if (now != 0) {
-            OVERLAPPED at{};
-            UnlockFileEx(h, 0, MAXDWORD, MAXDWORD, &at);
+            OVERLAPPED at = lock_at(kFlockByte);
+            UnlockFileEx(h, 0, 1, 0, &at);
             flock_held().erase(h);
         }
         if (want == 0) return 0;
     }
     // Not under g_flock_lock: a blocking request waits for another descriptor or process to let go.
-    OVERLAPPED at{};
+    OVERLAPPED at = lock_at(kFlockByte);
     DWORD flags = want == 2 ? LOCKFILE_EXCLUSIVE_LOCK : 0;
     if (op & 4) flags |= LOCKFILE_FAIL_IMMEDIATELY;
-    if (LockFileEx(h, flags, 0, MAXDWORD, MAXDWORD, &at)) {
+    if (LockFileEx(h, flags, 0, 1, 0, &at)) {
         std::lock_guard<std::mutex> hold(g_flock_lock);
         flock_held()[h] = FlockHeld{want, volume, index};
         return 0;
@@ -1100,6 +1125,188 @@ WINAPK_GUEST_ABI int g_flock(int fd, int op) {
     }
     set_errno_from_win32(e);
     return -1;
+}
+
+// ---- fcntl's record locks (F_SETLK, F_SETLKW, F_GETLK) ------------------------------------
+// They belong to the process and the file, not to a descriptor: two descriptors of one process never
+// meet, a range locked again changes its mode, any part can be unlocked, and closing any descriptor of
+// the file drops them all. Windows' locks belong to an open file and are let go only as they were
+// taken. So the process holds a file's locks on an open file of its own, one per file, and changes them
+// piece by piece; a named mutex per file keeps another process out between the pieces. The locks an
+// app's processes share a file by (SQLite's own VFS in an app with a service process) are then real,
+// and go with the process that held them. SQLite's needs the exact answers: a lock always granted let
+// two processes write one database.
+struct GuestFlock {  // Bionic's struct flock on LP64
+    int16_t type, whence;
+    int64_t start, len;
+    int32_t pid;
+};
+static_assert(sizeof(GuestFlock) == 32, "Bionic's struct flock on LP64");
+constexpr int16_t kFRdLck = 0, kFWrLck = 1, kFUnLck = 2;
+
+struct RecordLock {
+    uint64_t start, end;  // end: one past the last byte; kRecordLockBase for "to the end, however long"
+    bool exclusive;
+};
+struct FileRecordLocks {
+    HANDLE file = INVALID_HANDLE_VALUE;
+    std::vector<RecordLock> held;
+};
+std::mutex g_record_lock;
+std::map<std::pair<DWORD, uint64_t>, FileRecordLocks>& record_locks() {
+    static auto* m = new std::map<std::pair<DWORD, uint64_t>, FileRecordLocks>();
+    return *m;
+}
+std::atomic<bool> g_record_locks_used{false};
+
+// Between the processes, one change of a file's locks at a time.
+class RecordLockTurn {
+public:
+    explicit RecordLockTurn(const std::pair<DWORD, uint64_t>& file) {
+        wchar_t name[64];
+        std::swprintf(name, 64, L"Local\\WinApk-fcntl-%08lx-%016llx", static_cast<unsigned long>(file.first),
+                      static_cast<unsigned long long>(file.second));
+        mutex_ = CreateMutexW(nullptr, FALSE, name);
+        if (mutex_) WaitForSingleObject(mutex_, INFINITE);  // or abandoned: Windows let its locks go too
+    }
+    ~RecordLockTurn() {
+        if (!mutex_) return;
+        ReleaseMutex(mutex_);
+        CloseHandle(mutex_);
+    }
+
+private:
+    HANDLE mutex_ = nullptr;
+};
+bool take_piece(HANDLE h, const RecordLock& l) {
+    OVERLAPPED at = lock_at(kRecordLockBase + l.start);
+    const uint64_t n = l.end - l.start;
+    return LockFileEx(h, LOCKFILE_FAIL_IMMEDIATELY | (l.exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0), 0,
+                      static_cast<DWORD>(n), static_cast<DWORD>(n >> 32), &at) != 0;
+}
+void drop_piece(HANDLE h, const RecordLock& l) {
+    OVERLAPPED at = lock_at(kRecordLockBase + l.start);
+    const uint64_t n = l.end - l.start;
+    UnlockFileEx(h, 0, static_cast<DWORD>(n), static_cast<DWORD>(n >> 32), &at);
+}
+// The range and mode `l` names, out of the file's locks; the parts of a lock on either side of it stay.
+void split_locks(const std::vector<RecordLock>& held, const RecordLock& l, std::vector<RecordLock>* out,
+                 std::vector<RecordLock>* kept, std::vector<RecordLock>* sides) {
+    for (const RecordLock& h : held) {
+        if (h.end <= l.start || h.start >= l.end) {
+            kept->push_back(h);
+            continue;
+        }
+        out->push_back(h);
+        if (h.start < l.start) sides->push_back({h.start, l.start, h.exclusive});
+        if (h.end > l.end) sides->push_back({l.end, h.end, h.exclusive});
+    }
+}
+// Locks or unlocks: 0, or a Linux errno (EAGAIN when another process holds a part).
+int set_record_lock(HANDLE h, const std::pair<DWORD, uint64_t>& key, int16_t type, const RecordLock& want) {
+    std::lock_guard<std::mutex> hold(g_record_lock);
+    auto it = record_locks().find(key);
+    if (type == kFUnLck && it == record_locks().end()) return 0;
+    const RecordLockTurn turn(key);
+    if (it == record_locks().end()) {
+        FileRecordLocks f;
+        f.file = ReOpenFile(h, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+        if (f.file == INVALID_HANDLE_VALUE) return 37;  // ENOLCK
+        it = record_locks().emplace(key, std::move(f)).first;
+        g_record_locks_used = true;
+    }
+    FileRecordLocks& f = it->second;
+    std::vector<RecordLock> out, kept, sides;
+    split_locks(f.held, want, &out, &kept, &sides);
+    for (const RecordLock& l : out) drop_piece(f.file, l);
+    int err = 0;
+    if (type != kFUnLck && !take_piece(f.file, want)) {
+        err = GetLastError() == ERROR_LOCK_VIOLATION ? kEAGAIN : 37;
+        sides = out;  // as it was
+    } else if (type != kFUnLck) {
+        kept.push_back(want);
+    }
+    for (const RecordLock& l : sides) {
+        if (take_piece(f.file, l)) kept.push_back(l);
+    }
+    f.held = std::move(kept);
+    if (f.held.empty()) {
+        CloseHandle(f.file);
+        record_locks().erase(it);
+    }
+    return err;
+}
+// What keeps the lock `want` from being taken: another process's lock, by its mode; kFUnLck for none.
+int16_t blocking_lock(HANDLE h, const std::pair<DWORD, uint64_t>& key, const RecordLock& want) {
+    std::lock_guard<std::mutex> hold(g_record_lock);
+    const RecordLockTurn turn(key);
+    const HANDLE probe = ReOpenFile(h, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+    if (probe == INVALID_HANDLE_VALUE) return kFUnLck;
+    std::vector<RecordLock> out, kept, sides;
+    const auto it = record_locks().find(key);
+    if (it != record_locks().end()) split_locks(it->second.held, want, &out, &kept, &sides);
+    for (const RecordLock& l : out) drop_piece(it->second.file, l);
+    int16_t found = kFUnLck;
+    if (!take_piece(probe, {want.start, want.end, false})) found = kFWrLck;
+    else {
+        drop_piece(probe, want);
+        if (want.exclusive && !take_piece(probe, want)) found = kFRdLck;
+    }
+    CloseHandle(probe);  // and what it took
+    for (const RecordLock& l : out) take_piece(it->second.file, l);
+    return found;
+}
+void record_locks_forget(int fd) {
+    if (!g_record_locks_used.load(std::memory_order_relaxed)) return;
+    std::pair<DWORD, uint64_t> key;
+    if (!file_identity(reinterpret_cast<HANDLE>(_get_osfhandle(fd)), &key.first, &key.second)) return;
+    std::lock_guard<std::mutex> hold(g_record_lock);
+    const auto it = record_locks().find(key);
+    if (it == record_locks().end()) return;
+    CloseHandle(it->second.file);
+    record_locks().erase(it);
+}
+int record_lock(int fd, int cmd, void* lock) {
+    const HANDLE h = fd_object(fd) ? INVALID_HANDLE_VALUE : reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    std::pair<DWORD, uint64_t> key;
+    if (h == INVALID_HANDLE_VALUE || !file_identity(h, &key.first, &key.second)) return *guest_errno() = kEBADF, -1;
+    auto* l = static_cast<GuestFlock*>(lock);
+    if (!l) return *guest_errno() = kEFAULT, -1;
+    int64_t from = 0;
+    if (l->whence == 1) from = _telli64(fd);
+    else if (l->whence == 2) from = _filelengthi64(fd);
+    int64_t start = 0, end = 0;
+    if (l->whence < 0 || l->whence > 2 || l->type < kFRdLck || l->type > kFUnLck || (cmd == 5 && l->type == kFUnLck) ||
+        __builtin_add_overflow(from, l->start, &start) || __builtin_add_overflow(start, l->len, &end)) {
+        return *guest_errno() = kEINVAL, -1;
+    }
+    if (l->len < 0) std::swap(start, end);
+    if (start < 0) return *guest_errno() = kEINVAL, -1;
+    const RecordLock want{static_cast<uint64_t>(start), l->len ? static_cast<uint64_t>(end) : kRecordLockBase,
+                          l->type == kFWrLck};
+    if (cmd == 5) {
+        l->type = blocking_lock(h, key, want);
+        if (l->type == kFUnLck) return 0;
+        // Its holder: Windows does not say which process or how far its lock reaches. The range asked
+        // about, and the pid Linux gives for a lock that is no process's (F_OFD_SETLK).
+        l->whence = 0;
+        l->start = start;
+        l->len = l->len ? end - start : 0;
+        l->pid = -1;
+        return 0;
+    }
+    const int mode = crt_access_mode(fd);
+    if ((l->type == kFRdLck && mode == kOWrOnly) || (l->type == kFWrLck && mode == 0)) {
+        return *guest_errno() = kEBADF, -1;
+    }
+    for (DWORD wait = 1;; wait = std::min<DWORD>(wait * 2, 20)) {
+        const int err = set_record_lock(h, key, l->type, want);
+        if (!err) return 0;
+        if (err != kEAGAIN || cmd == 6) return *guest_errno() = err, -1;
+        // F_SETLKW: Windows would wait for its lock, but not for a signal too. A look every few ms.
+        WaitForSingleObject(signal_wait_event(), wait);
+        if (signal_take_posted() == WaitEnd::kInterrupted) return *guest_errno() = kEINTR, -1;
+    }
 }
 
 // Bionic's struct statvfs (x86_64): eleven unsigned longs, then spare ints.
@@ -2439,6 +2646,68 @@ WINAPK_GUEST_ABI int g_fts_close(GuestFts* sp) {
     return 0;
 }
 
+// ftw and nftw: Bionic's do_nftw (libc/bionic/ftw.cpp) over the walk above. FTW_CHDIR has no effect,
+// as FTS_NOCHDIR above is always on. `fill` as for fts_open_with_stat.
+struct GuestFtw {
+    int base, level;
+};
+using GuestFtwFn = int(WINAPK_GUEST_ABI*)(const char*, const void*, int);
+using GuestNftwFn = int(WINAPK_GUEST_ABI*)(const char*, const void*, int, GuestFtw*);
+int do_nftw(const char* path, GuestFtwFn ftw_fn, GuestNftwFn nftw_fn, int nfds, int flags, FtsStatFill fill) {
+    constexpr int kPhys = 1, kMount = 2, kDepth = 4;
+    constexpr int kF = 0, kD = 1, kDnr = 2, kDp = 3, kNs = 4, kSl = 5, kSln = 6;
+    if (nfds < 1) return *guest_errno() = kEINVAL, -1;
+    GuestStat st;
+    if (!path || !*path) return *guest_errno() = kENOENT, -1;
+    if (g_stat(path, &st) != 0) return -1;  // FTS_FOR_FTW: no walk of what is not there
+    int options = kFtsLogical | kFtsComfollow | kFtsNochdir;
+    if (nftw_fn) {
+        options = kFtsComfollow | kFtsNochdir | ((flags & kPhys) ? kFtsPhysical : kFtsLogical);
+        if (flags & kMount) options |= kFtsXdev;
+    }
+    const bool postorder = (flags & kDepth) != 0;
+    char* const paths[2] = {const_cast<char*>(path), nullptr};
+    GuestFts* fts = fts_open_impl(paths, options, nullptr, fill);
+    if (!fts) return -1;
+    int error = 0;
+    while (GuestFtsent* cur = error ? nullptr : g_fts_read(fts)) {
+        int kind;
+        switch (cur->fts_info) {
+            case kFtsD:
+                if (postorder) continue;
+                kind = kD;
+                break;
+            case kFtsDc: continue;  // POSIX: a directory that makes a loop is not reported
+            case kFtsDnr: kind = kDnr; break;
+            case kFtsDp:
+                if (!postorder) continue;
+                kind = kDp;
+                break;
+            case kFtsF: case kFtsDefault: kind = kF; break;
+            case kFtsNs: case kFtsNsok: kind = kNs; break;
+            case kFtsSl: kind = kSl; break;
+            case kFtsSlnone: kind = nftw_fn ? kSln : kNs; break;
+            default: error = -1; continue;
+        }
+        if (nftw_fn) {
+            GuestFtw at{static_cast<int>(cur->fts_pathlen - cur->fts_namelen), cur->fts_level};
+            error = nftw_fn(cur->fts_path, cur->fts_statp, kind, &at);
+        } else {
+            error = ftw_fn(cur->fts_path, cur->fts_statp, kind);
+        }
+    }
+    const int saved = *guest_errno();
+    g_fts_close(fts);
+    *guest_errno() = saved;
+    return error;
+}
+WINAPK_GUEST_ABI int g_ftw(const char* path, GuestFtwFn fn, int nfds) {
+    return do_nftw(path, fn, nullptr, nfds, 0, nullptr);
+}
+WINAPK_GUEST_ABI int g_nftw(const char* path, GuestNftwFn fn, int nfds, int flags) {
+    return do_nftw(path, nullptr, fn, nfds, flags, nullptr);
+}
+
 // ---- FILE streams ----------------------------------------------------------------------------
 // Bionic's mode letters, less "e" (O_CLOEXEC); the CRT stream is always binary,
 // as Linux's are.
@@ -2717,6 +2986,8 @@ WINAPK_GUEST_ABI int g_fclose(void* f) {
         }
     }
     const bool synced = sync_memory_of(file, true);
+    std::optional<FileClosing> closing;
+    if (!is_funopen && _fileno(file) >= 0) closing.emplace(_fileno(file));
     const int rc = std::fclose(file) ? fail_crt() : synced ? 0 : -1;
     if (is_funopen && fun.closefn) fun.closefn(fun.cookie);
     return rc;
@@ -3073,18 +3344,70 @@ WINAPK_GUEST_ABI int64_t g_sendfile(int out, int in, int64_t* offset, size_t cou
     }
     return static_cast<int64_t>(done);
 }
-// splice, tee, vmsplice: EINVAL is Linux's answer for descriptors a splice cannot serve, and
-// copy_file_range's ENOSYS that of a kernel before it; callers copy with read and write then.
-// TODO(splice): move the bytes here, as sendfile does, if an app turns out to have no other path.
-WINAPK_GUEST_ABI int64_t g_splice() {
-    static std::atomic<bool> said{false};
-    say_once(said, "splice()/tee()/vmsplice()", "not supported; the call fails with EINVAL");
-    return *guest_errno() = kEINVAL, -1;
+// splice moves bytes between a pipe and another descriptor, tee copies them from pipe to pipe, vmsplice
+// writes the caller's memory to a pipe (or reads into it). Here the bytes are copied, once more than
+// Linux does; a pipe's are taken from it only when they were written.
+constexpr unsigned kSpliceNonblock = 2;
+constexpr size_t kPipeSize = 65536;
+WINAPK_GUEST_ABI int64_t g_splice(int in, int64_t* in_at, int out, int64_t* out_at, size_t n, unsigned flags) {
+    const bool from_pipe = fd_is_pipe(in), to_pipe = fd_is_pipe(out);
+    if ((from_pipe && in_at) || (to_pipe && out_at)) return *guest_errno() = kESPIPE, -1;
+    if (!from_pipe && !to_pipe) return *guest_errno() = kEINVAL, -1;
+    if (n == 0) return 0;
+    std::vector<char> buf(std::min(n, kPipeSize));
+    const int64_t got = from_pipe ? fd_pipe_peek(in, buf.data(), buf.size(), !(flags & kSpliceNonblock))
+                        : in_at   ? g_pread(in, buf.data(), buf.size(), *in_at)
+                                  : g_read(in, buf.data(), buf.size());
+    if (got <= 0) return got;
+    const int64_t put = out_at ? g_pwrite(out, buf.data(), static_cast<size_t>(got), *out_at)
+                               : g_write(out, buf.data(), static_cast<size_t>(got));
+    const int64_t moved = std::max<int64_t>(put, 0);
+    if (from_pipe) {
+        if (moved) g_read(in, buf.data(), static_cast<size_t>(moved));
+    } else if (!in_at && moved < got) {
+        const int e = *guest_errno();
+        g_lseek(in, moved - got, SEEK_CUR);
+        *guest_errno() = e;
+    }
+    if (in_at) *in_at += moved;
+    if (out_at) *out_at += moved;
+    return put;
 }
-WINAPK_GUEST_ABI int64_t g_copy_file_range() {
-    static std::atomic<bool> said{false};
-    say_once(said, "copy_file_range()", "not supported; the call fails with ENOSYS");
-    return *guest_errno() = kENOSYS, -1;
+WINAPK_GUEST_ABI int64_t g_tee(int in, int out, size_t n, unsigned flags) {
+    if (!fd_is_pipe(in) || !fd_is_pipe(out)) return *guest_errno() = kEINVAL, -1;
+    if (n == 0) return 0;
+    std::vector<char> buf(std::min(n, kPipeSize));
+    const int64_t got = fd_pipe_peek(in, buf.data(), buf.size(), !(flags & kSpliceNonblock));
+    return got <= 0 ? got : g_write(out, buf.data(), static_cast<size_t>(got));
+}
+WINAPK_GUEST_ABI int64_t g_vmsplice(int fd, const GuestIovec* iov, size_t count, unsigned) {
+    if (!fd_is_pipe(fd)) return *guest_errno() = kEBADF, -1;
+    char byte;
+    if (fd_pipe_peek(fd, &byte, 1, false) >= 0 || *guest_errno() != kEBADF) {
+        return g_readv(fd, iov, static_cast<int>(count));
+    }
+    return g_writev(fd, iov, static_cast<int>(count));
+}
+// copy_file_range, between regular files (its flags are for later use: 0).
+WINAPK_GUEST_ABI int64_t g_copy_file_range(int in, int64_t* in_at, int out, int64_t* out_at, size_t n, unsigned flags) {
+    if (flags || fd_object(in) || fd_object(out)) return *guest_errno() = kEINVAL, -1;
+    std::vector<char> buf(std::min<size_t>(n, 1 << 20));
+    size_t done = 0;
+    while (done < n) {
+        const size_t want = std::min(n - done, buf.size());
+        const int64_t got = in_at ? g_pread(in, buf.data(), want, *in_at) : g_read(in, buf.data(), want);
+        if (got < 0) return done ? static_cast<int64_t>(done) : -1;
+        if (got == 0) break;
+        const int64_t put = out_at ? g_pwrite(out, buf.data(), static_cast<size_t>(got), *out_at)
+                                   : g_write(out, buf.data(), static_cast<size_t>(got));
+        const int64_t moved = std::max<int64_t>(put, 0);
+        if (in_at) *in_at += moved;
+        else if (moved < got) g_lseek(in, moved - got, SEEK_CUR);
+        if (out_at) *out_at += moved;
+        done += static_cast<size_t>(moved);
+        if (moved < got) return done ? static_cast<int64_t>(done) : -1;
+    }
+    return static_cast<int64_t>(done);
 }
 
 WINAPK_GUEST_ABI int g_truncate(const char* path, int64_t len) {
@@ -3150,26 +3473,6 @@ WINAPK_GUEST_ABI int g_openpty() {
              "the app asked for a pseudo-terminal, which Win.apk does not have; the call fails with ENOENT");
     return *guest_errno() = kENOENT, -1;
 }
-
-// ---- nftw, glob ---------------------------------------------------------------------------
-// TODO(nftw): ftw and nftw over the fts walk above (the callback gets Bionic's struct stat and FTW).
-WINAPK_GUEST_ABI int g_nftw() {
-    static std::atomic<bool> said{false};
-    say_once(said, "ftw()/nftw()", "not implemented; the walk fails with ENOSYS and visits nothing");
-    return *guest_errno() = kENOSYS, -1;
-}
-// TODO(glob): glob over opendir and fnmatch. GLOB_NOSYS (-4) is <glob.h>'s "not supported"; the
-// result is left empty (gl_pathc, and gl_pathv at offset 32) unless the caller appends to one.
-WINAPK_GUEST_ABI int g_glob(const char*, int flags, void*, void* result) {
-    static std::atomic<bool> said{false};
-    say_once(said, "glob()", "not implemented; the call fails with GLOB_NOSYS");
-    if (result && !(flags & 0x0001)) {  // GLOB_APPEND
-        std::memset(result, 0, sizeof(size_t));
-        std::memset(static_cast<char*>(result) + 32, 0, sizeof(char**));
-    }
-    return -4;
-}
-WINAPK_GUEST_ABI void g_globfree(void*) {}
 
 WINAPK_GUEST_ABI int g_getchar() { return std::fgetc(stdin); }
 
@@ -3263,8 +3566,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("sendfile", g_sendfile),
     WINAPK_SHIM("sendfile64", g_sendfile),
     WINAPK_SHIM("splice", g_splice),
-    WINAPK_SHIM("tee", g_splice),
-    WINAPK_SHIM("vmsplice", g_splice),
+    WINAPK_SHIM("tee", g_tee),
+    WINAPK_SHIM("vmsplice", g_vmsplice),
     WINAPK_SHIM("copy_file_range", g_copy_file_range),
     WINAPK_SHIM("__readlinkat_chk", g_readlinkat_chk),
     WINAPK_SHIM("__getcwd_chk", g_getcwd_chk),
@@ -3284,12 +3587,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("forkpty", g_openpty),
     WINAPK_SHIM("posix_openpt", g_openpty),
     WINAPK_SHIM("getpt", g_openpty),
-    WINAPK_SHIM("ftw", g_nftw),
-    WINAPK_SHIM("ftw64", g_nftw),
+    WINAPK_SHIM("ftw", g_ftw),
+    WINAPK_SHIM("ftw64", g_ftw),
     WINAPK_SHIM("nftw", g_nftw),
     WINAPK_SHIM("nftw64", g_nftw),
-    WINAPK_SHIM("glob", g_glob),
-    WINAPK_SHIM("globfree", g_globfree),
     WINAPK_SHIM("dup", g_dup),
     WINAPK_SHIM("dup2", g_dup2),
     WINAPK_SHIM("dup3", g_dup3),
@@ -3540,6 +3841,10 @@ int open_proc_auxv(bool arm64) {
 
 void* fts_open_with_stat(char* const* argv, int options, void* compar, FtsStatFill fill) {
     return bionic::fts_open_impl(argv, options, reinterpret_cast<bionic::GuestFtsCompar>(compar), fill);
+}
+int ftw_with_stat(const char* path, void* ftw_fn, void* nftw_fn, int nfds, int flags, FtsStatFill fill) {
+    return bionic::do_nftw(path, reinterpret_cast<bionic::GuestFtwFn>(ftw_fn),
+                           reinterpret_cast<bionic::GuestNftwFn>(nftw_fn), nfds, flags, fill);
 }
 
 }  // namespace winapk

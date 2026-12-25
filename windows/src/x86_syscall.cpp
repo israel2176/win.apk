@@ -86,12 +86,14 @@ constexpr LibcCall kLibcCalls[] = {
     {263, "unlinkat", false},     {264, "renameat", false},      {265, "linkat", false},
     {266, "symlinkat", false},    {267, "readlinkat", true},     {268, "fchmodat", false},
     {269, "faccessat", false},    {271, "ppoll", false},         {280, "utimensat", false},
+    {275, "splice", true},        {276, "tee", true},           {278, "vmsplice", true},
     {281, "epoll_pwait", false},  {283, "timerfd_create", false},
     {285, "fallocate", false},    {286, "timerfd_settime", false}, {287, "timerfd_gettime", false},
-    {288, "accept4", false},      {290, "eventfd", false},       {291, "epoll_create1", false},
+    {288, "accept4", false},      {289, "signalfd4", false},    {290, "eventfd", false},
+    {291, "epoll_create1", false},
     {292, "dup3", false},         {293, "pipe2", false},         {294, "inotify_init1", false},
     {299, "recvmmsg", false},     {302, "prlimit", false},       {307, "sendmmsg", false},
-    {319, "memfd_create", false}, {325, "mlock2", false},
+    {319, "memfd_create", false}, {325, "mlock2", false},       {326, "copy_file_range", true},
 };
 
 // The numbers the shim's own syscall() answers before it asks other_syscall (misc.cpp).

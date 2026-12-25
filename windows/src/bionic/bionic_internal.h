@@ -61,6 +61,7 @@ ShimTable socket_symbols();   // socket.cpp: BSD sockets on Winsock, getaddrinfo
 ShimTable looper_symbols();   // looper.cpp: the NDK's ALooper
 ShimTable process_symbols();  // process.cpp: posix_spawn, the exec family, waitpid on child processes
 ShimTable locale_symbols();   // locale.cpp: <locale.h>, UTF-8 conversion, <wctype.h>, more <wchar.h>
+ShimTable inotify_symbols();  // inotify.cpp: watching directories and files for changes
 ShimTable derived_symbols();  // derived.cpp: the calls Bionic makes out of other calls (warn, sighold, lockf, ...)
 ShimTable zlib_symbols();     // zlib.cpp: libz.so, on the host's zlib
 void* icu_resolve(const char* name);  // icu.cpp: libicuuc.so and libicui18n.so, on Windows' icu.dll, loaded when asked
@@ -122,6 +123,17 @@ int signal_send(uint32_t tid, int sig, const SignalInfo* info = nullptr);
 // The same to the whole process: to thread `first` unless it blocks the signal, else to one that
 // waits for it or does not block it; with none, it stays pending until a thread unblocks it.
 int signal_send_process(int sig, const SignalInfo* info, uint32_t first);
+// What a signalfd reads (fd.cpp): the signals of `set` pending for the calling thread or the process,
+// and the lowest of them taken, as sigwait takes one (0 when there is none). A signal that becomes
+// pending calls fd_notify() once a signalfd was made.
+struct TakenSignal {
+    int sig;
+    int32_t code, pid, uid, timer, overrun;
+    uint64_t value;
+};
+uint64_t signals_pending(uint64_t set);
+int signal_take(uint64_t set, TakenSignal* out);
+void signal_fds_exist();
 // timers.cpp: a POSIX timer's signal is being delivered (or was ignored). Returns how many more
 // times the timer expired since it was sent.
 int timer_signal_taken(int timer);
@@ -297,6 +309,17 @@ int fd_dup(int fd, int to);  // to < 0: lowest free number
 bool fd_is_host_std(int fd);
 // Something became readable/writable: wakes poll, select and epoll_wait.
 void fd_notify();
+// A blocking read's wait in another module (inotify.cpp): take fd_generation(), look, then sleep until
+// the next fd_notify(). False when a signal interrupted it (errno is EINTR).
+uint32_t fd_generation();
+bool fd_wait(uint32_t seen);
+// A pipe's or a FIFO's reading end, for splice and tee (stdio.cpp): whether `fd` is one, and up to `n`
+// bytes copied out of it without taking them, waiting for the first as a read does.
+bool fd_is_pipe(int fd);
+int64_t fd_pipe_peek(int fd, void* buf, size_t n, bool wait);
+// inotify.cpp: whether the app's native code watches files, and that a file it wrote to was closed.
+bool inotify_in_use();
+void inotify_closed(const std::wstring& host_path);
 // poll(2) over guest descriptors, for other modules (looper.cpp).
 struct PollFd {
     int fd;

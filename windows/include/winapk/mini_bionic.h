@@ -57,6 +57,11 @@ int open_proc_auxv(bool arm64);
 // is the caller's comparator, callable as a System V function.
 using FtsStatFill = void (*)(const void* x86_64_stat, void* out);
 void* fts_open_with_stat(char* const* argv, int options, void* compar, FtsStatFill fill);
+// ftw (`nftw_fn` null) and nftw for the same caller; the callback is callable as a System V function.
+int ftw_with_stat(const char* path, void* ftw_fn, void* nftw_fn, int nfds, int flags, FtsStatFill fill);
+// glob for it: `result` is a glob_t whose functions are callable as System V ones, and `mode_at` where
+// its struct stat keeps st_mode.
+int glob_with_stat(const char* pattern, int flags, void* errfunc, void* result, size_t mode_at);
 
 // The guest's system properties (__system_property_get). The Java framework
 // pushes its values here (NativeCocoa.setSystemProperty); null erases.

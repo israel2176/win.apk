@@ -2726,7 +2726,6 @@ int posix_spawn(int*, const char*, const void*, const void*, char* const[], char
 int execv(const char*, char* const[]);
 int wait4(int, int*, int, void*);
 int openpty(int*, int*, char*, const void*, const void*);
-int inotify_init1(int);
 void* iconv_open(const char*, const char*);
 size_t iconv(void*, char**, size_t*, char**, size_t*);
 int iconv_close(void*);
@@ -2809,6 +2808,328 @@ static void test_flock(const char* dir) {
                                                                   flock(b, 2 | 4) == 0,
           0);
     close(b);
+}
+
+// AF_UNIX sockets by name: a path of the app's and an abstract name, as Android has them. Windows'
+// AF_UNIX underneath (Windows 10 1803); Wine 9 has none, and socket() says so.
+int getpeername(int, void*, unsigned*);
+struct sockaddr_un { unsigned short family; char path[108]; };
+static void meet(const char* what, const struct sockaddr_un* a, unsigned len) {
+    char text[96], b[8] = {0};
+    const int l = socket(1, 1, 0), c = socket(1, 1, 0);
+    snprintf(text, sizeof text, "AF_UNIX: %s: bind, listen, connect", what);
+    const int up = bind(l, a, len) == 0 && listen(l, 4) == 0 && connect(c, a, len) == 0;
+    check(text, up, up ? 0 : strerror(*__errno()));
+    struct sockaddr_un from;
+    unsigned n = sizeof from;
+    const int s = accept(l, &from, &n);
+    snprintf(text, sizeof text, "AF_UNIX: %s: bytes, and who connected has no name", what);
+    check(text, s >= 0 && n == 2 && from.family == 1 && write(c, "unix", 4) == 4 && read(s, b, 8) == 4 && !strcmp(b, "unix"), 0);
+    n = sizeof from;
+    snprintf(text, sizeof text, "AF_UNIX: %s: the names as given", what);
+    check(text, getpeername(c, &from, &n) == 0 && n >= 3 && !memcmp(from.path, a->path, len - 2 < 20 ? len - 2 : 20) &&
+                    (n = sizeof from, getsockname(s, &from, &n)) == 0 && !memcmp(from.path, a->path, 12), 0);
+    unsigned cred[3] = {0};
+    n = sizeof cred;
+    snprintf(text, sizeof text, "AF_UNIX: %s: SO_PEERCRED", what);
+    check(text, getsockopt(s, 1, 17, cred, &n) == 0 && n == 12 && cred[0] == (unsigned)getpid(), 0);
+    const int second = socket(1, 1, 0);
+    snprintf(text, sizeof text, "AF_UNIX: %s: a name in use is EADDRINUSE", what);
+    check(text, bind(second, a, len) == -1 && *__errno() == 98, 0);
+    close(second), close(s), close(c), close(l);
+}
+static void test_unix_sockets(void) {
+    const int probe = socket(1, 1, 0);
+    if (probe < 0) {
+        printf("  [SKIP] AF_UNIX: this system has none (errno %d)\n", *__errno());
+        return;
+    }
+    struct sockaddr_un a = {1, "/data/local/tmp/meet.sock"};
+    check("AF_UNIX: nobody there is ENOENT", connect(probe, &a, sizeof a) == -1 && *__errno() == 2, 0);
+    mkdir("/data", 0700), mkdir("/data/local", 0700), mkdir("/data/local/tmp", 0700);
+    unlink(a.path);
+    meet("a path", &a, sizeof a);
+    unlink(a.path);
+    struct sockaddr_un b = {1, "\0winapk.test.name"};
+    check("AF_UNIX: an abstract name nobody has is ECONNREFUSED", connect(probe, &b, 20) == -1 && *__errno() == 111, 0);
+    meet("an abstract name", &b, 20);
+    meet("the same one again, once let go", &b, 20);
+    close(probe);
+}
+
+// fcntl's record locks within one process: its descriptors never meet, a wrong mode is EBADF. Another
+// process's are bionic_locks_other's, below, which bionic_test.cpp runs in one.
+ssize_t pread(int, void*, size_t, off_t);
+struct flock { short l_type, l_whence; long l_start, l_len; int l_pid; };
+static int record_lock(int fd, int cmd, int type, long start, long len, struct flock* out) {
+    struct flock l;
+    memset(&l, 0, sizeof l);
+    l.l_type = (short)type;
+    l.l_start = start;
+    l.l_len = len;
+    const int r = fcntl(fd, cmd, &l);
+    if (out) *out = l;
+    return r;
+}
+enum { GETLK = 5, SETLK = 6, SETLKW = 7, RD = 0, WR = 1, UN = 2 };
+static void test_record_locks(const char* dir) {
+    char path[512], buf[8] = {0};
+    snprintf(path, sizeof path, "%s/record.lock", dir);
+    int a = open(path, 01102, 0600), b = open(path, 02, 0), ro = open(path, 0, 0);
+    struct flock l;
+    check("fcntl locks: the files open", a >= 0 && b >= 0 && ro >= 0 && write(a, "locked!", 7) == 7, 0);
+    check("fcntl locks: one process's descriptors never meet",
+          record_lock(a, SETLK, WR, 0, 0, 0) == 0 && record_lock(b, SETLK, WR, 0, 10, 0) == 0 &&
+              record_lock(b, GETLK, WR, 0, 0, &l) == 0 && l.l_type == UN, 0);
+    check("fcntl locks: the bytes under one are read and written as before",
+          pread(ro, buf, 7, 0) == 7 && !memcmp(buf, "locked!", 7) && write(b, "L", 1) == 1, 0);
+    check("fcntl locks: a write lock wants a descriptor open for writing",
+          record_lock(ro, SETLK, WR, 0, 1, 0) == -1 && *__errno() == 9 && record_lock(ro, SETLK, RD, 0, 1, 0) == 0, 0);
+    check("fcntl locks: a range before the file is EINVAL",
+          record_lock(a, SETLK, WR, -1, 1, 0) == -1 && *__errno() == 22, 0);
+    check("fcntl locks: flock on the same file is another kind", flock(a, 2 | 4) == 0 && flock(a, 8) == 0, 0);
+    close(ro);
+    close(b);
+    close(a);
+}
+
+// Run by bionic_test.cpp: `step` 0-3 in the test's own process, 10-13 in a child of it, on one file.
+EXPORT int bionic_record_locks(const char* path, int step) {
+    static int fd = -1;
+    struct flock l;
+    if (fd < 0) fd = open(path, 0102, 0600);  // O_RDWR | O_CREAT
+    failures = 0;
+    switch (step) {
+        case 0:  // bytes 100-109 to write, but for 104; 200-299 to read
+            check("another process: the first one's locks",
+                  record_lock(fd, SETLK, WR, 100, 10, 0) == 0 && record_lock(fd, SETLK, UN, 104, 1, 0) == 0 &&
+                      record_lock(fd, SETLK, RD, 200, 100, 0) == 0, 0);
+            break;
+        case 10:
+            check("another process: a locked range is EAGAIN",
+                  record_lock(fd, SETLK, WR, 90, 20, 0) == -1 && *__errno() == 11 &&
+                      record_lock(fd, SETLK, RD, 109, 1, 0) == -1 && *__errno() == 11, 0);
+            check("another process: F_GETLK says so, and by which mode",
+                  record_lock(fd, GETLK, RD, 100, 1, &l) == 0 && l.l_type == WR &&
+                      record_lock(fd, GETLK, WR, 250, 0, &l) == 0 && l.l_type == RD &&
+                      record_lock(fd, GETLK, RD, 250, 0, &l) == 0 && l.l_type == UN, 0);
+            check("another process: the byte unlocked in the middle, one past the end, a shared read",
+                  record_lock(fd, SETLK, WR, 104, 1, 0) == 0 && record_lock(fd, SETLK, WR, 110, 1, 0) == 0 &&
+                      record_lock(fd, SETLK, RD, 299, 1, 0) == 0, 0);
+            break;
+        case 1:
+            check("the first process: what the other took is its",
+                  record_lock(fd, SETLK, WR, 104, 1, 0) == -1 && *__errno() == 11 &&
+                      record_lock(fd, SETLK, WR, 200, 100, 0) == -1 && *__errno() == 11 &&
+                      record_lock(fd, SETLK, WR, 200, 99, 0) == 0, 0);
+            break;
+        case 11:  // the other process lets go while this waits
+            check("another process: F_SETLKW waits for the lock", record_lock(fd, SETLKW, WR, 100, 4, 0) == 0, 0);
+            break;
+        case 2: {  // any descriptor's close drops them all
+            const int again = open(path, 0, 0);
+            check("the first process: a close of another descriptor lets go", again >= 0 && close(again) == 0, 0);
+            break;
+        }
+        case 3:
+            check("the first process: the other's end lets go of its locks",
+                  record_lock(fd, SETLK, WR, 0, 0, 0) == 0 && close(fd) == 0, 0);
+            break;
+    }
+    return failures;
+}
+
+// inotify over real files: create, write, rename, delete, a directory, one file alone, and the watch's end.
+struct inotify_event { int wd; unsigned mask, cookie, len; char name[]; };
+int inotify_init1(int);
+int inotify_add_watch(int, const char*, unsigned);
+int inotify_rm_watch(int, int);
+int rmdir(const char*);
+int rename(const char*, const char*);
+static char watch_buf[8192];
+static ssize_t watch_have, watch_at;
+// The next event whose mask has one of `want`, skipping others; 0 after 3 s without one.
+static struct inotify_event* next_event(int fd, unsigned want) {
+    for (int waits = 0; waits < 30;) {
+        if (watch_at >= watch_have) {
+            struct pollfd p = {fd, 1, 0};
+            if (poll(&p, 1, 100) == 0) {
+                ++waits;
+                continue;
+            }
+            watch_have = read(fd, watch_buf, sizeof watch_buf);
+            watch_at = 0;
+            if (watch_have <= 0) return 0;
+        }
+        struct inotify_event* e = (struct inotify_event*)(watch_buf + watch_at);
+        watch_at += 16 + e->len;
+        if (e->mask & want) return e;
+    }
+    return 0;
+}
+static void test_inotify(const char* dir) {
+    char folder[512], path[512], other[512], sub[512];
+    snprintf(folder, sizeof folder, "%s/watched", dir);
+    snprintf(path, sizeof path, "%s/a.txt", folder);
+    snprintf(other, sizeof other, "%s/b.txt", folder);
+    snprintf(sub, sizeof sub, "%s/sub", folder);
+    mkdir(folder, 0700);
+    unlink(path), unlink(other), rmdir(sub);
+    const int fd = inotify_init1(04000);  // IN_NONBLOCK
+    check("inotify: a flag it does not know is EINVAL", inotify_init1(1) == -1 && *__errno() == 22, 0);
+    check("inotify: nothing yet is EAGAIN", fd > 2 && read(fd, watch_buf, sizeof watch_buf) == -1 && *__errno() == 11, 0);
+    check("inotify: no such file is ENOENT", inotify_add_watch(fd, "/no/such", 0xfff) == -1 && *__errno() == 2, 0);
+    const int wd = inotify_add_watch(fd, folder, 0xfff);
+    check("inotify: a watch, and the same one again", wd > 0 && inotify_add_watch(fd, folder, 0xfff) == wd, 0);
+    int f = open(path, 0101, 0600);
+    struct inotify_event* e = next_event(fd, 0x100);
+    check("inotify: IN_CREATE with the name", e && e->wd == wd && !strcmp(e->name, "a.txt") && e->len % 16 == 0, 0);
+    check("inotify: a written file is closed", write(f, "x", 1) == 1 && close(f) == 0, 0);
+    e = next_event(fd, 0x8);
+    check("inotify: IN_CLOSE_WRITE", e && !strcmp(e->name, "a.txt"), 0);
+    rename(path, other);
+    e = next_event(fd, 0x40);
+    const unsigned cookie = e ? e->cookie : 0;
+    check("inotify: IN_MOVED_FROM", e && !strcmp(e->name, "a.txt") && cookie, 0);
+    e = next_event(fd, 0x80);
+    check("inotify: IN_MOVED_TO with its cookie", e && !strcmp(e->name, "b.txt") && e->cookie == cookie, 0);
+    const int alone = inotify_add_watch(fd, other, 0x2 | 0x400);
+    f = open(other, 02001, 0);  // O_WRONLY | O_APPEND
+    write(f, "more", 4);
+    close(f);
+    do e = next_event(fd, 0x2);
+    while (e && e->wd != alone);
+    check("inotify: IN_MODIFY of a watched file, with no name", alone > wd && e && e->len == 0, 0);
+    unlink(other);
+    int self = 0, ignored = 0, deleted = 0;
+    while ((!self || !ignored || !deleted) && (e = next_event(fd, 0x8600))) {
+        if (e->wd == alone && (e->mask & 0x400)) self = 1;
+        if (e->wd == alone && (e->mask & 0x8000)) ignored = self;
+        if (e->wd == wd && (e->mask & 0x200)) deleted = !strcmp(e->name, "b.txt");
+    }
+    check("inotify: IN_DELETE, and IN_DELETE_SELF then IN_IGNORED", self && ignored && deleted, 0);
+    check("inotify: the ended watch is gone", inotify_rm_watch(fd, alone) == -1 && *__errno() == 22, 0);
+    mkdir(sub, 0700);
+    e = next_event(fd, 0x100);
+    check("inotify: a directory has IN_ISDIR", e && (e->mask & 0x40000000) && !strcmp(e->name, "sub"), 0);
+    rmdir(sub);
+    e = next_event(fd, 0x200);
+    check("inotify: a deleted one too", e && (e->mask & 0x40000000) && !strcmp(e->name, "sub"), 0);
+    check("inotify: inotify_rm_watch", inotify_rm_watch(fd, wd) == 0 && (e = next_event(fd, 0x8000)) && e->wd == wd, 0);
+    inotify_add_watch(fd, folder, 0x100);
+    check("inotify: close with a watch on", close(fd) == 0, 0);
+    rmdir(folder);
+}
+
+// signalfd: a blocked signal, the thread's and the process's, read as an event; poll on it.
+int signalfd(int, const unsigned long*, int);
+static void* kill_later(void* unused) {
+    usleep(60000);
+    kill(getpid(), 12);
+    return unused;
+}
+static void test_signalfd(void) {
+    const unsigned long set = 1ul << 9 | 1ul << 11;  // SIGUSR1, SIGUSR2
+    unsigned long old = 0;
+    unsigned info[64] = {0};
+    sigprocmask(0, &set, &old);
+    const int fd = signalfd(-1, &set, 04000);
+    struct pollfd p = {fd, 1, 0};
+    check("signalfd: none waits", fd > 2 && poll(&p, 1, 0) == 0 && read(fd, info, 128) == -1 && *__errno() == 11, 0);
+    check("signalfd: a buffer too small is EINVAL", read(fd, info, 127) == -1 && *__errno() == 22, 0);
+    raise(10);
+    sigqueue(getpid(), 12, 77);
+    check("signalfd: two signals, the lower one first, with their values",
+          poll(&p, 1, 1000) == 1 && read(fd, info, 256) == 256 && info[0] == 10 && info[32] == 12 &&
+              (int)info[34] == -1 && info[35] == (unsigned)getpid() && info[43] == 77 && poll(&p, 1, 0) == 0, 0);
+    pthread_t t;
+    pthread_create(&t, 0, kill_later, 0);
+    check("signalfd: kill() ends the poll", poll(&p, 1, 5000) == 1 && read(fd, info, 128) == 128 && info[0] == 12, 0);
+    pthread_join(t, 0);
+    check("signalfd: a descriptor that is not one is EINVAL", signalfd(-1, &set, 1) == -1 && *__errno() == 22, 0);
+    close(fd);
+    sigprocmask(2, &old, 0);
+}
+
+// splice, tee, vmsplice and copy_file_range move the bytes; what a full pipe did not take stays.
+ssize_t splice(int, off_t*, int, off_t*, size_t, unsigned);
+ssize_t tee(int, int, size_t, unsigned);
+ssize_t vmsplice(int, const struct iovec*, size_t, unsigned);
+ssize_t copy_file_range(int, off_t*, int, off_t*, size_t, unsigned);
+static void test_splice(const char* dir) {
+    char path[512], other[512], buf[64] = {0};
+    int a[2], b[2];
+    snprintf(path, sizeof path, "%s/splice_a", dir);
+    snprintf(other, sizeof other, "%s/splice_b", dir);
+    int in = open(path, 01102, 0600), out = open(other, 01102, 0600);
+    pipe(a), pipe(b);
+    write(in, "0123456789", 10);
+    off_t at = 2, to = 4;
+    check("splice: a file's bytes to a pipe from an offset", splice(in, &at, a[1], 0, 5, 0) == 5 && at == 7, 0);
+    check("tee: copied to another pipe, and still there",
+          tee(a[0], b[1], 64, 0) == 5 && read(b[0], buf, 64) == 5 && !memcmp(buf, "23456", 5), 0);
+    check("splice: the pipe's to a file at an offset",
+          splice(a[0], 0, out, &to, 64, 0) == 5 && to == 9 && pread(out, buf, 64, 0) == 9 && !memcmp(buf + 4, "23456", 5), 0);
+    check("splice: an empty pipe with SPLICE_F_NONBLOCK is EAGAIN",
+          splice(a[0], 0, out, 0, 64, 2) == -1 && *__errno() == 11, 0);
+    check("splice: no pipe is EINVAL, an offset of a pipe ESPIPE",
+          splice(in, 0, out, 0, 1, 0) == -1 && *__errno() == 22 && splice(in, 0, a[1], &at, 1, 0) == -1 && *__errno() == 29, 0);
+    struct iovec v[2] = {{"hello ", 6}, {"world", 5}};
+    check("vmsplice: memory to a pipe", vmsplice(a[1], v, 2, 0) == 11 && read(a[0], buf, 64) == 11 &&
+                                            !memcmp(buf, "hello world", 11), 0);
+    at = 1, to = 0;
+    check("copy_file_range", copy_file_range(in, &at, out, &to, 100, 0) == 9 && at == 10 && to == 9 &&
+                                 pread(out, buf, 64, 0) == 9 && !memcmp(buf, "123456789", 9), 0);
+    close(a[0]), close(a[1]), close(b[0]), close(b[1]), close(in), close(out);
+}
+
+// glob and nftw over real directories (Bionic's own tests, bionictests/, have the rest).
+typedef struct { size_t gl_pathc, gl_matchc, gl_offs; int gl_flags; char** gl_pathv; void* gl_functions[6]; } glob_t;
+int glob(const char*, int, int (*)(const char*, int), glob_t*);
+void globfree(glob_t*);
+struct FTW { int base, level; };
+int nftw(const char*, int (*)(const char*, const struct stat*, int, struct FTW*), int, int);
+static int walk_files, walk_dirs, walk_deep, walk_stop;
+static int walked(const char* path, const struct stat* st, int kind, struct FTW* at) {
+    if (kind == 0 && st->mode >> 12 == 010 && !strcmp(path + at->base, "x1.txt")) ++walk_files;
+    if (kind == 3) ++walk_dirs;  // FTW_DP
+    if (at->level > walk_deep) walk_deep = at->level;
+    return walk_stop;
+}
+static void test_glob_and_nftw(const char* host_dir) {
+    char path[512], want[512], dir[400];
+    // A pattern's backslash quotes what follows it: the host's path with Android's separators.
+    snprintf(dir, sizeof dir, "%s", host_dir);
+    for (char* p = dir; *p; ++p)
+        if (*p == '\\') *p = '/';
+    const char* names[] = {"globbed/x1.txt", "globbed/x2.txt", "globbed/.x3.txt", "globbed/deep/x1.txt"};
+    snprintf(path, sizeof path, "%s/globbed", dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/globbed/deep", dir);
+    mkdir(path, 0700);
+    for (int i = 0; i < 4; ++i) {
+        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        close(open(path, 0101, 0600));
+    }
+    glob_t g;
+    memset(&g, 0, sizeof g);
+    snprintf(path, sizeof path, "%s/globbed/x?.txt", dir);
+    snprintf(want, sizeof want, "%s/globbed/x1.txt", dir);
+    check("glob: x?.txt, sorted", glob(path, 0, 0, &g) == 0 && g.gl_pathc == 2 && !strcmp(g.gl_pathv[0], want) &&
+                                       !g.gl_pathv[2], 0);
+    globfree(&g);
+    snprintf(path, sizeof path, "%s/globbed/{*/x[!2].txt,x2*}", dir);
+    check("glob: GLOB_BRACE, a pattern over directories",
+          glob(path, 0x80, 0, &g) == 0 && g.gl_pathc == 2 && strstr(g.gl_pathv[0], "deep/x1.txt") &&
+              strstr(g.gl_pathv[1], "globbed/x2.txt"), 0);
+    globfree(&g);
+    check("glob: nothing is GLOB_NOMATCH", glob("/no/such*", 0, 0, &g) == -3 && g.gl_pathc == 0, 0);
+    snprintf(path, sizeof path, "%s/globbed", dir);
+    check("nftw: FTW_DEPTH, both files and both directories",
+          nftw(path, walked, 8, 4) == 0 && walk_files == 2 && walk_dirs == 2 && walk_deep == 2, 0);
+    walk_stop = 42;
+    check("nftw: the callback's answer ends it", nftw(path, walked, 8, 0) == 42, 0);
+    check("nftw: no such directory is ENOENT", nftw("/no/such", walked, 8, 0) == -1 && *__errno() == 2, 0);
 }
 
 // A file's mode and owner, as Windows can keep them: owner-write is the read-only attribute
@@ -2996,7 +3317,6 @@ static void test_missing_forms(const char* dir) {
     check("wait4 has no child: ECHILD", wait4(-1, 0, 0, 0) == -1 && *__errno() == 10, 0);
     int master = 0, slave = 0;
     check("openpty: ENOENT, there is no /dev/ptmx", openpty(&master, &slave, 0, 0, 0) == -1 && *__errno() == 2, 0);
-    check("inotify_init1 fails with ENOSYS, not descriptor 0", inotify_init1(0) == -1 && *__errno() == 38, 0);
     // iconv as Bionic's: the Unicode encodings and ASCII; another encoding is EINVAL, not descriptor 0.
     check("iconv_open of an encoding Bionic lacks: (iconv_t)-1 and EINVAL",
           iconv_open("UTF-8", "EUC-JP") == (void*)-1 && *__errno() == 22, 0);
@@ -3721,6 +4041,12 @@ EXPORT int bionic_test(const char* dir) {
     test_derived_calls(dir);
     test_file_modes(dir);
     test_flock(dir);
+    test_record_locks(dir);
+    test_unix_sockets();
+    test_inotify(dir);
+    test_signalfd();
+    test_splice(dir);
+    test_glob_and_nftw(dir);
     test_popular_imports(dir);
     test_fenv_and_stack_guard();
     return failures;
