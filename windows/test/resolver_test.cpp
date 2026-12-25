@@ -1,5 +1,5 @@
-// resolver_test.cpp -- <resolv.h>, <arpa/nameser.h> and android_res_* as guest code calls them (src/bionic/resolver.cpp,
-// System V), against a name server of the test's own on the loopback address.
+// resolver_test.cpp -- <resolv.h>, <arpa/nameser.h> and android_res_* as guest code calls them (System V,
+// src/bionic/resolver.cpp), against a name server of the test's own on the loopback address.
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -132,7 +132,8 @@ void names() {
     const auto error = shim<Errno>("__errno");
     uint8_t wire[256];
     char text[1025];
-    check("pton: a name", pton("www.Example.com", wire, sizeof wire) == 0 && !std::memcmp(wire, "\3www\7Example\3com", 17));
+    check("pton: a name",
+          pton("www.Example.com", wire, sizeof wire) == 0 && !std::memcmp(wire, "\3www\7Example\3com", 17));
     check("pton: one that ends in a dot", pton("a.b.", wire, sizeof wire) == 1 && !std::memcmp(wire, "\1a\1b", 5));
     check("pton: the root", pton(".", wire, sizeof wire) == 1 && wire[0] == 0);
     check("pton and ntop: escapes", pton("a\\.b\\001c.x", wire, sizeof wire) == 0 && wire[0] == 5 && wire[4] == 1 &&
@@ -194,7 +195,8 @@ void queries() {
     const int n = query("_xmpp._tcp.example.org", 1, 33, a.data(), size);
     check("res_query: an answer", n > 0);
     check("ns_initparse", n > 0 && parse(a.data(), n, &m) == 0 && m.counts[0] == 1 && m.counts[1] == 1);
-    check("ns_msg_getflag: a response, asked with recursion, no error", flag(m, 0) == 1 && flag(m, 4) == 1 && flag(m, 9) == 0);
+    check("ns_msg_getflag: a response, asked with recursion, no error",
+          flag(m, 0) == 1 && flag(m, 4) == 1 && flag(m, 9) == 0);
     const auto arm64 = reinterpret_cast<GUEST int (*)(const Msg*, int)>(winapk::arm64::abi_override("ns_msg_getflag"));
     check("ns_msg_getflag of an arm64 guest", arm64 && arm64(&m, 0) == 1 && arm64(&m, 3) == 0);
     check("ns_parserr: the SRV record", record(&m, 1, 0, &r) == 0 && r.type == 33 && r.ttl == 300 && r.length == 13 &&

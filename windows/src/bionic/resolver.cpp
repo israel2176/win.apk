@@ -701,7 +701,8 @@ bool ask_tcp(const sockaddr_storage& server, const std::vector<uint8_t>& query, 
               static_cast<int>(framed.size());
     const auto take = [&](uint8_t* to, size_t n) {
         while (n > 0) {
-            const int got = wait_for(s, false, ms) ? ::recv(s, reinterpret_cast<char*>(to), static_cast<int>(n), 0) : -1;
+            const int got =
+                wait_for(s, false, ms) ? ::recv(s, reinterpret_cast<char*>(to), static_cast<int>(n), 0) : -1;
             if (got <= 0) return false;
             to += got, n -= static_cast<size_t>(got);
         }
