@@ -535,67 +535,25 @@ public final class Manifest {
     /** AOSP's parse of the file (AospManifest), null when there is none. */
     private AospManifest aosp;
 
-    /** The application's record as the system server makes it for these flags from AOSP's parse
-     *  (AospManifest.applicationInfo), or null when there is no AOSP parse of this file: the
-     *  caller then fills one from this manifest. */
-    public android.content.pm.ApplicationInfo applicationInfo(long flags, int enabledSetting) {
-        if (aosp == null) return null;
-        try {
-            return aosp.applicationInfo(flags, enabledSetting);
-        } catch (Throwable t) {
-            if (!aospAppInfoFailed) {
-                aospAppInfoFailed = true;
-                NativeLog.w("Win.apk.AospManifest", "no AOSP application record of " + packageName + " (" + t + ")");
-            }
-            return null;
-        }
-    }
-    private boolean aospAppInfoFailed;
-
-    /** An activity's, alias' or receiver's record as the system server makes it for these flags from
-     *  AOSP's parse (AospManifest.activityInfo), owned by `application`, or null when there is no
-     *  AOSP parse of this file: the caller then fills one from the entry. */
-    public android.content.pm.ActivityInfo activityInfo(String className, long flags,
-                                                        android.content.pm.ApplicationInfo application) {
-        if (aosp == null) return null;
-        try {
-            return aosp.activityInfo(className, flags, application);
-        } catch (Throwable t) {
-            noAospRecord("activity", className, t);
-            return null;
-        }
+    /** The package's ApplicationInfo for these flags as AOSP makes it of its parse, before the
+     *  installation's part (paths, uid, installed); null when AOSP did not parse the file, and the
+     *  caller fills one from this model. The next three likewise, a component's with `app` as its
+     *  applicationInfo: an activity, alias or receiver; a service; a provider. */
+    public android.content.pm.ApplicationInfo applicationInfo(long flags) {
+        return aosp == null ? null : aosp.applicationInfo(flags);
     }
 
-    /** The same of a service (AospManifest.serviceInfo). */
-    public android.content.pm.ServiceInfo serviceInfo(String className, long flags,
-                                                      android.content.pm.ApplicationInfo application) {
-        if (aosp == null) return null;
-        try {
-            return aosp.serviceInfo(className, flags, application);
-        } catch (Throwable t) {
-            noAospRecord("service", className, t);
-            return null;
-        }
+    android.content.pm.ActivityInfo activityInfo(String name, long flags, android.content.pm.ApplicationInfo app) {
+        return aosp == null ? null : aosp.activityInfo(name, flags, app);
     }
 
-    /** The same of a provider (AospManifest.providerInfo). */
-    public android.content.pm.ProviderInfo providerInfo(String className, long flags,
-                                                        android.content.pm.ApplicationInfo application) {
-        if (aosp == null) return null;
-        try {
-            return aosp.providerInfo(className, flags, application);
-        } catch (Throwable t) {
-            noAospRecord("provider", className, t);
-            return null;
-        }
+    android.content.pm.ServiceInfo serviceInfo(String name, long flags, android.content.pm.ApplicationInfo app) {
+        return aosp == null ? null : aosp.serviceInfo(name, flags, app);
     }
 
-    private void noAospRecord(String kind, String className, Throwable t) {
-        if (aospComponentInfoFailed) return;
-        aospComponentInfoFailed = true;
-        NativeLog.w("Win.apk.AospManifest", "no AOSP " + kind + " record of " + className + " (" + t + ")");
+    android.content.pm.ProviderInfo providerInfo(String name, long flags, android.content.pm.ApplicationInfo app) {
+        return aosp == null ? null : aosp.providerInfo(name, flags, app);
     }
-    private boolean aospComponentInfoFailed;
 
     /** PackageInfo.permissions for these flags: every `<permission>` and `<permission-tree>` in
      *  order, each the record the system server's PackageInfoUtils makes of AOSP's parse (label,
@@ -1421,6 +1379,14 @@ public final class Manifest {
         return m;
     }
 
+    /** A class name as the manifest gives it, in full (AOSP's ParsingUtils.buildClassName): one that
+     *  starts with a dot, or has none, is the package's. Null and "" stay what they are. */
+    private static String className(String pkg, String name) {
+        if (name == null || name.isEmpty()) return name;
+        if (name.charAt(0) == '.') return pkg + name;
+        return name.indexOf('.') < 0 ? pkg + '.' + name : name;
+    }
+
     /** AOSP's parse of the file this thread is reading (AospManifest), null when there is none. */
     private static final ThreadLocal<AospManifest> AOSP = new ThreadLocal<>();
 
@@ -1612,16 +1578,12 @@ public final class Manifest {
         if (apps.getLength() > 0) {
             Element app = (Element) apps.item(0);
             appClass = app.getAttributeNS(ANDROID_NS, "name");
-            if (appClass != null && appClass.startsWith(".")) {
-                appClass = pkg + appClass;
-            }
+            appClass = className(pkg, appClass);
             // <application android:appComponentFactory="..."> -- the class
             // AOSP's LoadedApk instantiates and routes every component
             // construction through. Same relative-name rule as android:name.
             appComponentFactory = app.getAttributeNS(ANDROID_NS, "appComponentFactory");
-            if (appComponentFactory != null && appComponentFactory.startsWith(".")) {
-                appComponentFactory = pkg + appComponentFactory;
-            }
+            appComponentFactory = className(pkg, appComponentFactory);
             if (appComponentFactory != null && appComponentFactory.isEmpty()) {
                 appComponentFactory = null;
             }
@@ -1704,7 +1666,7 @@ public final class Manifest {
                     // "@0x..." is a process name no PackageManager would ever report.
                     String cp = resolveStringRef(apkPath, child.getAttributeNS(ANDROID_NS, "process"));
                     if (cn != null && !cn.isEmpty() && cp != null && !cp.isEmpty()) {
-                        if (cn.startsWith(".")) cn = pkg + cn;
+                        cn = className(pkg, cn);
                         componentProcesses.put(cn, cp);
                     }
                 }
@@ -1756,7 +1718,7 @@ public final class Manifest {
                     // to find which Firebase Registrars are present).
                     String name = child.getAttributeNS(ANDROID_NS, "name");
                     if (name == null || name.isEmpty()) continue;
-                    if (name.startsWith(".")) name = pkg + name;
+                    name = className(pkg, name);
                     boolean enabled = componentEnabled(child, name);
                     // MACAPK_MANIFEST_EXPORTED_DEFAULT: AOSP ParsedServiceUtils
                     // (android14 :82-84, :168) reads exported only when present,
@@ -1824,7 +1786,7 @@ public final class Manifest {
                     // mirror that in Boot.java.
                     String name = child.getAttributeNS(ANDROID_NS, "name");
                     if (name == null || name.isEmpty()) continue;
-                    if (name.startsWith(".")) name = pkg + name;
+                    name = className(pkg, name);
                     String authorities = resolveStringRef(apkPath,
                         child.getAttributeNS(ANDROID_NS, "authorities"));
                     String orderStr = child.getAttributeNS(
@@ -2462,12 +2424,12 @@ public final class Manifest {
                                                    boolean isAlias) {
         String name = child.getAttributeNS(ANDROID_NS, "name");
         if (name == null || name.isEmpty()) return null;
-        if (name.startsWith(".")) name = pkg + name;
+        name = className(pkg, name);
 
         String target = attrOrNull(child, "targetActivity");
-        if (target != null && target.startsWith(".")) target = pkg + target;
+        target = className(pkg, target);
         String parent = attrOrNull(child, "parentActivityName");
-        if (parent != null && parent.startsWith(".")) parent = pkg + parent;
+        parent = className(pkg, parent);
 
         boolean enabled = componentEnabled(child, name);
         // MACAPK_MANIFEST_EXPORTED_DEFAULT (default ON). AOSP reads
@@ -2949,7 +2911,7 @@ public final class Manifest {
             // (v1.0.92). Dropping this test opens a fake calculator instead of
             // the app.
             String compName = comp.getAttributeNS(ANDROID_NS, "name");
-            if (compName != null && compName.startsWith(".")) compName = pkg + compName;
+            compName = className(pkg, compName);
             if (!componentEnabled(comp, compName)) continue;
 
             String target = useTarget
@@ -2976,8 +2938,7 @@ public final class Manifest {
                         && category.equals(name)) hasLauncher = true;
                 }
                 if (hasMain && hasLauncher) {
-                    if (target.startsWith(".")) target = pkg + target;
-                    else if (!target.contains(".")) target = pkg + "." + target;
+                    target = className(pkg, target);
                     return target;
                 }
             }

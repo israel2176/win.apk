@@ -7,8 +7,8 @@
 // ConfigurationException ("not properly configured for Android N") from Application.onCreate.
 // A plain JVM:
 //
-//   javac -cp android-framework.jar;macapk-loader.jar -d out windows/test/java/com/macapk/loader/NetworkSecurityConfigResTest.java
-//   java -cp android-framework.jar;macapk-loader.jar;out com.macapk.loader.NetworkSecurityConfigResTest <scratch dir>
+//   javac -cp android-framework.jar;macapk-loader.jar;aosp-app.jar;aosp-resources.jar -d out windows/test/java/com/macapk/loader/NetworkSecurityConfigResTest.java
+//   java -cp android-framework.jar;macapk-loader.jar;aosp-app.jar;aosp-resources.jar;out com.macapk.loader.NetworkSecurityConfigResTest <scratch dir>
 //
 // Prints ALL PASSED and exits 0 when every check passes.
 package com.macapk.loader;
@@ -76,16 +76,29 @@ public final class NetworkSecurityConfigResTest {
         eq("dump has AOSP's line", r.lines.contains("networkSecurityConfigRes=0x7f150004"), true);
         eq("TrustKit's parse of the dump", r.id, 0x7f150004);
 
-        // The line sits where AOSP prints it: after crossProfile.
-        int cross = -1, nsc = -1;
+        // The line comes after supportsRtl, as AOSP prints it.
+        int rtl = -1, nsc = -1;
         for (int i = 0; i < r.lines.size(); i++) {
-            if (r.lines.get(i).startsWith("crossProfile=")) cross = i;
+            if (r.lines.get(i).startsWith("supportsRtl=")) rtl = i;
             if (r.lines.get(i).startsWith("networkSecurityConfigRes=")) nsc = i;
         }
-        eq("line after crossProfile", cross >= 0 && nsc == cross + 1, true);
+        eq("line after supportsRtl", rtl >= 0 && nsc > rtl, true);
 
         // A copy keeps it.
         eq("copy constructor", nsc(new ApplicationInfo(ai)), 0x7f150004);
+
+        // So does the record that crosses to another process, alone and in its PackageInfo.
+        android.os.Parcel p = android.os.Parcel.obtain();
+        ai.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        ApplicationInfo crossed = ApplicationInfo.CREATOR.createFromParcel(p);
+        eq("a parcel's copy", nsc(crossed) + " " + crossed.packageName + " " + crossed.uid + " " + crossed.dataDir,
+                0x7f150004 + " com.example.pinned " + ai.uid + " " + ai.dataDir);
+        p = android.os.Parcel.obtain();
+        pm.getPackageInfo("com.example.pinned", 0).writeToParcel(p, 0);
+        p.setDataPosition(0);
+        eq("a parcel's PackageInfo", nsc(android.content.pm.PackageInfo.CREATOR.createFromParcel(p).applicationInfo),
+                0x7f150004);
 
         // 2. No policy: 0 and no line (AOSP prints it only when set), so TrustKit reads its own "none".
         File plain = manifest(root, "plain", "");

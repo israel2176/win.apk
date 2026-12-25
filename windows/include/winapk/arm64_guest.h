@@ -102,15 +102,48 @@ bool current_guest_stack(uint64_t* lo, uint64_t* hi);
 // when no arm64 code ran on the thread.
 uint64_t guest_return_address();
 
+// ---- signals (bionic/signal.cpp) ----
+
 // The arm64 registers of the calling thread as the host function it called last returns to them:
-// what a signal handler run from that function is told was interrupted. The callee-saved ones may
-// be older than that, as the JIT keeps them in its own. False when no arm64 code runs on the thread.
+// what a signal handler run from that function is told was interrupted. False when no arm64 code
+// runs on the thread.
 struct Registers {
     uint64_t x[31], sp, pc;
     uint32_t nzcv, fpsr, fpcr;
     alignas(16) uint8_t v[32][16];
 };
 bool interrupted_registers(Registers* r);
+uint64_t guest_pc();  // where its engine is
+
+// What of the calling thread's arm64 code a fault at the host address `rip` belongs to:
+//   kNone        no arm64 code runs on the thread;
+//   kAccess      a load or store the JIT makes through a callback. access_failed_entry(rip) is where
+//                the thread goes on to give it up; the JIT then stops at that instruction and calls
+//                signal_deliver_access_fault with every register right;
+//   kTranslated  code translated at install time, whose registers are in the host's: `r` has the
+//                function's address and the registers of its last call;
+//   kGuest       an instruction the interpreter runs, or a host function the guest called.
+// `r` is filled for the last two.
+enum class FaultPlace { kNone, kAccess, kTranslated, kGuest };
+FaultPlace fault_place(uint64_t rip, Registers* r);
+uint64_t access_failed_entry(uint64_t rip);
+
+// Calls the arm64 handler `fn`, on the stack [stack_lo, stack_hi) or, when that is empty, below what
+// it interrupted (`skip` bytes further down). False when it did not return: it left by longjmp, to `left`.
+bool call_handler(const void* fn, const uint64_t args[3], uint64_t stack_lo, uint64_t stack_hi, uint64_t skip,
+                  Registers* left);
+
+// Has the arm64 code of the calling thread go on at `r`, giving up the host functions and translated
+// code between it and the caller. Returns the host address the thread is to go on at for that (from an
+// exception handler), or 0 when the code that was interrupted cannot be left; go_on() goes there.
+uint64_t prepare_to_go_on(const Registers& r);
+[[noreturn]] void go_on();
+// For a caller that runs the arm64 code itself, with nothing to give up: sets the registers. False when
+// `r` belongs to an outer call of arm64 code, for go_on().
+bool go_on_here(const Registers& r);
+
+// The guest function whose translated code (kTranslated) a fault is in: whether `pc` is in it too.
+bool in_translated_function(uint64_t rip, uint64_t pc);
 
 // `host_fn` takes a va_list as argument number `index` (0-based); calls from
 // guest code get it converted from AAPCS64 to System V.

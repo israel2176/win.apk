@@ -135,7 +135,7 @@ JNIEXPORT void JNICALL Java_com_winapk_aospviews_HwuiLayers_nSetScene(JNIEnv* en
 
 // MagnifierTest's view of the above: the last scene, as {layer, x, y} triples bottom to top, and a layer's
 // size ({} once released).
-JNIEXPORT jlongArray JNICALL Java_MagnifierTest_scene(JNIEnv* env, jclass) {
+JNIEXPORT jlongArray JNICALL Java_com_winapk_lifecycletest_MagnifierTest_scene(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> hold(g_layers_lock);
     std::vector<jlong> out;
     for (size_t i = 0; i < g_scene_layers.size(); i++) {
@@ -147,7 +147,7 @@ JNIEXPORT jlongArray JNICALL Java_MagnifierTest_scene(JNIEnv* env, jclass) {
     env->SetLongArrayRegion(a, 0, static_cast<jsize>(out.size()), out.data());
     return a;
 }
-JNIEXPORT jintArray JNICALL Java_MagnifierTest_layerSize(JNIEnv* env, jclass, jlong l) {
+JNIEXPORT jintArray JNICALL Java_com_winapk_lifecycletest_MagnifierTest_layerSize(JNIEnv* env, jclass, jlong l) {
     std::lock_guard<std::mutex> hold(g_layers_lock);
     auto it = g_layer_sizes.find(l);
     if (it == g_layer_sizes.end()) return env->NewIntArray(0);
@@ -169,7 +169,7 @@ void JNICALL set_surface_none(JNIEnv*, jclass, jlong, jobject, jboolean) {}
 void JNICALL copy_surface_never(JNIEnv*, jclass, jobject, jint, jint, jint, jint, jobject) {}
 }  // namespace
 
-JNIEXPORT jboolean JNICALL Java_MagnifierTest_bindSurfaceNatives(JNIEnv* env, jclass) {
+JNIEXPORT jboolean JNICALL Java_com_winapk_lifecycletest_MagnifierTest_bindSurfaceNatives(JNIEnv* env, jclass) {
     jclass c = env->FindClass("android/graphics/HardwareRenderer");
     if (!c) return JNI_FALSE;
     const JNINativeMethod m[] = {
@@ -184,12 +184,12 @@ JNIEXPORT jboolean JNICALL Java_MagnifierTest_bindSurfaceNatives(JNIEnv* env, jc
 
 // AospAppLifecycleTest.redirectBegin() / redirectEnd(): around System.load of the native runtime, as
 // host/aosp_gfx.cpp does around its LoadLibrary.
-JNIEXPORT jboolean JNICALL Java_AospAppLifecycleTest_redirectBegin(JNIEnv* env, jclass) {
+JNIEXPORT jboolean JNICALL Java_com_winapk_lifecycletest_AospAppLifecycleTest_redirectBegin(JNIEnv* env, jclass) {
     jvmtiEnv* jvmti = jvmti_of(env);
     return jvmti && winapk::host::aosp_gfx::redirect_begin(jvmti, env) ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT jint JNICALL Java_AospAppLifecycleTest_redirectEnd(JNIEnv* env, jclass) {
+JNIEXPORT jint JNICALL Java_com_winapk_lifecycletest_AospAppLifecycleTest_redirectEnd(JNIEnv* env, jclass) {
     jvmtiEnv* jvmti = jvmti_of(env);
     if (!jvmti || !winapk::host::aosp_gfx::redirect_end(jvmti)) return -1;
     auto c = winapk::host::aosp_gfx::redirect_counts();

@@ -108,7 +108,8 @@ PY
 
 # The Bionic shim's guest-side test (winapk-bionic-test). Real ELF TLS, as an
 # NDK build for minSdk 29 or later uses.
-"$CC" "${COMMON[@]}" -fno-emulated-tls -Wl,-soname,libwinapk_bionic_guest.so \
+"$CC" "${COMMON[@]}" -fasynchronous-unwind-tables -Wl,--eh-frame-hdr -fno-emulated-tls \
+    -Wl,-soname,libwinapk_bionic_guest.so \
     -o "$OUT/libwinapk_bionic_guest.so" "$HERE/guest/bionic_guest.c" -L"$STUBS" -Wl,--no-as-needed -lz
 
 # Raw system calls in x86_64 code (winapk-syscall-test): SYSCALL instructions in
@@ -170,6 +171,9 @@ mkdir -p "$LINK/arm64"
 # a translation of the first must not be taken for.
 "$CC" "${ARM64[@]}" -O2 -mno-outline-atomics -Wl,-soname,libwinapk_arm64_rebased.so -Wl,--image-base=0x200000 \
     -o "$ARM64_OUT/libwinapk_arm64_rebased.so" "$HERE/guest/arm64_isa.c"
+# Faults and the handlers an app has for them (arm64_fault_guest.c).
+"$CC" "${ARM64[@]}" -O2 -Wl,-soname,libwinapk_arm64_fault.so \
+    -o "$ARM64_OUT/libwinapk_arm64_fault.so" "$HERE/guest/arm64_fault_guest.c"
 # A library that patches its own code (arm64_patch_guest.c), one copy per
 # engine: the first patch retires a library's translation for good.
 for engine in interp jit aot; do

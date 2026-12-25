@@ -228,7 +228,7 @@ public final class MacApkPackageManager extends PackageManager {
             hi.signingInfo = new android.content.pm.SigningInfo(hi.signatures);
             android.content.pm.ApplicationInfo hai =
                 new android.content.pm.ApplicationInfo();
-            hai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+            hai.uid = AppUids.SINGLE;
             hai.packageName = MACAPK_HOST_PACKAGE;
             hai.enabled = true;
             hi.applicationInfo = hai;
@@ -1339,7 +1339,7 @@ public final class MacApkPackageManager extends PackageManager {
             info.versionCode     = (int) row.versionCode;
             info.longVersionCode = row.versionCode;
             ApplicationInfo ai = new ApplicationInfo();
-            ai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+            ai.uid = AppUids.SINGLE;
             ai.packageName = row.pkg;
             ai.processName = row.pkg;
             if (apk != null) {
@@ -1559,23 +1559,28 @@ public final class MacApkPackageManager extends PackageManager {
      *  (its packageName, process, default task affinity and ApplicationInfo). */
     private android.content.pm.ActivityInfo registryActivityInfo(
             InstalledRegistry.Row row, Manifest.ActivityEntry e, int flags) {
-        android.content.pm.ActivityInfo info = toActivityInfo(registryManifest(row), e, flags);
-        // Labels and icons are loaded from THIS app's resource table, where
-        // another app's component ids name nothing of theirs (or something of
-        // ours). Drop them: loadLabel then falls back to the
+        PackageInfo pi = registryPackageInfo(row.pkg, flags & GET_META_DATA);
+        ApplicationInfo owner = pi != null ? pi.applicationInfo : null;
+        Manifest m = registryManifest(row);
+        if (m != null && owner != null) {
+            android.content.pm.ActivityInfo aosp = m.activityInfo(e.name, flags, owner);
+            if (aosp != null) return aosp;
+        }
+        android.content.pm.ActivityInfo info = toActivityInfo(e, flags);
+        // toActivityInfo resolves @-references against THIS app's resource table,
+        // so for another app's component those ids name nothing of theirs (or
+        // something of ours). Drop them: loadLabel then falls back to the
         // application label (the registry row's), and loadIcon to the app icon
         // (macapkRegistryAppIcon). A literal android:label is kept.
         // MACAPK_XAPP_IMPLICIT=0 keeps the old ids.
         info.icon = 0;
         info.logo = 0;
-        info.banner = 0;
         info.labelRes = 0;
         info.theme = 0;
         info.packageName = row.pkg;
-        info.processName = e.processName != null ? e.processName : row.pkg;
+        info.processName = m != null ? m.processNameOf(e.name) : row.pkg;
         if (e.taskAffinity == null) info.taskAffinity = row.pkg;
-        PackageInfo pi = registryPackageInfo(row.pkg, 0);
-        info.applicationInfo = pi != null ? pi.applicationInfo : null;
+        info.applicationInfo = owner;
         return info;
     }
 
@@ -2216,22 +2221,16 @@ public final class MacApkPackageManager extends PackageManager {
 
     private android.content.pm.ActivityInfo toActivityInfo(
             Manifest.ActivityEntry e, int flags) {
-        return toActivityInfo(manifest(), e, flags);
-    }
-
-    /** The record of a component `m` declares: AOSP's, made of its parse by the system server's
-     *  PackageInfoUtils (Manifest.activityInfo), or, where there is no AOSP parse of the file,
-     *  filled from Manifest's reading below. */
-    private android.content.pm.ActivityInfo toActivityInfo(
-            Manifest m, Manifest.ActivityEntry e, int flags) {
-        ApplicationInfo application = makeAppInfo(flags);
-        android.content.pm.ActivityInfo info = m != null ? m.activityInfo(e.name, flags, application) : null;
+        final ApplicationInfo app = makeAppInfo(flags);
+        final Manifest m = manifest();
+        android.content.pm.ActivityInfo info = m == null ? null : m.activityInfo(e.name, flags, app);
         if (info != null) return info;
+        // AOSP's parser did not take the file (AospManifest): from Win.apk's own reading.
         info = new android.content.pm.ActivityInfo();
         info.name        = e.name;
         info.packageName = this.packageName;
-        info.processName = e.processName != null ? e.processName : this.packageName;
-        info.applicationInfo = application;
+        info.processName = macapkComponentProcess(e.name);
+        info.applicationInfo = app;
         info.enabled     = e.enabled;
         info.exported    = e.exported;
         info.directBootAware = e.directBootAware;
@@ -2766,7 +2765,7 @@ public final class MacApkPackageManager extends PackageManager {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
-        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+        app.uid = AppUids.SINGLE;
         app.packageName = DOCUMENTSUI_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -2782,7 +2781,7 @@ public final class MacApkPackageManager extends PackageManager {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
-        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+        app.uid = AppUids.SINGLE;
         app.packageName = MACAPK_HOST_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -2829,7 +2828,7 @@ public final class MacApkPackageManager extends PackageManager {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
-        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+        app.uid = AppUids.SINGLE;
         app.packageName = MACAPK_INSTALLER_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -4529,12 +4528,11 @@ public final class MacApkPackageManager extends PackageManager {
         if (!macapkIsComponentEnabled(cls, entry.enabled, flags)) {
             throw new NameNotFoundException(component.flattenToString());
         }
-        // AOSP's record, made of its parse; filled from Manifest's reading where there is none
-        // (toActivityInfo).
-        ApplicationInfo application = makeAppInfo(flags);
-        Manifest m = manifest();
-        ServiceInfo info = m != null ? m.serviceInfo(entry.name, flags, application) : null;
+        final ApplicationInfo app = makeAppInfo(flags);
+        final Manifest m = manifest();
+        ServiceInfo info = m == null ? null : m.serviceInfo(entry.name, flags, app);
         if (info != null) return info;
+        // AOSP's parser did not take the file (AospManifest): from Win.apk's own reading.
         info = new ServiceInfo();
         // ⚠ v1.0.940: applicationInfo MUST be attached. ComponentInfo.isEnabled()
         // is `enabled && applicationInfo.enabled` -- an UNCONDITIONAL deref, as
@@ -4543,7 +4541,7 @@ public final class MacApkPackageManager extends PackageManager {
         // providerInfo.isEnabled() throw NPE, and put null-bearing objects into
         // PackageInfo.services / .providers for getPackageInfo(GET_SERVICES).
         // toActivityInfo already did this; these two were simply missed.
-        info.applicationInfo = application;
+        info.applicationInfo = app;
         info.name        = entry.name;
         info.packageName = this.packageName;
         // AOSP ComponentInfo.processName: the declared android:process, else the application's
@@ -4587,13 +4585,12 @@ public final class MacApkPackageManager extends PackageManager {
         return toProviderInfo(entry, flags);
     }
 
-    /** A provider's record: AOSP's, made of its parse, or filled from Manifest's reading where there
-     *  is none (toActivityInfo). */
     private ProviderInfo toProviderInfo(Manifest.ProviderEntry entry, int flags) {
-        ApplicationInfo application = makeAppInfo(flags);
-        Manifest m = manifest();
-        ProviderInfo info = m != null ? m.providerInfo(entry.name, flags, application) : null;
+        final ApplicationInfo app = makeAppInfo(flags);
+        final Manifest m = manifest();
+        ProviderInfo info = m == null ? null : m.providerInfo(entry.name, flags, app);
         if (info != null) return info;
+        // AOSP's parser did not take the file (AospManifest): from Win.apk's own reading.
         info = new ProviderInfo();
         // ⚠ v1.0.940: applicationInfo MUST be attached. ComponentInfo.isEnabled()
         // is `enabled && applicationInfo.enabled` -- an UNCONDITIONAL deref, as
@@ -4602,7 +4599,7 @@ public final class MacApkPackageManager extends PackageManager {
         // providerInfo.isEnabled() throw NPE, and put null-bearing objects into
         // PackageInfo.services / .providers for getPackageInfo(GET_SERVICES).
         // toActivityInfo already did this; these two were simply missed.
-        info.applicationInfo = application;
+        info.applicationInfo = app;
         info.name        = entry.name;
         info.authority   = entry.resolvedAuthorities(null);
         info.packageName = this.packageName;
@@ -4693,20 +4690,12 @@ public final class MacApkPackageManager extends PackageManager {
     }
 
     private ApplicationInfo makeAppInfo(int flags) {
-        // What the manifest says of the application is AOSP's reading of it, made into the record
-        // by the system server's own PackageInfoUtils (Manifest.applicationInfo). Where there is no
-        // AOSP parse of the file, `parsed` false, the record is filled from Manifest's reading as
-        // before. What the system decides at install is set on either below: the uid, the
-        // installed files by their Android names, the data and native library directories.
-        Manifest am = manifest();
-        ApplicationInfo info = am != null ? am.applicationInfo(flags, applicationEnabledSetting) : null;
-        final boolean parsed = info != null;
-        if (!parsed) info = new ApplicationInfo();
-        // An app's uid where no table of them is kept (below): the record's own start is 0, root,
-        // and the server's -1 for a package it gave none.
-        info.uid = android.os.Process.FIRST_APPLICATION_UID;
-        info.packageName      = this.packageName;
-        if (!parsed) info.processName = this.packageName;
+        // AOSP's own of its parse; the installation's part (uid, paths, installed) is below.
+        final Manifest parsed = manifest();
+        ApplicationInfo info = parsed != null ? parsed.applicationInfo(flags) : null;
+        final boolean aosp = info != null;
+        if (!aosp) info = ownAppInfo(flags);
+        info.uid              = AppUids.SINGLE;
         // THIS package's app uid (AppUids, per package with the broker on; the
         // field's default otherwise) -- also when this PM answers for a peer.
         if (AppUids.enabled()) {
@@ -4714,10 +4703,8 @@ public final class MacApkPackageManager extends PackageManager {
             int u = AppUids.uidFor(this.packageName, um != null ? um.sharedUserId : null);
             if (u > 0) info.uid = u;
         }
-        if (!parsed) {
-            info.minSdkVersion    = this.minSdk;
-            info.targetSdkVersion = this.targetSdk;
-        }
+        info.minSdkVersion    = this.minSdk;
+        info.targetSdkVersion = this.targetSdk;
         // `<application android:enabled>`. This field defaulted to true and was
         // never assigned, which made the application half of
         // `ComponentInfo.isEnabled() == enabled && applicationInfo.enabled`
@@ -4725,7 +4712,7 @@ public final class MacApkPackageManager extends PackageManager {
         // what it declared. MEASURED over the 64-package corpus: zero apps
         // declare it, so this changes no behaviour today; it exists so the
         // first app that does declare it is answered correctly.
-        if (!parsed) {
+        {
             Manifest m = manifest();
             info.enabled = (m == null) || m.applicationEnabled;
             // PackageInfoUtils.updateApplicationInfo: setApplicationEnabledSetting's value over it.
@@ -4835,15 +4822,16 @@ public final class MacApkPackageManager extends PackageManager {
         //   public static final UUID UUID_DEFAULT =
         //       UUID.fromString("41217664-9172-527a-b3d5-edabb50a7d69");
         info.storageUuid = UUID_DEFAULT;
-        if (parsed) {
-            // A platform package (the store, Play services) is a system app on every device: what
-            // the server's scan of /system says there (applicationFlags has the rest).
-            if (platformSystemPackage(packageName) && macapkPlatformApkTrusted()) {
-                info.flags |= ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
-            }
-            return info;
-        }
-        info.flags = applicationFlags();
+        info.flags |= aosp ? installedFlags() : applicationFlags();
+        return info;
+    }
+
+    /** What the manifest gives of the ApplicationInfo where AOSP's parser did not take the file
+     *  (AospManifest), from Win.apk's own reading of it. */
+    private ApplicationInfo ownAppInfo(int flags) {
+        ApplicationInfo info = new ApplicationInfo();
+        info.packageName      = this.packageName;
+        info.processName      = this.packageName;
         // AOSP: `<application android:taskAffinity>` defaults to the package
         // name (PackageParser: `String str = sa.getNonConfigurationString(
         // ..._taskAffinity, 0); ai.taskAffinity = buildTaskAffinityName(
@@ -5403,7 +5391,7 @@ public final class MacApkPackageManager extends PackageManager {
     private volatile boolean cachedFlagsValid;
     private int applicationFlags() {
         if (cachedFlagsValid) return cachedFlags;
-        int f = ApplicationInfo.FLAG_INSTALLED;
+        int f = installedFlags();
         if (appAttrBool("hasCode", true))             f |= ApplicationInfo.FLAG_HAS_CODE;
         if (appAttrBool("debuggable", false))         f |= ApplicationInfo.FLAG_DEBUGGABLE;
         if (appAttrBool("allowClearUserData", true))  f |= ApplicationInfo.FLAG_ALLOW_CLEAR_USER_DATA;
@@ -5454,6 +5442,14 @@ public final class MacApkPackageManager extends PackageManager {
         if (supportsScreens("xlargeScreens", targetSdk >= 9)) f |= ApplicationInfo.FLAG_SUPPORTS_XLARGE_SCREENS;
         if (supportsScreens("resizeable",    targetSdk >= 4)) f |= ApplicationInfo.FLAG_RESIZEABLE_FOR_SCREENS;
         if (supportsScreens("anyDensity",    targetSdk >= 4)) f |= ApplicationInfo.FLAG_SUPPORTS_SCREEN_DENSITIES;
+        cachedFlags = f;
+        cachedFlagsValid = true;
+        return f;
+    }
+
+    /** The flags that come of the package being installed here, not of its manifest. */
+    private int installedFlags() {
+        int f = ApplicationInfo.FLAG_INSTALLED;
         // A platform package (store / GMS core) is a SYSTEM app on every real
         // device -- see platformSystemPackage(). This is the SELF path (the host
         // asking about its own package, e.g. GMS about com.google.android.gms).
@@ -5463,8 +5459,6 @@ public final class MacApkPackageManager extends PackageManager {
         if (platformSystemPackage(packageName) && macapkPlatformApkTrusted()) {
             f |= ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
         }
-        cachedFlags = f;
-        cachedFlagsValid = true;
         return f;
     }
 
@@ -5687,6 +5681,7 @@ public final class MacApkPackageManager extends PackageManager {
             pi.firstInstallTime = pi.lastUpdateTime = macapkInstallTimeMs();
 
             android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
+            ai.uid = AppUids.SINGLE;
             ai.packageName = PLATFORM_PACKAGE;
             ai.processName = "system";
             ai.uid = android.os.Process.SYSTEM_UID;
@@ -5813,7 +5808,7 @@ public final class MacApkPackageManager extends PackageManager {
             pi.firstInstallTime = pi.lastUpdateTime = macapkInstallTimeMs();
 
             android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
-            ai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+            ai.uid = AppUids.SINGLE;
             ai.packageName = VENDING_PACKAGE;
             ai.enabled = true;
             // FLAG_SYSTEM | FLAG_UPDATED_SYSTEM_APP: on a device the store is a
@@ -6078,7 +6073,7 @@ public final class MacApkPackageManager extends PackageManager {
         si.exported = true;
         si.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
-        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+        app.uid = AppUids.SINGLE;
         app.packageName = MACAPK_HOST_PACKAGE;
         app.enabled = true;
         si.applicationInfo = app;
@@ -6109,7 +6104,7 @@ public final class MacApkPackageManager extends PackageManager {
         si.exported = true;
         si.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
-        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+        app.uid = AppUids.SINGLE;
         app.packageName = MACAPK_HOST_PACKAGE;
         app.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM;
         app.enabled = true;
@@ -6194,7 +6189,7 @@ public final class MacApkPackageManager extends PackageManager {
             pi.longVersionCode = PlayServices.VERSION_CODE;
             pi.firstInstallTime = pi.lastUpdateTime = macapkInstallTimeMs();
             android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
-            ai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+            ai.uid = AppUids.SINGLE;
             ai.packageName = GMS_PACKAGE;
             ai.enabled = true;
             ai.flags |= android.content.pm.ApplicationInfo.FLAG_SYSTEM

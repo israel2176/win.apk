@@ -691,21 +691,22 @@ public abstract class PackageManager {
         // to INSTALL_LOCATION_UNSPECIFIED, which is what a parsed archive reports
         // (the field's own initializer is INTERNAL_ONLY, a different default).
         info.installLocation = PackageInfo.INSTALL_LOCATION_UNSPECIFIED;
-        ApplicationInfo ai = new ApplicationInfo();
-        ai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
-        ai.packageName      = m.packageName;
-        ai.className        = m.applicationClass;
-        ai.processName      = m.packageName;
-        ai.minSdkVersion    = m.minSdk;
-        ai.targetSdkVersion = m.targetSdk;
+        ApplicationInfo ai = m.applicationInfo(flags);
+        if (ai == null) {   // AOSP's parser did not take the file
+            ai = new ApplicationInfo();
+            ai.packageName      = m.packageName;
+            ai.className        = m.applicationClass;
+            ai.processName      = m.packageName;
+            ai.minSdkVersion    = m.minSdk;
+            ai.targetSdkVersion = m.targetSdk;
+            if ((flags & GET_META_DATA) != 0) ai.metaData = archiveMetaData(m);
+        }
+        ai.uid              = com.macapk.loader.AppUids.SINGLE;
         // AOSP sets sourceDir/publicSourceDir to the archive path itself, since
         // that is where the code and resources of this not-yet-installed package
         // live.
         ai.sourceDir        = archiveFilePath;
         ai.publicSourceDir  = archiveFilePath;
-        if ((flags & GET_META_DATA) != 0) {
-            ai.metaData = archiveMetaData(m);
-        }
         info.applicationInfo = ai;
         // Installed-registry lookups also use this archive path. Like AOSP's
         // PackageInfoUtils.generateWithComponents, return requested features

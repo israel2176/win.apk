@@ -103,7 +103,7 @@ public final class CameraCaptureHandler {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
-        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+        app.uid = AppUids.SINGLE;
         app.packageName = CAMERA_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;

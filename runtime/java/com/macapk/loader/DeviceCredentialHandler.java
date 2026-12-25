@@ -39,7 +39,7 @@ final class DeviceCredentialHandler {
         result.activityInfo.exported = true;
         result.activityInfo.enabled = true;
         result.activityInfo.applicationInfo = new android.content.pm.ApplicationInfo();
-        result.activityInfo.applicationInfo.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+        result.activityInfo.applicationInfo.uid = AppUids.SINGLE;
         result.activityInfo.applicationInfo.packageName = SETTINGS_PACKAGE;
         result.activityInfo.applicationInfo.flags |= android.content.pm.ApplicationInfo.FLAG_SYSTEM;
         result.filter = new IntentFilter(KeyguardManager.ACTION_CONFIRM_DEVICE_CREDENTIAL);

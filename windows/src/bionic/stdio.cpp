@@ -467,6 +467,14 @@ WINAPK_GUEST_ABI int g_mknod(const char* path, unsigned mode, uint64_t) {
     *guest_errno() = kEPERM;
     return -1;
 }
+WINAPK_GUEST_ABI int g_mknodat(int dirfd, const char* path, unsigned mode, uint64_t) {
+    if ((mode & 0170000) == 0010000) return g_mkfifoat(dirfd, path, mode);
+    *guest_errno() = kEPERM;
+    return -1;
+}
+// Writes back every file system's data, which Windows lets only an administrator ask for: it does so on
+// its own, and fsync is there for one file.
+WINAPK_GUEST_ABI void g_sync() {}
 
 // open() is variadic (its mode is the third argument only with O_CREAT), but a
 // variadic int travels in the same register as a fixed one.
@@ -735,6 +743,7 @@ int dup_from(int fd, int64_t least) {
 // the file system journals itself; a read-only handle has nothing of its own
 // to flush. Both succeed, as on Linux.
 WINAPK_GUEST_ABI int g_fsync(int fd) {
+    if (fd_object(fd)) return *guest_errno() = kEINVAL, -1;  // a pipe, a socket: nothing to write back
     if (_commit(fd) == 0) return 0;
     const intptr_t h = _get_osfhandle(fd);
     if (h != -1) {
@@ -1833,8 +1842,15 @@ WINAPK_GUEST_ABI int g_utimensat(int dirfd, const char* path, const GuestTimespe
     return at_path(dirfd, path, &full) ? set_path_times(full.c_str(), times) : -1;
 }
 // utimes takes two timevals (microseconds), utime two time_t.
+// EINVAL for microseconds that are not.
+bool timevals_ok(const int64_t* tv) {
+    if (tv[1] >= 0 && tv[1] < 1000000 && tv[3] >= 0 && tv[3] < 1000000) return true;
+    *guest_errno() = kEINVAL;
+    return false;
+}
 WINAPK_GUEST_ABI int g_utimes(const char* path, const int64_t* tv) {
     if (!tv) return set_path_times(path, nullptr);
+    if (!timevals_ok(tv)) return -1;
     const GuestTimespecFt ts[2] = {{tv[0], tv[1] * 1000}, {tv[2], tv[3] * 1000}};
     return set_path_times(path, ts);
 }
@@ -1842,11 +1858,13 @@ WINAPK_GUEST_ABI int g_utimes(const char* path, const int64_t* tv) {
 // no path is a symbolic link.
 WINAPK_GUEST_ABI int g_futimes(int fd, const int64_t* tv) {
     if (!tv) return g_futimens(fd, nullptr);
+    if (!timevals_ok(tv)) return -1;
     const GuestTimespecFt ts[2] = {{tv[0], tv[1] * 1000}, {tv[2], tv[3] * 1000}};
     return g_futimens(fd, ts);
 }
 WINAPK_GUEST_ABI int g_futimesat(int dirfd, const char* path, const int64_t* tv) {
     if (!tv) return g_utimensat(dirfd, path, nullptr, 0);
+    if (!timevals_ok(tv)) return -1;
     const GuestTimespecFt ts[2] = {{tv[0], tv[1] * 1000}, {tv[2], tv[3] * 1000}};
     return g_utimensat(dirfd, path, ts, 0);
 }
@@ -2082,21 +2100,30 @@ WINAPK_GUEST_ABI int g_scandirat(int dirfd, const char* path, GuestDirent*** out
 // pathconf's answers for a local file system (<bits/posix_limits.h> values);
 // a name this does not know is "no limit", -1 with errno untouched, as the
 // manual allows.
-WINAPK_GUEST_ABI int64_t g_pathconf(const char*, int name) {
+int64_t path_limit(int name) {
     switch (name) {
-        case 0: return 127;   // _PC_LINK_MAX
-        case 1: return 255;   // _PC_MAX_CANON
-        case 2: return 255;   // _PC_MAX_INPUT
-        case 3: return 255;   // _PC_NAME_MAX
-        case 4: return 4096;  // _PC_PATH_MAX
-        case 5: return 4096;  // _PC_PIPE_BUF
-        case 6: return 1;     // _PC_CHOWN_RESTRICTED
-        case 7: return 1;     // _PC_NO_TRUNC
-        case 8: return 0;     // _PC_VDISABLE
-        default: return -1;
+        case 0: return 64;      // _PC_FILESIZEBITS
+        case 1: return 1024;    // _PC_LINK_MAX: NTFS's
+        case 2: return 255;     // _PC_MAX_CANON
+        case 3: return 255;     // _PC_MAX_INPUT
+        case 4: return 255;     // _PC_NAME_MAX
+        case 5: return 4096;    // _PC_PATH_MAX
+        case 6: return 4096;    // _PC_PIPE_BUF
+        case 7: return 1;       // _PC_2_SYMLINKS
+        case 8:                 // _PC_ALLOC_SIZE_MIN
+        case 11:                // _PC_REC_MIN_XFER_SIZE
+        case 12: return 4096;   // _PC_REC_XFER_ALIGN
+        case 14: return 1;      // _PC_CHOWN_RESTRICTED
+        case 15: return 1;      // _PC_NO_TRUNC
+        case 16: return 0;      // _PC_VDISABLE
+        case 13: case 17: case 18: case 19: return -1;  // _PC_SYMLINK_MAX, _PC_ASYNC_IO, _PC_PRIO_IO, _PC_SYNC_IO
+        default: *guest_errno() = kEINVAL; return -1;
     }
 }
-WINAPK_GUEST_ABI int64_t g_fpathconf(int, int name) { return g_pathconf(nullptr, name); }
+WINAPK_GUEST_ABI int64_t g_pathconf(const char* path, int name) {
+    return g_access(path, 0) == 0 ? path_limit(name) : -1;
+}
+WINAPK_GUEST_ABI int64_t g_fpathconf(int fd, int name) { return g_fcntl(fd, 1, 0) < 0 ? -1 : path_limit(name); }
 
 // ---- symbolic links -----------------------------------------------------------
 //
@@ -3153,6 +3180,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("mkfifo", g_mkfifo),
     WINAPK_SHIM("mkfifoat", g_mkfifoat),
     WINAPK_SHIM("mknod", g_mknod),
+    WINAPK_SHIM("mknodat", g_mknodat),
+    WINAPK_SHIM("sync", g_sync),
     WINAPK_SHIM("rename", g_rename),
     WINAPK_SHIM("renameat", g_renameat),
     WINAPK_SHIM("renameat2", g_renameat2),

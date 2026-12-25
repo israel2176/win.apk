@@ -19,7 +19,7 @@
 # ServiceInfoCallback, WifiManager's LocalOnlyHotspotCallback) is declared in Win.apk's class instead.
 #
 # Then what a manifest is read into (PARSED_TAKE below): IntentFilter, ComponentName, PatternMatcher,
-# Signature and the application, activity, service, provider and permission records. Win.apk's own named no host
+# Signature and the activity, service, provider and permission records. Win.apk's own named no host
 # class and the rest of the framework uses nothing of them AOSP's lack; AOSP's manifest parser needs
 # members Win.apk's had not (docs/research/core-compat.md, section 6).
 #
@@ -27,10 +27,8 @@
 # (the parsed components, PackageImpl) and the few classes of the package manager those name. They
 # are the system server's on a device; here they run in the app's process, as the package service
 # does (docs/research/core-compat.md, section 6). With them PackageInfoUtils, which makes the
-# records PackageManager hands out from a parse: a permission's, a permission group's, the
-# application's, an activity's, a receiver's, a service's and a provider's. From
-# the application's on they ask for the system's state of the package, the interfaces
-# PackageStateInternal and PackageUserStateInternal, which com.macapk.loader.AospManifest answers.
+# records PackageManager hands out from a parse: a permission's and a permission group's so far
+# (they need no state of the package; the others do).
 #
 #   aosp_app_take <android-all's entry list>    prints the class files to take, one per line
 
@@ -62,12 +60,10 @@ PARSED_TAKE+='|android/content/pm/(PermissionInfo|PermissionGroupInfo|Signature|
 
 PARSER_TAKE='com/android/server/pm/(pkg/component|pkg/parsing|parsing/pkg|split)/[^/]*'
 PARSER_TAKE+='|com/android/server/pm/(SharedUidMigration|permission/CompatibilityPermissionInfo|parsing/(PackageInfoUtils|ParsedComponentStateUtils))([$].*)?'
-PARSER_TAKE+='|com/android/server/pm/pkg/(AndroidPackage|AndroidPackageSplit|AndroidPackageSplitImpl)([$].*)?'
+PARSER_TAKE+='|com/android/server/pm/pkg/(AndroidPackage|AndroidPackageSplit|AndroidPackageSplitImpl|PackageState(|Internal)|PackageUserState(|Internal|Default|Utils))([$].*)?'
 PARSER_TAKE+='|android/app/AppDetailsActivity|android/content/pm/PackageParser[$](Callback|PackageParserException)'
 PARSER_TAKE+='|com/android/internal/util/SizedInputStream|android/permission/PermissionManager[$]SplitPermissionInfo'
 PARSER_TAKE+='|android/annotation/StringRes'
-PARSER_TAKE+='|com/android/server/pm/pkg/(PackageState|PackageStateInternal|PackageUserState|PackageUserStateInternal|PackageStateUnserialized)'
-PARSER_TAKE+='|com/android/server/pm/pkg/(PackageUserStateUtils|SELinuxUtil)|android/content/pm/(FallbackCategoryProvider|pkg/FrameworkPackageUserState)'
 PARSER_TAKE+='|android/content/pm/parsing/[^/]*|android/content/pm/parsing/result/[^/]*'
 
 aosp_app_take() {

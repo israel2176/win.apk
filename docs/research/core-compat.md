@@ -53,7 +53,7 @@ the existing design; "feature" and "structural" start as an issue.
 | # | Gap | Evidence | Impact | Layer | Kind |
 |---|---|---|---|---|---|
 | 1 | No measurement past the first screen: no conformance number for the shim, JNI, the framework or GLES | Zero stub hits in 102 logs while 483 libc symbols are absent; every gap below was found by reading code or by a user's crash | all | all | structural (section 3) |
-| 2 | (Since done, but for faults in arm64 code: `src/bionic/signal.cpp`, `timers.cpp`.) Signals are recorded, never delivered; timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
+| 2 | (Since done: `src/bionic/signal.cpp`, `timers.cpp`.) Signals are recorded, never delivered; timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
 | 3 | `fork`/`vfork`/`clone` fail with ENOSYS; no ptys | `fork` 10 apps, `execvp` 7, `waitpid` 9, `popen` 5, `system` 6; Terminal draws blank; [#117](https://github.com/israel2176/win.apk/issues/117) | 10 | shim | feature |
 | 4 | `swprintf` missing: the stub returns 0, which says "wrote nothing" and leaves the buffer as it was | 18 apps (every statically linked libc++: `std::to_wstring`) | 18, rarely called | shim | fix |
 | 5 | `symlink` fails with EPERM | 11 apps | 11 | shim | feature |
@@ -407,6 +407,32 @@ for `enabled`: it does not.
    declared permissions of the 92 apps (no difference) and prints a
    `REGISTRY` line per answer of the registry.
 
+   **Then the components and the application.** Every `ActivityInfo` (activity,
+   alias, receiver), `ServiceInfo`, `ProviderInfo` and `ApplicationInfo` is
+   `PackageInfoUtils`' record of the parse, for the app's own package, another
+   installed one and an APK file (`getPackageArchiveInfo`); Win.apk adds what
+   the installation gives (uid, paths, splits, library directory, installed)
+   and its `ApplicationInfo` class is deleted for AOSP's. Compared field by
+   field with what was answered before, over 1,068 records of 23 apps, these
+   were wrong or missing: `resizeMode` (517 activities), `flags` (all 557),
+   `parentActivityName`, `targetActivity` and `processName` given short in the
+   manifest, `maxAspectRatio` of apps for old levels, `windowLayout`, a
+   service's `foregroundServiceType`, icon, label and flags, `directBootAware`,
+   a provider's label; and 126 activities whose name has no dot
+   (`android:name="ContactsListActivity"`) were filed under that name, so a query by the
+   class found nothing. The records of a file AOSP's parser does not take (it
+   needs a newer Android than is presented, it is one split) are Win.apk's own
+   reading as before; a phone does not install such a file.
+
+   `windows/test/manifest/` compares them over the 92 apps, every public field
+   of the application's record (`APPINFO-DIFF`) and of each component's
+   (`COMPONENT-DIFF`), with what Win.apk's reading alone gives. What used the
+   old records went with them: `Boot` installs the app's providers from these;
+   `Tasks.finishAffinity` takes an affinity declared empty as none, as
+   `ActivityRecord` does, where the package stood in for it;
+   `startForeground` with no type is the manifest's type (81 services declare
+   one), where `Service.getForegroundServiceType` answered -1.
+
    Found on the way: AOSP's parser refuses the platform's own file, whose
    `minSdkVersion` is 34, in a process that presents a lower API level.
    Win.apk presents each app its own (`PresentedSdk`: the app's targetSdk
@@ -421,78 +447,6 @@ for `enabled`: it does not.
    `getGroupOfPlatformPermission` and `getPlatformPermissionsForGroup` stay
    as they were: on a device they are PermissionController's table, which
    Win.apk has no copy of.
-
-   **The second is built: the application record.** `ApplicationInfo` is
-   AOSP's class (Win.apk's is deleted), and the application's record is the one
-   `PackageInfoUtils.generateApplicationInfo` makes of the parse, with the
-   flags' gates as the server applies them (`metaData` only for
-   `GET_META_DATA`). The generator takes the system's state of the package,
-   `PackageStateInternal` and `PackageUserStateInternal`, the server's
-   `PackageSetting` on a device. Win.apk keeps no such table, so
-   `AospManifest` hands it an object that answers what the package manager
-   knows (installed, the enabled setting) and, for the rest of the two
-   interfaces, what a package installed for the one user with nothing else
-   set answers. What the server decides at install, `MacApkPackageManager`
-   sets on the record as before: the uid, the installed files by their
-   Android names, the data and native library directories. Where there is no
-   AOSP parse the record is still filled from `Manifest`'s reading.
-
-   Two things differ from the server. It computes the record's three flag
-   words once, when it finishes the package at the end of an install
-   (`PackageImpl.hideAsFinal`); that step also asks the system configuration
-   (`SystemConfig`, for the hidden-API allowlist), which belongs to the system
-   server's process and says so when another one reads it. The parse is
-   therefore not finished, and the words are computed per record: the first
-   two by the functions the server calls (`appInfoFlags`,
-   `appInfoPrivateFlags`), the third as its function does without the
-   allowlist. And the uid of a record Win.apk makes with no table of uids
-   (the broker off) is 10000, as Win.apk's class started at; AOSP's field
-   starts at 0.
-
-   `windows/test/manifest/` compares, per app, the record through AOSP with
-   the one filled from `Manifest`'s reading (`APPINFO-DIFF`). On the 92 apps:
-   the same but for `FLAG_IS_GAME`, which Win.apk's reading never set (10
-   apps), the label's resource where Win.apk's reading found another one of
-   that name (4 apps), and a meta-data value given as a resource, which the
-   test's own reading leaves a reference (3 values).
-
-   **The third is built: activities and receivers.** An activity's, an alias'
-   and a receiver's record is `PackageInfoUtils.generateActivityInfo`'s, for
-   the app's own components and for another installed package's (from that
-   package's file; its label, icon and theme ids are still dropped, since they
-   are loaded from this app's table). `MacApkPackageManager` still decides
-   which components are answered: `setComponentEnabledSetting` and the
-   caller's flags. The same comparison, over the 1,756 activities and
-   receivers of the 92 apps and every public field of the record
-   (`COMPONENT-DIFF`), says what Win.apk's reading had wrong or left out:
-
-   - `processName` was the attribute's text (`:acra`) and is the process's name
-     (`com.ichi2.anki:acra`): 11 components.
-   - `taskAffinity` was the package for one declared empty, which has none (16
-     activities), and for a receiver of an application that names its own (7).
-     `Tasks.finishAffinity` compares it as `ActivityRecord` does, none included.
-   - `flags` had the hardware acceleration bit alone, and receivers had it too;
-     now what the manifest declares (`noHistory`, `excludeFromRecents`,
-     `showWhenLocked`...). An app reads them; `Tasks` does not act on
-     `noHistory` yet.
-   - `resizeMode` was always 2 (942), a declared `maxRecents` (2) and a banner
-     (1) were not read, receivers carried an activity's `configChanges` and
-     `maxRecents` (518), and 8 labels named another resource.
-
-   **The fourth is built: services and providers**, by `generateServiceInfo`
-   and `generateProviderInfo`; `Boot` installs the app's providers from the
-   same records. Over 375 more components the providers' were the same in every
-   field already. A service's lacked its foreground service type (81; what
-   `Service.getForegroundServiceType` answers after a `startForeground` that
-   names none), `directBootAware` (54), its label (51), icon (36) and
-   description (3), which a tile or an engine list shows.
-   `uriPermissionPatterns` is there only for `GET_URI_PERMISSION_PATTERNS`, as
-   on a device.
-
-   With these, every record of a parsed file is AOSP's. What is left of
-   `Manifest`'s own reading are the entries the runtime works with (filters,
-   enabled states, process names) and the fallback where AOSP's parser reads no
-   such file.
 
 ## 7. ART's run-tests through the DEX converter
 
@@ -548,7 +502,8 @@ platform's helper libraries or the dynamic linker's own test libraries; the
 script writes both lists. `run.py` runs the program as the shim's
 `posix_spawn` runs an app's child program (`--exec`, `host/exec_main.cpp`),
 one process per suite, marks a test that ends the process as CRASH and one
-that does not end as TIMEOUT, and runs the rest of its suite again. Death
+that does not end as TIMEOUT, and runs the rest of its suite again; a test
+that fails runs once more in a process of its own, as on a device. Death
 tests are left out: they need `fork`, which the shim does not have (#117).
 Two informational CI jobs on pull requests: the program built on Ubuntu, run
 on Windows; `pass.txt` beside the script is the list a change must not
@@ -616,23 +571,23 @@ themselves. By Bionic's suite:
 | Suite | Not passing | Mostly |
 |---|---:|---|
 | `stdio`, `stdio_ext` (each test twice, with and without FORTIFY) | 248 | `fmemopen`, `open_memstream`, `funopen`, the wide `scanf` family, `%a` and `%La` digits, `%C`/`%S`, `%m`, the stream's buffer and its close-on-exec flag (since written, `streams.cpp` and `scanf.cpp`: about 20 of 199 are left, `fork` and a shell to `popen`) |
-| `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `pathconf`, `brk`, `sysconf(_SC_ARG_MAX)` |
+| `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `brk`; `pathconf`, `sysconf(_SC_ARG_MAX)` (since fixed) |
 | Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
-| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (#391) |
+| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (since done, #391) |
 | `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |
-| `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (below) |
+| `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (since Bionic's own, below; two are left: `fork`, a parent process's clock) |
 | `stdlib` | 22 | pseudo-terminals, `system`, `realpath` (below) |
-| `netdb` | 19 | `gethostbyaddr`, `gethostent`, the host names of loopback |
+| `netdb` | 19 | `gethostbyaddr`, `gethostent`, the host names of loopback (since added) |
 | `math_h` (twice, the second with long double) | 12 | a result one unit in the last place off |
 | The other suites, a few each | 146 | |
 
 Three findings the numbers do not show:
 
-- The wide-character classes (`iswalpha`, `towupper`) know ASCII and Latin-1
-  and `wcwidth` is missing: Bionic answers all of them from ICU's character
-  properties. The graphics DLL carries ICU 72 with its data; giving the shim
-  those properties is a change between two layers, so an issue.
+- The wide-character classes (`iswalpha`, `towupper`) knew ASCII and Latin-1
+  and `wcwidth` was missing: Bionic answers all of them from ICU's character
+  properties. (Since: they ask Windows' ICU, `icu.cpp`, as Bionic asks
+  Android's.)
 - `realpath` answers with the host's path (`C:\...`) where `getcwd` answers
   with a rooted one (`/C:/...`) and an app's own files have Android names
   (`/data/user/0/<pkg>`): three spellings of one place. Which one native
@@ -642,7 +597,7 @@ Three findings the numbers do not show:
   the function under test. An app on Android 10 and later cannot read most
   of it either.
 
-Three of these are not point fixes: `stdio`, `math_h` and `time`. The first
+Three of these were not point fixes: `stdio`, `math_h` and `time`. The first
 two are answered by the host's C runtime, whose formatting and last digits are
 Microsoft's, and each difference is patched in the shim after the fact; time
 zones are Windows' (a zone is "STD" or "DST", `TZ` is not read, `%Z` prints
@@ -654,8 +609,11 @@ give Android's answers by construction and close most of 286 tests' worth at
 once. That replaces a layer, so it
 is an issue (#388), not a change made here. (Since: `stdio` is Win.apk's own,
 `streams.cpp`, `scanf.cpp` and the rest of `printf.cpp`, written to Bionic's
-behaviour over the shim's descriptors. `libm` stays the host's: six tests differ,
-each in the last digit.)
+behaviour over the shim's descriptors. `time` is Bionic's `tzcode` as it is,
+`third_party/tzcode`, over the zone file a device has, `bin\aosp\tz\tzdata`,
+made from IANA's release by `scripts/update_tzdata.sh`; guest code that reads the
+file itself, as Go and cctz do, finds it at `/apex/com.android.tzdata/etc/tz/tzdata`.
+`libm` stays the host's: six tests differ, each in the last digit.)
 
 ## 9. CtsJniTestCases in Win.apk
 
