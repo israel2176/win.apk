@@ -620,14 +620,16 @@ public class SensorManager {
     }
 
     // --- TriggerEventListener (one-shot sensors) -------------------------
+    // SystemSensorManager's checks. No sensor here is a one-shot one, so a request is refused, as on a
+    // phone without that sensor, and there is never one to cancel.
     public boolean requestTriggerSensor(TriggerEventListener listener, Sensor sensor) {
-        // Mac.apk's flat-and-still device never satisfies a significant-motion
-        // trigger, so the request is accepted but never fires. Honest no-op.
-        return listener != null && sensor != null;
+        if (sensor == null) throw new IllegalArgumentException("sensor cannot be null");
+        if (listener == null) throw new IllegalArgumentException("listener cannot be null");
+        return false;
     }
 
     public boolean cancelTriggerSensor(TriggerEventListener listener, Sensor sensor) {
-        return listener != null && sensor != null;
+        return false;
     }
 
     /** AOSP: onFlushCompleted "is called after all the events in the batch have

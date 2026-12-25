@@ -3573,7 +3573,9 @@ int utimes(const char*, const long*);
 char* mkdtemp(char*);
 long ptrace(int, int, void*, void*);
 int fchmodat(int, const char*, unsigned, int);
+void openlog(const char*, int, int);
 void syslog(int, const char*, ...);
+int setlogmask(int);
 int __android_log_buf_write(int, int, const char*, const char*);
 int __android_log_buf_print(int, int, const char*, const char*, ...);
 struct mallinfo_g { size_t f[10]; };
@@ -3694,7 +3696,12 @@ static void test_popular_imports(const char* dir) {
     check("ptrace(PTRACE_ATTACH) to itself: EPERM", ptrace(16, getpid(), 0, 0) == -1 && *__errno() == 1, 0);
     snprintf(b, sizeof b, "%s/times.bin", dir);
     check("fchmodat is accepted", fchmodat(-100, b, 0600, 0) == 0, 0);
-    syslog(3, "%s", "to nowhere");
+    // The lines are the run log's: "[E] bionic_guest: syslog 7", and no masked one.
+    openlog("bionic_guest", 0, 0);
+    syslog(3, "%s %d", "syslog", 7);
+    check("setlogmask: the mask that was", setlogmask(1 << 3) == 0xff && setlogmask(0) == 1 << 3, 0);
+    syslog(6, "masked");
+    setlogmask(0xff);
     check("__android_log_buf_write / _print log a line",
           __android_log_buf_write(0, 4, "bionic_guest", "buf_write") == 1 &&
               __android_log_buf_print(0, 4, "bionic_guest", "buf_print %d", 7) == 1, 0);

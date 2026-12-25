@@ -548,6 +548,9 @@ screen reader asks or listens, it is turned off again.
 - Every installed app gets a shortcut in **Start > Win.apk Apps** with its
   own icon. The shortcut starts the app through Win.apk, with the launch
   window.
+- An app's own shortcuts, the ones a long press on its icon shows on a phone
+  (a new message, a recent chat), are in the menu a right click on its
+  taskbar button or Start entry opens, from the first time the app has run.
 - A desktop shortcut is added too when **Desktop shortcut for new apps** is
   on; an app's details page adds or removes it later.
 - The installer makes `.apk` files open with Win.apk. The setting

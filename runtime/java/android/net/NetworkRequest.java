@@ -25,7 +25,7 @@
 // network), but storing it is AOSP-faithful and cheap.
 package android.net;
 
-public class NetworkRequest {
+public class NetworkRequest implements android.os.Parcelable {
     // Bitmask of NetworkCapabilities.NET_CAPABILITY_* requested.
     final long capabilities;
     // Bitmask of NetworkCapabilities.TRANSPORT_* requested (0 == "any").
@@ -42,6 +42,21 @@ public class NetworkRequest {
         this.transports = transports;
         this.networkSpecifier = networkSpecifier;
     }
+
+    @Override public int describeContents() { return 0; }
+    @Override public void writeToParcel(android.os.Parcel dest, int flags) {
+        dest.writeLong(capabilities);
+        dest.writeLong(transports);
+        dest.writeParcelable(networkSpecifier instanceof android.os.Parcelable p ? p : null, flags);
+    }
+    public static final Creator<NetworkRequest> CREATOR = new Creator<NetworkRequest>() {
+        @Override public NetworkRequest createFromParcel(android.os.Parcel in) {
+            long capabilities = in.readLong(), transports = in.readLong();
+            return new NetworkRequest(capabilities, transports,
+                    (NetworkSpecifier) in.readParcelable(NetworkRequest.class.getClassLoader()));
+        }
+        @Override public NetworkRequest[] newArray(int size) { return new NetworkRequest[size]; }
+    };
 
     public boolean hasCapability(int capability) {
         return (capabilities & (1L << capability)) != 0;

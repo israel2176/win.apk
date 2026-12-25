@@ -84,6 +84,7 @@ HostMethods native_accessibility_methods(); // native_accessibility.cpp (HostAcc
 HostMethods native_text_input_methods();    // native_text_input.cpp (WindowsTextInput: input methods, touch keyboard)
 HostMethods native_data_protection_methods(); // native_data_protection.cpp (DataProtection: DPAPI, secrets at rest)
 HostMethods native_speech_methods();             // native_speech.cpp (HostSpeech: text to speech with Windows' voices)
+HostMethods native_shortcuts_methods();          // native_shortcuts.cpp (ShortcutStore: app shortcuts as the jump list)
 HostMethods native_user_verification_methods(); // native_user_verification.cpp (UserVerificationBridge: Windows Hello)
 
 // The app's directory under the data directory, where Boot renders the
@@ -98,6 +99,7 @@ std::wstring app_dir();
 // app's Start menu shortcut with the same id, which is where Windows takes the
 // name and icon from. native_notifications.cpp.
 void set_app_user_model_id(const std::wstring& app_name);
+std::wstring process_app_user_model_id();
 
 // A URL the host hands to the app (NativeCocoa.takeHostUrls): queued, then
 // HostUrlIntake.macapkOnHostUrl is called on `env`'s thread so the intake
@@ -112,6 +114,7 @@ void ring_host_url_intake();
 // This run is of the library's app `apk`: its URL schemes are registered with Windows for it
 // (winapk/url_schemes.h). Before the JVM. native_cocoa.cpp.
 void set_library_apk(const std::wstring& apk);
+const std::wstring& library_apk();  // empty: a file from anywhere else
 
 // The App Link sign-in window (native_browser_tab.cpp): `url` in a WebView2
 // window whose navigation to `return_prefix` (AppLinks' redirect_uri without
