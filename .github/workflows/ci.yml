@@ -296,11 +296,12 @@ jobs:
         with:
           path: thirdparty/aosp-gfx
           key: aosp-gfx-${{ hashFiles('windows/test/aospgfx/fetch.sh') }}
-      # AOSP 14's sources of the graphics DLL (windows/hwui_build/fetch.sh, ~700 MB unpacked).
+      # AOSP 14's sources of the graphics DLL (windows/hwui_build/fetch.sh, ~700 MB unpacked),
+      # kept as patch_src.py left them: an edit of its changed would be made on top of the old one.
       - uses: actions/cache@v6
         with:
           path: thirdparty/aosp-hwui/src
-          key: aosp-hwui-src-${{ hashFiles('windows/hwui_build/fetch.sh') }}
+          key: aosp-hwui-src-${{ hashFiles('windows/hwui_build/fetch.sh', 'windows/hwui_build/patch_src.py') }}
       - name: Build the graphics DLL (AOSP 14's HWUI, Skia with Ganesh GL; windows/hwui_build)
         run: |
           ccache -z

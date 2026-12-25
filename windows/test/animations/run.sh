@@ -24,6 +24,6 @@ for line in "SecondActivity: enter 450 ms, exit 450 ms" "ANIMATIONS: first stopp
     "ANIMATIONS: dialog dismissed in the transition"; do
     if grep -aqF "$line" "$log"; then echo "  ok: $line"; else echo "  MISSING: $line"; fail=1; fi
 done
-python3 "$(dirname "$0")/../frame_pixels.py" "$OUT/animations.bmp" "the activity under=7f0000@25,50" \
+"${PYTHON:-python3}" "$(dirname "$0")/../frame_pixels.py" "$OUT/animations.bmp" "the activity under=7f0000@25,50" \
     "the activity opening=0000ff@75,50" "its dismissed dialog=00ff00@75,90" "beside the dialog=7f0000@25,90" || fail=1
 exit "$fail"
