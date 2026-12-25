@@ -303,6 +303,8 @@ final class ActiveServices {
     synchronized void setServiceForeground(IBinder token, int id, int type) {
         ServiceRecord r = byToken.get(token);
         if (r == null) return;
+        // startForeground with no type is the manifest's (setServiceForegroundInnerLocked).
+        if (type == ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST) type = r.info.getForegroundServiceType();
         r.foregroundId = id;
         r.foregroundType = id != 0 ? type : 0;
     }

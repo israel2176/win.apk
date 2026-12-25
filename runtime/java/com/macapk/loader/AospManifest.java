@@ -11,7 +11,8 @@
 // permission groups it declares, each made into the record PackageManager hands out by the system
 // server's own PackageInfoUtils; and the application's own record, ApplicationInfo, made by the
 // same class from the parse and the system's state of the package (applicationInfo below), with an
-// activity's and a receiver's, ActivityInfo (activityInfo below).
+// activity's and a receiver's, a service's and a provider's (activityInfo, serviceInfo and
+// providerInfo below).
 //
 // One parse per file, kept. Where AOSP's parser cannot read the file (a bundle that is not an APK,
 // one split alone, a manifest Android would refuse at install, a JVM with no AOSP resources or
@@ -61,6 +62,8 @@ final class AospManifest {
     private final ParsedPackage pkg;
     /** The activities, aliases and receivers by class name. */
     private final Map<String, com.android.server.pm.pkg.component.ParsedActivity> activities = new HashMap<>();
+    private final Map<String, com.android.server.pm.pkg.component.ParsedService> services = new HashMap<>();
+    private final Map<String, com.android.server.pm.pkg.component.ParsedProvider> providers = new HashMap<>();
 
     private AospManifest(ParsedPackage p) {
         packageName = p.getPackageName();
@@ -85,6 +88,8 @@ final class AospManifest {
         note(p.getReceivers());
         note(p.getServices());
         note(p.getProviders());
+        for (com.android.server.pm.pkg.component.ParsedService s : p.getServices()) services.put(s.getName(), s);
+        for (com.android.server.pm.pkg.component.ParsedProvider c : p.getProviders()) providers.put(c.getName(), c);
     }
 
     private void noteFilters(com.android.server.pm.pkg.component.ParsedActivity c) {
@@ -203,6 +208,24 @@ final class AospManifest {
         com.android.server.pm.pkg.component.ParsedActivity a = activities.get(className);
         if (a == null || TRANSIENT == null) return null;
         return com.android.server.pm.parsing.PackageInfoUtils.generateActivityInfo(pkg, a, flags,
+                INSTALLED, application, 0, INSTALLED_STATE);
+    }
+
+    /** ServiceInfo of a service, as activityInfo above (PackageInfoUtils.generateServiceInfo). */
+    android.content.pm.ServiceInfo serviceInfo(String className, long flags,
+                                               android.content.pm.ApplicationInfo application) {
+        com.android.server.pm.pkg.component.ParsedService s = services.get(className);
+        if (s == null || TRANSIENT == null) return null;
+        return com.android.server.pm.parsing.PackageInfoUtils.generateServiceInfo(pkg, s, flags,
+                INSTALLED, application, 0, INSTALLED_STATE);
+    }
+
+    /** ProviderInfo of a provider, as activityInfo above (PackageInfoUtils.generateProviderInfo). */
+    android.content.pm.ProviderInfo providerInfo(String className, long flags,
+                                                 android.content.pm.ApplicationInfo application) {
+        com.android.server.pm.pkg.component.ParsedProvider p = providers.get(className);
+        if (p == null || TRANSIENT == null) return null;
+        return com.android.server.pm.parsing.PackageInfoUtils.generateProviderInfo(pkg, p, flags,
                 INSTALLED, application, 0, INSTALLED_STATE);
     }
 

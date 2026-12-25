@@ -561,14 +561,41 @@ public final class Manifest {
         try {
             return aosp.activityInfo(className, flags, application);
         } catch (Throwable t) {
-            if (!aospActivityInfoFailed) {
-                aospActivityInfoFailed = true;
-                NativeLog.w("Win.apk.AospManifest", "no AOSP activity record of " + className + " (" + t + ")");
-            }
+            noAospRecord("activity", className, t);
             return null;
         }
     }
-    private boolean aospActivityInfoFailed;
+
+    /** The same of a service (AospManifest.serviceInfo). */
+    public android.content.pm.ServiceInfo serviceInfo(String className, long flags,
+                                                      android.content.pm.ApplicationInfo application) {
+        if (aosp == null) return null;
+        try {
+            return aosp.serviceInfo(className, flags, application);
+        } catch (Throwable t) {
+            noAospRecord("service", className, t);
+            return null;
+        }
+    }
+
+    /** The same of a provider (AospManifest.providerInfo). */
+    public android.content.pm.ProviderInfo providerInfo(String className, long flags,
+                                                        android.content.pm.ApplicationInfo application) {
+        if (aosp == null) return null;
+        try {
+            return aosp.providerInfo(className, flags, application);
+        } catch (Throwable t) {
+            noAospRecord("provider", className, t);
+            return null;
+        }
+    }
+
+    private void noAospRecord(String kind, String className, Throwable t) {
+        if (aospComponentInfoFailed) return;
+        aospComponentInfoFailed = true;
+        NativeLog.w("Win.apk.AospManifest", "no AOSP " + kind + " record of " + className + " (" + t + ")");
+    }
+    private boolean aospComponentInfoFailed;
 
     /** PackageInfo.permissions for these flags: every `<permission>` and `<permission-tree>` in
      *  order, each the record the system server's PackageInfoUtils makes of AOSP's parse (label,

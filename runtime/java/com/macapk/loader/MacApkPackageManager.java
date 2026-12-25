@@ -4529,7 +4529,13 @@ public final class MacApkPackageManager extends PackageManager {
         if (!macapkIsComponentEnabled(cls, entry.enabled, flags)) {
             throw new NameNotFoundException(component.flattenToString());
         }
-        ServiceInfo info = new ServiceInfo();
+        // AOSP's record, made of its parse; filled from Manifest's reading where there is none
+        // (toActivityInfo).
+        ApplicationInfo application = makeAppInfo(flags);
+        Manifest m = manifest();
+        ServiceInfo info = m != null ? m.serviceInfo(entry.name, flags, application) : null;
+        if (info != null) return info;
+        info = new ServiceInfo();
         // ⚠ v1.0.940: applicationInfo MUST be attached. ComponentInfo.isEnabled()
         // is `enabled && applicationInfo.enabled` -- an UNCONDITIONAL deref, as
         // it is on AOSP, which is safe there only because PackageManagerService
@@ -4537,7 +4543,7 @@ public final class MacApkPackageManager extends PackageManager {
         // providerInfo.isEnabled() throw NPE, and put null-bearing objects into
         // PackageInfo.services / .providers for getPackageInfo(GET_SERVICES).
         // toActivityInfo already did this; these two were simply missed.
-        info.applicationInfo = makeAppInfo(flags);
+        info.applicationInfo = application;
         info.name        = entry.name;
         info.packageName = this.packageName;
         // AOSP ComponentInfo.processName: the declared android:process, else the application's
@@ -4578,7 +4584,17 @@ public final class MacApkPackageManager extends PackageManager {
         if (!macapkIsComponentEnabled(cls, entry.enabled, flags)) {
             throw new NameNotFoundException(component.flattenToString());
         }
-        ProviderInfo info = new ProviderInfo();
+        return toProviderInfo(entry, flags);
+    }
+
+    /** A provider's record: AOSP's, made of its parse, or filled from Manifest's reading where there
+     *  is none (toActivityInfo). */
+    private ProviderInfo toProviderInfo(Manifest.ProviderEntry entry, int flags) {
+        ApplicationInfo application = makeAppInfo(flags);
+        Manifest m = manifest();
+        ProviderInfo info = m != null ? m.providerInfo(entry.name, flags, application) : null;
+        if (info != null) return info;
+        info = new ProviderInfo();
         // ⚠ v1.0.940: applicationInfo MUST be attached. ComponentInfo.isEnabled()
         // is `enabled && applicationInfo.enabled` -- an UNCONDITIONAL deref, as
         // it is on AOSP, which is safe there only because PackageManagerService
@@ -4586,7 +4602,7 @@ public final class MacApkPackageManager extends PackageManager {
         // providerInfo.isEnabled() throw NPE, and put null-bearing objects into
         // PackageInfo.services / .providers for getPackageInfo(GET_SERVICES).
         // toActivityInfo already did this; these two were simply missed.
-        info.applicationInfo = makeAppInfo(flags);
+        info.applicationInfo = application;
         info.name        = entry.name;
         info.authority   = entry.resolvedAuthorities(null);
         info.packageName = this.packageName;
@@ -4635,42 +4651,7 @@ public final class MacApkPackageManager extends PackageManager {
             if (!macapkIsComponentEnabled(entry.name, entry.enabled, flags)) {
                 continue;
             }
-            ProviderInfo info = new ProviderInfo();
-            // ⚠ v1.0.940: applicationInfo MUST be attached. ComponentInfo.isEnabled()
-            // is `enabled && applicationInfo.enabled` -- an UNCONDITIONAL deref, as
-            // it is on AOSP, which is safe there only because PackageManagerService
-            // always attaches one. Leaving it null made serviceInfo.isEnabled() and
-            // providerInfo.isEnabled() throw NPE, and put null-bearing objects into
-            // PackageInfo.services / .providers for getPackageInfo(GET_SERVICES).
-            // toActivityInfo already did this; these two were simply missed.
-            info.applicationInfo = makeAppInfo(flags);
-            info.name        = entry.name;
-            info.authority   = authorities;
-            info.packageName = this.packageName;
-            info.processName = macapkComponentProcess(entry.name);   // see toServiceInfo
-            // The MANIFEST value, never the runtime-resolved one. AOSP puts the
-            // manifest value in the info object (PackageInfoUtils.java:829) and applies
-            // the setComponentEnabledSetting override at QUERY time -- copying the
-            // effective state in here would break WorkManager, which reads
-            // getInfo(name, MATCH_DISABLED_COMPONENTS).enabled specifically to learn the
-            // manifest default (PackageManagerHelper.kt:49-125). Until v1.1.0 this was
-            // never assigned at all, so it kept ComponentInfo's `= true` default and
-            // providerInfo.isEnabled() lied for the two corpus providers that declare
-            // android:enabled="false".
-            info.enabled     = entry.enabled;
-            info.exported    = entry.exported;
-            info.initOrder   = entry.initOrder;
-            info.grantUriPermissions = entry.grantUriPermissions;
-            macapkFillProviderPermissions(info, entry);
-            if ((flags & GET_META_DATA) != 0 && !entry.metaData.isEmpty()) {
-                android.os.Bundle md = new android.os.Bundle();
-                for (Map.Entry<String, String> e : entry.metaData.entrySet()) {
-                    putTypedMeta(md, e.getKey(), e.getValue(),
-                                 entry.metaDataTypes.get(e.getKey()));
-                }
-                info.metaData = md;
-            }
-            return info;
+            return toProviderInfo(entry, flags);
         }
         // Not ours: on a device PMS resolves every installed package's
         // providers. With the broker on, ask it which package declares the

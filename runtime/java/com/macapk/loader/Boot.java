@@ -2842,17 +2842,23 @@ public final class Boot {
                     continue;
                 }
             }
-            android.content.pm.ProviderInfo info = new android.content.pm.ProviderInfo();
-            info.name = entry.name;
-            info.authority = entry.resolvedAuthorities(resources);
-            info.packageName = manifest.packageName;
+            // The record the activity manager hands a process its providers in
+            // (ContentProviderHelper.generateApplicationProvidersLocked asks with this flag).
+            android.content.pm.ProviderInfo info = manifest.providerInfo(entry.name,
+                    android.content.pm.PackageManager.GET_URI_PERMISSION_PATTERNS, ai);
+            if (info == null) {
+                info = new android.content.pm.ProviderInfo();
+                info.name = entry.name;
+                info.authority = entry.resolvedAuthorities(resources);
+                info.packageName = manifest.packageName;
+                info.applicationInfo = ai;
+                info.initOrder = entry.initOrder;
+                info.exported = entry.exported;
+                info.grantUriPermissions = entry.grantUriPermissions;
+                MacApkPackageManager.macapkFillProviderPermissions(info, entry);
+            }
             info.processName = ai.processName;
-            info.applicationInfo = ai;
-            info.initOrder = entry.initOrder;
-            info.exported = entry.exported;
             info.enabled = true;
-            info.grantUriPermissions = entry.grantUriPermissions;
-            MacApkPackageManager.macapkFillProviderPermissions(info, entry);
             out.add(info);
         }
         return out;

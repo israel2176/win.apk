@@ -28,10 +28,9 @@
 # are the system server's on a device; here they run in the app's process, as the package service
 # does (docs/research/core-compat.md, section 6). With them PackageInfoUtils, which makes the
 # records PackageManager hands out from a parse: a permission's, a permission group's, the
-# application's, an activity's and a receiver's so far. From the application's on they ask for the
-# system's state of the package, the
-# interfaces PackageStateInternal and PackageUserStateInternal, which com.macapk.loader.AospManifest
-# answers.
+# application's, an activity's, a receiver's, a service's and a provider's. From
+# the application's on they ask for the system's state of the package, the interfaces
+# PackageStateInternal and PackageUserStateInternal, which com.macapk.loader.AospManifest answers.
 #
 #   aosp_app_take <android-all's entry list>    prints the class files to take, one per line
 

@@ -464,7 +464,7 @@ for `enabled`: it does not.
    which components are answered: `setComponentEnabledSetting` and the
    caller's flags. The same comparison, over the 1,756 activities and
    receivers of the 92 apps and every public field of the record
-   (`ACTIVITY-DIFF`), says what Win.apk's reading had wrong or left out:
+   (`COMPONENT-DIFF`), says what Win.apk's reading had wrong or left out:
 
    - `processName` was the attribute's text (`:acra`) and is the process's name
      (`com.ichi2.anki:acra`): 11 components.
@@ -479,7 +479,20 @@ for `enabled`: it does not.
      (1) were not read, receivers carried an activity's `configChanges` and
      `maxRecents` (518), and 8 labels named another resource.
 
-   Next, in this order: services, then providers.
+   **The fourth is built: services and providers**, by `generateServiceInfo`
+   and `generateProviderInfo`; `Boot` installs the app's providers from the
+   same records. Over 375 more components the providers' were the same in every
+   field already. A service's lacked its foreground service type (81; what
+   `Service.getForegroundServiceType` answers after a `startForeground` that
+   names none), `directBootAware` (54), its label (51), icon (36) and
+   description (3), which a tile or an engine list shows.
+   `uriPermissionPatterns` is there only for `GET_URI_PERMISSION_PATTERNS`, as
+   on a device.
+
+   With these, every record of a parsed file is AOSP's. What is left of
+   `Manifest`'s own reading are the entries the runtime works with (filters,
+   enabled states, process names) and the fallback where AOSP's parser reads no
+   such file.
 
 ## 7. ART's run-tests through the DEX converter
 
