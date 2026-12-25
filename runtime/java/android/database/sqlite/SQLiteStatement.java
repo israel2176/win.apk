@@ -36,12 +36,13 @@ public class SQLiteStatement extends SQLiteProgram {
         }
         long handle = (db != null) ? db.macapkDbHandle() : 0L;
         String err = (handle != 0) ? NativeSqlite.nativeErrmsg(handle) : "(no db)";
+        int code = (handle != 0) ? NativeSqlite.nativeErrcode(handle) : rc;
         NativeSqlite.nativeReset(stmt);
         if (rc == NativeSqlite.SQLITE_ROW) {
             throw new SQLiteException(
                 "Queries can be performed using SQLiteDatabase query or rawQuery methods only.");
         }
-        throw exceptionForRc(rc, err);
+        throw exceptionForRc(code, err, null);
     }
 
     // The three write-execute paths below run OUTSIDE SQLiteDatabase's
@@ -112,6 +113,7 @@ public class SQLiteStatement extends SQLiteProgram {
             if (stmt == 0) return 0;
             int rc = NativeSqlite.nativeStep(stmt);
             if (rc != NativeSqlite.SQLITE_ROW) {
+                if (rc != NativeSqlite.SQLITE_DONE) throw stepFailure(stmt);
                 // AOSP throws SQLiteDoneException when a query that is
                 // expected to yield exactly one row returns none (so callers
                 // can distinguish "no rows" from a legitimate value of 0).
@@ -131,6 +133,7 @@ public class SQLiteStatement extends SQLiteProgram {
             if (stmt == 0) return null;
             int rc = NativeSqlite.nativeStep(stmt);
             if (rc != NativeSqlite.SQLITE_ROW) {
+                if (rc != NativeSqlite.SQLITE_DONE) throw stepFailure(stmt);
                 // AOSP throws SQLiteDoneException for an empty result (see
                 // simpleQueryForLong). null is reserved for a row whose first
                 // column is genuinely NULL, not for "no row".
@@ -191,31 +194,73 @@ public class SQLiteStatement extends SQLiteProgram {
         return "SQLiteProgram: " + getSql();
     }
 
-    /** Map a sqlite3 result code to the closest AOSP exception subclass.
-     *  Room and many other Room-using apps catch specific subclasses
-     *  (e.g. SQLiteConstraintException for INSERT OR ABORT failure) so
-     *  the granularity matters. Codes reference: https://www.sqlite.org/rescode.html
-     *  Constants mirrored from AOSP frameworks/base/core/java/android/
-     *  database/sqlite/SQLiteException.java + subclasses. */
-    static SQLiteException exceptionForRc(int rc, String detail) {
-        String msg = "sqlite3 rc=" + rc + ": " + (detail != null ? detail : "(no detail)");
-        switch (rc & 0xFF) {  // primary code (low 8 bits per sqlite docs)
-            case 19: return new SQLiteConstraintException(msg);
-            case 13: return new SQLiteFullException(msg);
+    /** A step that failed, as AOSP reports it; the statement is reset. */
+    static RuntimeException stepFailure(long stmt) {
+        long handle = NativeSqlite.nativeDbHandle(stmt);
+        RuntimeException e = exceptionForRc(NativeSqlite.nativeErrcode(handle),
+                NativeSqlite.nativeErrmsg(handle), null);
+        NativeSqlite.nativeReset(stmt);
+        return e;
+    }
+
+    /** A statement that did not compile, as AOSP reports it. */
+    static RuntimeException prepareFailure(long dbHandle, String sql) {
+        return exceptionForRc(NativeSqlite.nativeErrcode(dbHandle), NativeSqlite.nativeLastExecError(),
+                ", while compiling: " + sql);
+    }
+
+    /** AOSP's throw_sqlite3_exception (core/jni/android_database_SQLiteCommon.cpp): the exception
+     *  class by the primary result code and the message, "<sqlite's> (code <n> <name>)[: <more>]".
+     *  Apps catch the classes and read the code out of the message. */
+    static RuntimeException exceptionForRc(int rc, String detail, String more) {
+        String msg = (detail != null ? detail : "unknown error") + " (code " + rc + " " + codeName(rc) + ")"
+                + (more != null ? ": " + more : "");
+        switch (rc & 0xFF) {
+            case 3:  return new SQLiteAccessPermException(msg);
+            case 4:  return new SQLiteAbortException(msg);
+            case 5:  return new SQLiteDatabaseLockedException(msg);
+            case 6:  return new SQLiteTableLockedException(msg);
             case 7:  return new SQLiteOutOfMemoryException(msg);
-            case 6:  return new SQLiteDatabaseLockedException(msg);
-            case 11: return new SQLiteDatabaseCorruptException(msg);
-            case 10: return new SQLiteDiskIOException(msg);
             case 8:  return new SQLiteReadOnlyDatabaseException(msg);
+            case 9:  return new android.os.OperationCanceledException(msg);
+            case 10: return new SQLiteDiskIOException(msg);
+            case 11:
+            case 26: return new SQLiteDatabaseCorruptException(msg);
+            case 13: return new SQLiteFullException(msg);
             case 14: return new SQLiteCantOpenDatabaseException(msg);
             case 18: return new SQLiteBlobTooBigException(msg);
+            case 19: return new SQLiteConstraintException(msg);
             case 20: return new SQLiteDatatypeMismatchException(msg);
             case 21: return new SQLiteMisuseException(msg);
-            case 23: return new SQLiteAccessPermException(msg);
             case 25: return new SQLiteBindOrColumnIndexOutOfRangeException(msg);
-            case 4:  return new SQLiteAbortException(msg);
-            case 5:  return new SQLiteTableLockedException(msg);
             default: return new SQLiteException(msg);
+        }
+    }
+
+    private static final String[] CODES = {"OK", "ERROR", "INTERNAL", "PERM", "ABORT", "BUSY", "LOCKED", "NOMEM",
+            "READONLY", "INTERRUPT", "IOERR", "CORRUPT", "NOTFOUND", "FULL", "CANTOPEN", "PROTOCOL", "EMPTY", "SCHEMA",
+            "TOOBIG", "CONSTRAINT", "MISMATCH", "MISUSE", "NOLFS", "AUTH", "FORMAT", "RANGE", "NOTADB"};
+
+    /** sqlite3.h's name of a result code: an extended one's own where apps meet it, else its primary's. */
+    private static String codeName(int rc) {
+        switch (rc) {
+            case 261:  return "SQLITE_BUSY_RECOVERY";
+            case 517:  return "SQLITE_BUSY_SNAPSHOT";
+            case 262:  return "SQLITE_LOCKED_SHAREDCACHE";
+            case 275:  return "SQLITE_CONSTRAINT_CHECK";
+            case 531:  return "SQLITE_CONSTRAINT_COMMITHOOK";
+            case 787:  return "SQLITE_CONSTRAINT_FOREIGNKEY";
+            case 1043: return "SQLITE_CONSTRAINT_FUNCTION";
+            case 1299: return "SQLITE_CONSTRAINT_NOTNULL";
+            case 1555: return "SQLITE_CONSTRAINT_PRIMARYKEY";
+            case 1811: return "SQLITE_CONSTRAINT_TRIGGER";
+            case 2067: return "SQLITE_CONSTRAINT_UNIQUE";
+            case 2323: return "SQLITE_CONSTRAINT_VTAB";
+            case 2579: return "SQLITE_CONSTRAINT_ROWID";
+            case 1032: return "SQLITE_READONLY_DBMOVED";
+            default:
+                int primary = rc & 0xFF;
+                return primary < CODES.length ? "SQLITE_" + CODES[primary] : "SQLITE_UNKNOWN";
         }
     }
 }

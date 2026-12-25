@@ -37,6 +37,13 @@ int full_pathname(sqlite3_vfs*, const char* name, int n, char* out) {
     return g_base->xFullPathname(g_base, name, n, out);
 }
 
+// SQLite opens its files with no FILE_SHARE_DELETE, so nothing could delete or rename a database that is
+// open, or whose cursor is still open after its close. On Android both work, as everywhere on Linux.
+HANDLE WINAPI create_file(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security, DWORD disposition,
+                          DWORD flags, HANDLE file_template) {
+    return CreateFileW(name, access, share | FILE_SHARE_DELETE, security, disposition, flags, file_template);
+}
+
 }  // namespace
 
 namespace winapk::host {
@@ -45,6 +52,7 @@ void sqlite_android_paths_init() {
     if (g_base) return;
     g_base = sqlite3_vfs_find(nullptr);
     if (!g_base) return;
+    g_base->xSetSystemCall(g_base, "CreateFileW", reinterpret_cast<sqlite3_syscall_ptr>(create_file));
     g_vfs = *g_base;
     g_vfs.zName = "winapk-android-paths";
     g_vfs.xFullPathname = full_pathname;

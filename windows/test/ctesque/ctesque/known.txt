@@ -1,0 +1,14 @@
+# Tests of ctesque that do not pass, and why. run.sh fails on any other, and says when one of these passes.
+# Espresso's click goes through InputManager.injectInputEvent, which an app has no permission for on a phone
+# (a test's instrumentation has); Win.apk has no instrumentation.
+android.animation.AnimationTest.propertyValuesHolder
+# UiAutomation: the shell's own connection to the system, not an app's.
+android.app.UiAutomationTest.setRotation_freeze90_isLandscape
+android.app.UiAutomationTest.setRotation_freeze180_isPortrait
+# Bitmap.createBitmap(Picture) draws on a hardware bitmap through an ImageReader's window, a stub in
+# windows/hwui_build/glue/stubs.cpp.
+android.graphics.BitmapTest.createBitmap
+# NTFS keeps no executable bit: chmod's is not there to read back.
+android.system.ctesque.OsTest.getStat_executableFalse
+# PhoneNumberUtils.formatNumber is libphonenumber's, whose data (5 MB) Win.apk does not ship.
+android.telephony.PhoneNumberUtilsTest.formatNumber

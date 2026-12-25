@@ -520,3 +520,41 @@ What is left: `libRS.so` (RenderScript) is not there; there are no linker
 namespaces, so a library that two class loaders' libraries both need is one
 copy, where Android loads one for each; and `/system/lib64` and the APEXes'
 library folders are not there as folders.
+
+## 10. Robolectric's tests in Win.apk
+
+Robolectric keeps tests of the framework that must pass on a device too
+(`integration_tests/ctesque`), and most of CTS's graphics tests
+(`integration_tests/nativegraphics`), all written for JUnit 4 with
+androidx.test. `windows/test/ctesque/build.sh` builds both, from the copy AOSP
+keeps of Robolectric, as two apps with the SDK's tools; an activity runs them,
+each class on its own, and `standin/` answers what the tests ask of Robolectric
+itself (the API level, a few "shadows") as a device would. `run.sh` compares
+each test with the module's `known.txt`; a step of CI's "Bionic's tests through
+the shim" job.
+
+ctesque: 412 of 418 pass; the first run, 384. nativegraphics: 729 of 745, of a
+suite the first run did not reach the end of. What they found, fixed with them:
+
+- `Path.getPathIterator` (API 34) ended the process: AOSP's native writes the
+  points at the address `VMRuntime.addressOf` gives of a Java array, which
+  HotSpot has none of to give.
+- `BitmapFactory.decodeFileDescriptor` gave null and `ImageDecoder` refused a
+  `File`: AOSP's natives take the descriptor's number, which Java's have not on
+  Windows. Only HEIF and AVIF were read from one.
+- SQLite's errors were other exceptions with other messages, a query that
+  failed midway ended quietly, `REGEXP` was missing, and an open database's
+  file could not be deleted.
+- `ContentResolver.openInputStream` and its like gave null for an address no
+  provider serves, where Android throws `FileNotFoundException`, and did not
+  open `android.resource:`. Its queries and calls still give null or 0 for an
+  unknown provider where Android's `insert`, `update`, `delete` and `call`
+  throw `IllegalArgumentException`.
+- `Time`, `Rational`, `SpannableString`, `SpannedString`, `MimeTypeMap`,
+  `MotionEvent`, `KeyCharacterMap`, `CookieManager` and `PackageManager`
+  differed from AOSP in details; `Rational`, the two strings and `MimeTypeMap`
+  are AOSP's own classes now.
+
+The largest group left is one cause: an `ImageReader`'s window is a stub on
+AOSP's graphics, so a frame drawn into it, `Bitmap.createBitmap(Picture)`'s
+among them, does not come back.

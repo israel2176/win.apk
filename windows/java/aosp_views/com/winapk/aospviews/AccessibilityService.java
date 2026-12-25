@@ -17,8 +17,10 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.os.IBinder;
 import android.os.RemoteException;
 import android.view.IWindow;
+import android.view.MagnificationSpec;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.IAccessibilityInteractionConnection;
+import android.view.accessibility.IAccessibilityManager;
 import android.view.accessibility.IAccessibilityManagerClient;
 
 import java.util.ArrayList;
@@ -93,6 +95,15 @@ public final class AccessibilityService {
     }
 
     public void removeAccessibilityInteractionConnection(IWindow window) {}
+
+    /** Neither moved nor magnified: a node an app asks of its own window
+     *  (setQueryFromAppProcessEnabled) is where the view says. */
+    public IAccessibilityManager.WindowTransformationSpec getWindowTransformationSpec(int windowId) {
+        IAccessibilityManager.WindowTransformationSpec spec = new IAccessibilityManager.WindowTransformationSpec();
+        spec.transformationMatrix = new float[] {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        spec.magnificationSpec = new MagnificationSpec();
+        return spec;
+    }
 
     public long getRecommendedTimeoutMillis() { return 0L; }
 

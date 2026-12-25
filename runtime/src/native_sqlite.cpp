@@ -410,8 +410,68 @@ void fn_like(sqlite3_context* ctx, int argc, sqlite3_value** argv) {
     sqlite3_result_int(ctx, like_match(pat, 0, txt, 0, esc) ? 1 : 0);
 }
 
+JavaVM* g_vm = nullptr;  // RegisterNativeSqliteMethods
+
+JNIEnv* step_env() {
+    JNIEnv* env = nullptr;
+    if (g_vm) g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    return env;
+}
+
+void free_pattern(void* p) {
+    if (JNIEnv* env = step_env()) env->DeleteGlobalRef(static_cast<jobject>(p));
+}
+
+/** X REGEXP Y, which SQLITE_ENABLE_ICU also gives (ext/icu's icuRegexpFunc): whether the whole of X
+ *  matches Y, NULL when either is. By java.util.regex, as a statement is only stepped from Java; the
+ *  compiled pattern is kept for the statement's next rows. */
+void fn_regexp(sqlite3_context* ctx, int, sqlite3_value** argv) {
+    JNIEnv* env = step_env();
+    if (!env || sqlite3_value_type(argv[0]) == SQLITE_NULL || sqlite3_value_type(argv[1]) == SQLITE_NULL) return;
+    auto text = [&](sqlite3_value* v) {
+        const void* s = sqlite3_value_text16(v);  // before its length, which is the converted text's
+        return env->NewString(static_cast<const jchar*>(s), sqlite3_value_bytes16(v) / 2);
+    };
+    jclass cls = env->FindClass("java/util/regex/Pattern");
+    auto pattern = static_cast<jobject>(sqlite3_get_auxdata(ctx, 0));
+    jobject compiled = nullptr;
+    if (!pattern) {
+        jstring s = text(argv[0]);
+        compiled = pattern = env->CallStaticObjectMethod(
+            cls, env->GetStaticMethodID(cls, "compile", "(Ljava/lang/String;)Ljava/util/regex/Pattern;"), s);
+        env->DeleteLocalRef(s);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(cls);
+            sqlite3_result_error(ctx, "ICU error: uregex_open(): U_REGEX_RULE_SYNTAX", -1);
+            return;
+        }
+    }
+    jstring input = text(argv[1]);
+    jobject matcher = env->CallObjectMethod(
+        pattern, env->GetMethodID(cls, "matcher", "(Ljava/lang/CharSequence;)Ljava/util/regex/Matcher;"), input);
+    jclass matcher_cls = env->GetObjectClass(matcher);
+    const jboolean matches = env->CallBooleanMethod(matcher, env->GetMethodID(matcher_cls, "matches", "()Z"));
+    if (env->ExceptionCheck()) {  // a pattern whose backtracking overflows the stack
+        env->ExceptionClear();
+        sqlite3_result_error(ctx, "ICU error: uregex_matches(): U_REGEX_STACK_OVERFLOW", -1);
+    } else {
+        sqlite3_result_int(ctx, matches ? 1 : 0);
+    }
+    env->DeleteLocalRef(matcher_cls);
+    env->DeleteLocalRef(matcher);
+    env->DeleteLocalRef(input);
+    env->DeleteLocalRef(cls);
+    if (compiled) {
+        sqlite3_set_auxdata(ctx, 0, env->NewGlobalRef(compiled), free_pattern);
+        env->DeleteLocalRef(compiled);
+    }
+}
+
 void register_android_sqlite(sqlite3* db) {
     if (!db) return;
+    sqlite3_create_function(db, "regexp", 2, SQLITE_UTF16 | SQLITE_DETERMINISTIC | SQLITE_INNOCUOUS, nullptr, fn_regexp,
+                            nullptr, nullptr);
     // Unicode case mapping, replacing SQLite's ASCII-only builtins.
     sqlite3_create_function(db, "upper", 1, SQLITE_UTF8, nullptr, fn_upper, nullptr, nullptr);
     sqlite3_create_function(db, "lower", 1, SQLITE_UTF8, nullptr, fn_lower, nullptr, nullptr);
@@ -725,6 +785,16 @@ Java_com_macapk_loader_NativeSqlite_nativeErrmsg(JNIEnv* env, jclass, jlong db) 
     return s2j(env, sqlite3_errmsg(db_of(db)));
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_macapk_loader_NativeSqlite_nativeErrcode(JNIEnv*, jclass, jlong db) {
+    return db ? sqlite3_extended_errcode(db_of(db)) : SQLITE_MISUSE;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_macapk_loader_NativeSqlite_nativeDbHandle(JNIEnv*, jclass, jlong stmt) {
+    return stmt ? handle_of(sqlite3_db_handle(stmt_of(stmt))) : 0;
+}
+
 // ---------- nativeLibversion() -> String (diagnostic) ----------
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_macapk_loader_NativeSqlite_nativeLibversion(JNIEnv* env, jclass) {
@@ -769,11 +839,14 @@ const JNINativeMethod kNativeSqliteMethods[] = {
     {(char*)"nativeChanges",         (char*)"(J)I",                      (void*)Java_com_macapk_loader_NativeSqlite_nativeChanges},
     {(char*)"nativeLastInsertRowid", (char*)"(J)J",                      (void*)Java_com_macapk_loader_NativeSqlite_nativeLastInsertRowid},
     {(char*)"nativeErrmsg",          (char*)"(J)Ljava/lang/String;",    (void*)Java_com_macapk_loader_NativeSqlite_nativeErrmsg},
+    {(char*)"nativeErrcode",         (char*)"(J)I",                      (void*)Java_com_macapk_loader_NativeSqlite_nativeErrcode},
+    {(char*)"nativeDbHandle",        (char*)"(J)J",                      (void*)Java_com_macapk_loader_NativeSqlite_nativeDbHandle},
     {(char*)"nativeLibversion",      (char*)"()Ljava/lang/String;",      (void*)Java_com_macapk_loader_NativeSqlite_nativeLibversion},
 };
 
 // Called from native_methods.cpp::RegisterAllNativeMethods at boot.
 void RegisterNativeSqliteMethods(JNIEnv* env) {
+    env->GetJavaVM(&g_vm);
     jclass cls = env->FindClass("com/macapk/loader/NativeSqlite");
     if (!cls) {
         std::fprintf(stderr, "[macapk] FindClass(NativeSqlite) failed\n");

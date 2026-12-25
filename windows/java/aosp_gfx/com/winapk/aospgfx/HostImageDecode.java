@@ -10,6 +10,7 @@ import android.graphics.Rect;
 import android.util.Log;
 import android.util.Size;
 
+import java.io.ByteArrayInputStream;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -36,8 +37,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * Android's decoders would have: BitmapFactory's Options (bounds, sample size, density scaling, config,
  * mutability, premultiplication, inBitmap) and not turned upright; ImageDecoder's target size, crop,
  * post-processor and mutability, turned upright by the file's irot / imir as Android's ImageDecoder does.
- * A stream or a file descriptor has its first {@link HeifContainer#SNIFF_BYTES} bytes read ahead to tell
- * (a stream read once cannot be given to a second decoder); a byte array is looked at only after AOSP's
+ * A stream has its first {@link HeifContainer#SNIFF_BYTES} bytes read ahead to tell (a stream read once
+ * cannot be given to a second decoder); a file descriptor, which AOSP's natives cannot read on Windows, is
+ * read here into one of the other two forms; a byte array is looked at only after AOSP's
  * decoder failed. When Windows has no decoder for it the result is the one Android gives for a format it
  * cannot read: null from BitmapFactory, AOSP's DecodeException from ImageDecoder.
  */
@@ -46,8 +48,8 @@ public final class HostImageDecode {
 
     private static final String TAG = "HostImageDecode";
 
-    private static final MethodHandle BF_BYTES, BF_STREAM, BF_FD;
-    private static final MethodHandle ID_BYTES, ID_BUFFER, ID_STREAM, ID_FD;
+    private static final MethodHandle BF_BYTES, BF_STREAM;
+    private static final MethodHandle ID_BYTES, ID_BUFFER, ID_STREAM;
     private static final MethodHandle ID_DECODE, ID_SAMPLED, ID_PADDING, ID_CLOSE, ID_MIME, ID_COLORSPACE;
     private static final MethodHandle ID_NEW, ID_POST_PROCESS, SET_IMMUTABLE;
 
@@ -60,8 +62,6 @@ public final class HostImageDecode {
                     Bitmap.class, byte[].class, int.class, int.class, o, long.class, long.class));
             BF_STREAM = bf.findStatic(BitmapFactory.class, "nativeDecodeStream", MethodType.methodType(
                     Bitmap.class, InputStream.class, byte[].class, Rect.class, o, long.class, long.class));
-            BF_FD = bf.findStatic(BitmapFactory.class, "nativeDecodeFileDescriptor", MethodType.methodType(
-                    Bitmap.class, FileDescriptor.class, Rect.class, o, long.class, long.class));
 
             MethodHandles.Lookup id = MethodHandles.privateLookupIn(ImageDecoder.class, me);
             Class<?> d = ImageDecoder.class, s = ImageDecoder.Source.class;
@@ -71,8 +71,6 @@ public final class HostImageDecode {
                     MethodType.methodType(d, ByteBuffer.class, int.class, int.class, boolean.class, s));
             ID_STREAM = id.findStatic(d, "nCreate",
                     MethodType.methodType(d, InputStream.class, byte[].class, boolean.class, s));
-            ID_FD = id.findStatic(d, "nCreate",
-                    MethodType.methodType(d, FileDescriptor.class, long.class, boolean.class, s));
             ID_DECODE = id.findStatic(d, "nDecodeBitmap", MethodType.methodType(Bitmap.class, long.class, d,
                     boolean.class, int.class, int.class, Rect.class, boolean.class, int.class, boolean.class,
                     boolean.class, boolean.class, long.class, boolean.class));
@@ -145,15 +143,21 @@ public final class HostImageDecode {
 
     public static Bitmap nativeDecodeFileDescriptor(FileDescriptor fd, Rect padding, BitmapFactory.Options opts,
             long inBitmap, long colorSpace) {
-        byte[] all = heifFromFd(fd, -1);
-        if (all == null) {
-            try {
-                return (Bitmap) BF_FD.invokeExact(fd, padding, opts, inBitmap, colorSpace);
-            } catch (Throwable t) {
-                throw unchecked(t);
-            }
+        byte[] all = bytesFromFd(fd, -1);
+        if (all == null) return null;
+        return nativeDecodeStream(new ByteArrayInputStream(all), new byte[16 * 1024], padding, opts, inBitmap,
+                colorSpace);
+    }
+
+    /** Whether bytesFromFd can read it: AOSP's native takes the descriptor's number, which Windows' have not. */
+    public static boolean nativeIsSeekable(FileDescriptor fd) {
+        if (fd == null || !fd.valid()) return false;
+        try {
+            new FileInputStream(fd).getChannel().position();
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
-        return decodeWhole(all, HeifContainer.sniff(all, 0, all.length), padding, opts, inBitmap, colorSpace);
     }
 
     /** A whole HEIF / AVIF file: AOSP's decoder first, as for any file, then the host's. */
@@ -357,15 +361,10 @@ public final class HostImageDecode {
 
     public static ImageDecoder nCreate(FileDescriptor fd, long length, boolean preferAnimation,
             ImageDecoder.Source src) throws IOException {
-        byte[] all = heifFromFd(fd, length);
-        if (all != null) return nCreate(all, 0, all.length, preferAnimation, src);
-        try {
-            return (ImageDecoder) ID_FD.invokeExact(fd, length, preferAnimation, src);
-        } catch (IOException e) {
-            throw e;
-        } catch (Throwable t) {
-            throw unchecked(t);
-        }
+        // AOSP's native reads a descriptor on Android alone.
+        byte[] all = bytesFromFd(fd, length);
+        if (all == null) throw new IOException("cannot read the file");
+        return nCreate(all, 0, all.length, preferAnimation, src);
     }
 
     /** A decoder over the host's pixels, upright (ImageDecoder honours the file's orientation), or null. */
@@ -594,18 +593,15 @@ public final class HostImageDecode {
     }
 
     /**
-     * A HEIF / AVIF file's bytes from the descriptor's offset ({@code length} of them, or to its end when
-     * negative), read without moving the offset; null when the file is something else or cannot be read so.
+     * A picture's bytes from the descriptor's offset ({@code length} of them, or to its end when
+     * negative), read without moving the offset, as AOSP's natives do; null when it cannot be read so.
      */
-    private static byte[] heifFromFd(FileDescriptor fd, long length) {
+    private static byte[] bytesFromFd(FileDescriptor fd, long length) {
         if (fd == null || !fd.valid()) return null;
         try {
             // Not closed: closing would close the app's descriptor.
             FileChannel ch = new FileInputStream(fd).getChannel();
             long pos = ch.position();
-            ByteBuffer head = ByteBuffer.allocate(HeifContainer.SNIFF_BYTES);
-            while (head.hasRemaining() && ch.read(head, pos + head.position()) > 0) {}
-            if (HeifContainer.sniff(head.array(), 0, head.position()) == null) return null;
             long end = ch.size();
             if (length >= 0) end = Math.min(end, pos + length);
             if (end - pos > Integer.MAX_VALUE - 16) return null;

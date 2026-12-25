@@ -1,0 +1,6 @@
+# Tests of Robolectric and not of Android: its native code's loading, and two that need its own activity
+# controller; the last needs androidx.core, which nothing else here does.
+ShadowNativeAllocationRegistryTest
+HardwareAcceleratedActivityRenderTest
+/ScrollViewTest
+FontLoadingTest
