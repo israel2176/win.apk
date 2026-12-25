@@ -3096,8 +3096,12 @@ static int walked(const char* path, const struct stat* st, int kind, struct FTW*
     if (at->level > walk_deep) walk_deep = at->level;
     return walk_stop;
 }
-static void test_glob_and_nftw(const char* dir) {
-    char path[512], want[512];
+static void test_glob_and_nftw(const char* host_dir) {
+    char path[512], want[512], dir[400];
+    // A pattern's backslash quotes what follows it: the host's path with Android's separators.
+    snprintf(dir, sizeof dir, "%s", host_dir);
+    for (char* p = dir; *p; ++p)
+        if (*p == '\\') *p = '/';
     const char* names[] = {"globbed/x1.txt", "globbed/x2.txt", "globbed/.x3.txt", "globbed/deep/x1.txt"};
     snprintf(path, sizeof path, "%s/globbed", dir);
     mkdir(path, 0700);

@@ -1,4 +1,4 @@
-# Bionic's tests that pass through the shim on Windows (CI run 47013146880, 382ba60): the list a change must
+# Bionic's tests that pass through the shim on Windows (CI run 51710408310): the list a change must
 # not shorten. run.py writes lost.txt and exits 1 when one of these no longer passes.
 SysResourceTest.RLIMIT_CORE_rlim_max_not_zero
 SysResourceTest.get_resource_limit_equal
@@ -223,6 +223,7 @@ endian.htons_htonl_htonq_macros
 endian.le16toh_le32toh_le64toh
 endian.letoh16_letoh32_letoh64
 endian.ntohs_ntohl_ntohq_macros
+error.smoke
 eventfd.semaphore
 eventfd.smoke
 execinfo.backtrace_errors
@@ -232,8 +233,12 @@ fcntl.creat_creat64
 fcntl.falloc_punch
 fcntl.fallocate
 fcntl.fallocate_EINVAL
+fcntl.splice
+fdsan.overflow
+fdsan.owned_tagged_close
 fdsan.unique_fd_move
 fdsan.unique_fd_untag_on_release
+fdsan.unowned_tagged_close
 fdsan.unowned_untagged_close
 fenv.FE_DFL_ENV_macro
 fenv.feclearexcept_fetestexcept
@@ -254,6 +259,10 @@ fnmatch.character_class
 fnmatch.leading_dir
 fnmatch.wild_any
 fnmatch.wild_one
+ftw.ftw_empty_ENOENT
+ftw.ftw_non_existent_ENOENT
+ftw.nftw_empty_ENOENT
+ftw.nftw_non_existent_ENOENT
 getauxval.expected_values
 getauxval.unexpected_values
 getcwd.auto_full
@@ -263,6 +272,15 @@ getcwd.auto_too_small
 getcwd.manual_path_max
 getcwd.manual_too_small
 getcwd.manual_zero
+glob.glob_GLOB_ERR
+glob.glob_GLOB_MAGCHAR
+glob.glob_GLOB_MARK
+glob.glob_GLOB_NOCHECK
+glob.glob_GLOB_NOSORT
+glob.glob_gl_errfunc
+glob.glob_globbing
+glob.glob_globbing_rsc
+glob.glob_result_GLOB_NOMATCH
 grp.getgrgid_app_id_u1_non_exist
 grp.getgrgid_app_id_u31_non_exist
 grp.getgrgid_r_alignment
@@ -1048,6 +1066,7 @@ netinet_in.ntohq_macro
 netinet_in.ntohs_function
 netinet_ip_icmp.struct_icmphdr
 netinet_udp.compat
+nl_types.smoke
 poll.poll_null_fds
 poll.ppoll64_null_fds
 poll.ppoll_null_fds
@@ -1112,6 +1131,8 @@ pthread.pthread_rwlockattr_smoke
 pthread.pthread_setname_np__pthread_getname_np__other
 pthread.pthread_setname_np__pthread_getname_np__other_PR_SET_DUMPABLE
 pthread.pthread_setname_np__pthread_getname_np__self
+pthread.pthread_sigmask
+pthread.pthread_sigmask64_SIGTRMIN
 pthread.pthread_spinlock_smoke
 pthread.pthread_types_allow_four_bytes_alignment
 pthread.static_pthread_key_used_before_creation
@@ -1160,6 +1181,7 @@ sched.cpu_set
 sched.cpu_zero
 sched.sched_get_priority_min_sched_get_priority_max
 sched.sched_getaffinity_failure
+sched.sched_getscheduler_sched_setscheduler
 search.hcreate_hsearch_hdestroy
 search.hcreate_r_hsearch_r_hdestroy_r
 search.hsearch_resizing
@@ -1269,11 +1291,20 @@ stdio.ctermid
 stdio.dprintf
 stdio.flockfile_18208568_regular
 stdio.flockfile_18208568_stderr
+stdio.fmemopen
+stdio.fmemopen_SEEK_END
+stdio.fmemopen_initial_position
+stdio.fmemopen_initial_position_allocated
+stdio.fmemopen_invalid_mode
+stdio.fmemopen_read_EOF
+stdio.fmemopen_read_null_bytes
+stdio.fmemopen_trailing_NUL_byte
 stdio.fopen_ENOENT
 stdio.fopen_invalid_mode
 stdio.fpos_t_and_seek
 stdio.fprintf
 stdio.fprintf_failures_7229520
+stdio.fread_EOF
 stdio.fread_EOF_184847
 stdio.fread_after_fseek
 stdio.fseek_64bit
@@ -1286,6 +1317,8 @@ stdio.fwrite_int_overflow
 stdio.getdelim
 stdio.getline
 stdio.lots_of_concurrent_files
+stdio.open_memstream
+stdio.open_memstream_EINVAL
 stdio.printf_NULL
 stdio.printf_m
 stdio.printf_ssize_t
@@ -1327,7 +1360,15 @@ stdio.swprintf_jd_INTMAX_MIN
 stdio.swprintf_ju_UINTMAX_MAX
 stdio.swprintf_lc
 stdio.swprintf_ls
+stdio.tempnam__system_directory_system_prefix_with_TMPDIR
+stdio.tempnam__system_directory_user_prefix_with_TMPDIR
+stdio.tempnam__user_directory_system_prefix_with_TMPDIR
+stdio.tempnam__user_directory_system_prefix_without_TMPDIR
+stdio.tempnam__user_directory_user_prefix_with_TMPDIR
+stdio.tempnam__user_directory_user_prefix_without_TMPDIR
 stdio.tmpfile64
+stdio.tmpnam
+stdio.tmpnam_buf
 stdio.unlocked
 stdio.wprintf_m
 stdio_nofortify.SEEK_macros
@@ -1338,11 +1379,20 @@ stdio_nofortify.ctermid
 stdio_nofortify.dprintf
 stdio_nofortify.flockfile_18208568_regular
 stdio_nofortify.flockfile_18208568_stderr
+stdio_nofortify.fmemopen
+stdio_nofortify.fmemopen_SEEK_END
+stdio_nofortify.fmemopen_initial_position
+stdio_nofortify.fmemopen_initial_position_allocated
+stdio_nofortify.fmemopen_invalid_mode
+stdio_nofortify.fmemopen_read_EOF
+stdio_nofortify.fmemopen_read_null_bytes
+stdio_nofortify.fmemopen_trailing_NUL_byte
 stdio_nofortify.fopen_ENOENT
 stdio_nofortify.fopen_invalid_mode
 stdio_nofortify.fpos_t_and_seek
 stdio_nofortify.fprintf
 stdio_nofortify.fprintf_failures_7229520
+stdio_nofortify.fread_EOF
 stdio_nofortify.fread_EOF_184847
 stdio_nofortify.fread_after_fseek
 stdio_nofortify.fseek_64bit
@@ -1355,6 +1405,8 @@ stdio_nofortify.fwrite_int_overflow
 stdio_nofortify.getdelim
 stdio_nofortify.getline
 stdio_nofortify.lots_of_concurrent_files
+stdio_nofortify.open_memstream
+stdio_nofortify.open_memstream_EINVAL
 stdio_nofortify.printf_NULL
 stdio_nofortify.printf_m
 stdio_nofortify.printf_ssize_t
@@ -1396,7 +1448,15 @@ stdio_nofortify.swprintf_jd_INTMAX_MIN
 stdio_nofortify.swprintf_ju_UINTMAX_MAX
 stdio_nofortify.swprintf_lc
 stdio_nofortify.swprintf_ls
+stdio_nofortify.tempnam__system_directory_system_prefix_with_TMPDIR
+stdio_nofortify.tempnam__system_directory_user_prefix_with_TMPDIR
+stdio_nofortify.tempnam__user_directory_system_prefix_with_TMPDIR
+stdio_nofortify.tempnam__user_directory_system_prefix_without_TMPDIR
+stdio_nofortify.tempnam__user_directory_user_prefix_with_TMPDIR
+stdio_nofortify.tempnam__user_directory_user_prefix_without_TMPDIR
 stdio_nofortify.tmpfile64
+stdio_nofortify.tmpnam
+stdio_nofortify.tmpnam_buf
 stdio_nofortify.unlocked
 stdio_nofortify.wprintf_m
 stdlib.abs
@@ -1426,6 +1486,7 @@ stdlib.ptsname_r_ENOTTY
 stdlib.qsort
 stdlib.rand
 stdlib.random
+stdlib.realpath
 stdlib.realpath__ENOENT
 stdlib.realpath__NULL_filename
 stdlib.realpath__empty_filename
@@ -1683,6 +1744,8 @@ sys_shm.shmat_failure
 sys_shm.shmctl_failure
 sys_shm.shmdt_failure
 sys_shm.shmget_failure
+sys_signalfd.signalfd
+sys_signalfd.signalfd64
 sys_stat.faccessat_AT_SYMLINK_NOFOLLOW_EINVAL
 sys_stat.faccessat_EINVAL
 sys_stat.faccessat_nonexistant
@@ -1799,6 +1862,10 @@ time.strptime_u
 time.strptime_v
 time.strptime_z
 time.time
+time.timer_create_EINVAL
+time.timer_create_NULL
+time.timer_create_SIGEV_SIGNAL
+time.timer_create_multiple
 time.timespec_get
 uchar.c16rtomb
 uchar.c16rtomb_invalid
@@ -1815,7 +1882,10 @@ uchar.sizeof_uchar_t
 unistd._POSIX_constants
 unistd._POSIX_options
 unistd.alarm
+unistd.brk
+unistd.brk_ENOMEM
 unistd.clearenv
+unistd.copy_file_range
 unistd.execvp_libcore_test_55017
 unistd.execvpe_failure
 unistd.ftruncate
@@ -1831,7 +1901,9 @@ unistd.hwasan_vfork
 unistd.lockf_negative
 unistd.lockf_smoke
 unistd.lockf_zero
+unistd.pause
 unistd.read_EBADF
+unistd.sbrk_ENOMEM
 unistd.setdomainname
 unistd.setenv
 unistd.setenv_EINVAL
@@ -1843,6 +1915,7 @@ unistd.swab_odd_byte_count
 unistd.swab_overlap
 unistd.syncfs
 unistd.syscall
+unistd.syscall_long
 unistd.sysconf
 unistd.sysconf_SC_NPROCESSORS_ONLN
 unistd.sysconf_SC_NPROCESSORS_make_sense
@@ -1854,7 +1927,10 @@ unistd.usleep
 unistd_nofortify._POSIX_constants
 unistd_nofortify._POSIX_options
 unistd_nofortify.alarm
+unistd_nofortify.brk
+unistd_nofortify.brk_ENOMEM
 unistd_nofortify.clearenv
+unistd_nofortify.copy_file_range
 unistd_nofortify.execvp_libcore_test_55017
 unistd_nofortify.execvpe_failure
 unistd_nofortify.ftruncate
@@ -1870,7 +1946,9 @@ unistd_nofortify.hwasan_vfork
 unistd_nofortify.lockf_negative
 unistd_nofortify.lockf_smoke
 unistd_nofortify.lockf_zero
+unistd_nofortify.pause
 unistd_nofortify.read_EBADF
+unistd_nofortify.sbrk_ENOMEM
 unistd_nofortify.setdomainname
 unistd_nofortify.setenv
 unistd_nofortify.setenv_EINVAL
@@ -1881,6 +1959,7 @@ unistd_nofortify.swab_negative_byte_count
 unistd_nofortify.swab_odd_byte_count
 unistd_nofortify.swab_overlap
 unistd_nofortify.syncfs
+unistd_nofortify.syscall_long
 unistd_nofortify.sysconf
 unistd_nofortify.sysconf_SC_NPROCESSORS_ONLN
 unistd_nofortify.sysconf_SC_NPROCESSORS_make_sense
@@ -1954,10 +2033,19 @@ wchar.wcstoull_l_EINVAL
 wchar.wcstoull_limits
 wchar.wcstoumax
 wchar.wcstoumax_limits
+wchar.wcswidth
 wchar.wctomb_wcrtomb
 wchar.wcwidth_NUL
+wchar.wcwidth_ascii
+wchar.wcwidth_circled_two_digit_cjk
+wchar.wcwidth_cjk
+wchar.wcwidth_controls
 wchar.wcwidth_default_ignorables
+wchar.wcwidth_hexagrams
+wchar.wcwidth_kana
 wchar.wcwidth_korean_combining_jamo
+wchar.wcwidth_korean_common_non_syllables
+wchar.wcwidth_korean_jeongeul_syllables
 wchar.wcwidth_non_spacing_and_enclosing_marks_and_format
 wchar.wmemchr
 wchar.wmemcmp
