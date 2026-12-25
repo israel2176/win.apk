@@ -494,3 +494,29 @@ carries; built into the shim over its `read`, `write` and `lseek`, they would
 give Android's answers by construction and close most of 286 tests' worth at
 once. That replaces a layer, so it
 is an issue (#388), not a change made here.
+
+## 9. CtsJniTestCases in Win.apk
+
+Google's own tests of JNI and of how an app's libraries load (AOSP 14's
+`cts/tests/tests/jni`), built with the SDK's tools and the NDK as one app
+(`windows/test/jnicts/build.sh`): the module's sources as they are, an activity
+in place of its instrumentation. `run.sh` runs it and compares each test with
+`known.txt`, a step of CI's "Bionic's tests through the shim" job.
+
+159 of 162 pass. What the first run found, fixed with it:
+
+- `JNIEnv::GetVersion` answered HotSpot's `0x150000`; ART's is
+  `JNI_VERSION_1_6`.
+- `android_get_LD_LIBRARY_PATH`, which libdl exports, was not there: a call
+  through its weak symbol ended the process.
+- A system library opened by any path that ended in its name, so
+  `/system/lib64/libicuuc.so`, which no phone has since Android 10, opened,
+  and a library an app ships under a system library's name was not loaded from
+  its own path.
+- `libnativehelper.so` (public since Android 12) was not found:
+  `JNI_GetCreatedJavaVMs` and `AFileDescriptor_*`.
+
+What is left: `libRS.so` (RenderScript) is not there; there are no linker
+namespaces, so a library that two class loaders' libraries both need is one
+copy, where Android loads one for each; and `/system/lib64` and the APEXes'
+library folders are not there as folders.

@@ -46,6 +46,9 @@ JavaVM* guest_jni_init(JavaVM* host_vm);
 // The guest JavaVM* created by guest_jni_init, or nullptr before it.
 JavaVM* guest_java_vm();
 
+// libnativehelper.so's functions for guest code, or nullptr.
+void* guest_nativehelper_resolve(const char* name);
+
 // The calling thread's guest JNIEnv*, attaching to the host VM if needed.
 // nullptr only if the host AttachCurrentThread fails.
 JNIEnv* guest_env_for_current_thread();

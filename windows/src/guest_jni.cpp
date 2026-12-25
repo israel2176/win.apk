@@ -302,6 +302,9 @@ WINAPK_GUEST_ABI jint guest_get_java_vm(JNIEnv*, JavaVM** vm) {
     return JNI_OK;
 }
 
+// ART's version, not HotSpot's (art/runtime/jni/jni_internal.cc, GetVersion).
+WINAPK_GUEST_ABI jint guest_get_version(JNIEnv*) { return JNI_VERSION_1_6; }
+
 void build_guest_table() {
     JNINativeInterface_& t = g_guest_table;
 #define WINAPK_JNI_RESERVED(i)
@@ -319,6 +322,7 @@ void build_guest_table() {
 
     // The plain slots that cannot just forward. The function pointers the
     // guest registers are System V and need a thunk each (jni_bind.h).
+    *reinterpret_cast<void**>(&t.GetVersion) = reinterpret_cast<void*>(&guest_get_version);
     *reinterpret_cast<void**>(&t.RegisterNatives) = reinterpret_cast<void*>(&guest_register_natives);
     *reinterpret_cast<void**>(&t.GetJavaVM) = reinterpret_cast<void*>(&guest_get_java_vm);
     *reinterpret_cast<void**>(&t.GetMethodID) = reinterpret_cast<void*>(&guest_get_method_id);
@@ -390,7 +394,64 @@ WINAPK_GUEST_ABI jint gv_GetEnv(JavaVM* vm, void** penv, jint version) {
     return JNI_OK;
 }
 
+// ---- libnativehelper.so ---------------------------------------------------
+//
+// What an app reads from it (public since Android 12, libnativehelper.map.txt): the JNI invocation
+// functions, answered as ART answers them inside an app's process, and java.io.FileDescriptor's number.
+
+WINAPK_GUEST_ABI jint nh_GetCreatedJavaVMs(JavaVM** vms, jsize size, jsize* count) {
+    const bool has = g_host_vm && size > 0;
+    *count = has ? 1 : 0;
+    if (has) vms[0] = reinterpret_cast<JavaVM*>(&g_guest_vm);
+    return JNI_OK;
+}
+
+WINAPK_GUEST_ABI jint nh_CreateJavaVM(JavaVM**, JNIEnv**, void*) { return JNI_ERR; }  // the process has its one
+WINAPK_GUEST_ABI jint nh_GetDefaultJavaVMInitArgs(void*) { return JNI_ERR; }
+
+jfieldID file_descriptor_field(JNIEnv* env, jobject fd) {
+    jclass cls = env->GetObjectClass(fd);
+    jfieldID field = env->GetFieldID(cls, "fd", "I");
+    env->DeleteLocalRef(cls);
+    return field;
+}
+
+WINAPK_GUEST_ABI jobject nh_AFileDescriptor_create(JNIEnv* genv) {
+    JNIEnv* env = host_env_of(genv);
+    jclass cls = env->FindClass("java/io/FileDescriptor");
+    jmethodID init = cls ? env->GetMethodID(cls, "<init>", "()V") : nullptr;
+    return init ? env->NewObject(cls, init) : nullptr;
+}
+
+WINAPK_GUEST_ABI int nh_AFileDescriptor_getFd(JNIEnv* genv, jobject fd) {
+    JNIEnv* env = host_env_of(genv);
+    return env->GetIntField(fd, file_descriptor_field(env, fd));
+}
+
+WINAPK_GUEST_ABI void nh_AFileDescriptor_setFd(JNIEnv* genv, jobject fd, int value) {
+    JNIEnv* env = host_env_of(genv);
+    env->SetIntField(fd, file_descriptor_field(env, fd), value);
+}
+
 }  // namespace
+
+void* guest_nativehelper_resolve(const char* name) {
+    static const struct {
+        const char* name;
+        void* addr;
+    } kSymbols[] = {
+        {"JNI_GetCreatedJavaVMs", reinterpret_cast<void*>(&nh_GetCreatedJavaVMs)},
+        {"JNI_CreateJavaVM", reinterpret_cast<void*>(&nh_CreateJavaVM)},
+        {"JNI_GetDefaultJavaVMInitArgs", reinterpret_cast<void*>(&nh_GetDefaultJavaVMInitArgs)},
+        {"AFileDescriptor_create", reinterpret_cast<void*>(&nh_AFileDescriptor_create)},
+        {"AFileDescriptor_getFd", reinterpret_cast<void*>(&nh_AFileDescriptor_getFd)},
+        {"AFileDescriptor_setFd", reinterpret_cast<void*>(&nh_AFileDescriptor_setFd)},
+    };
+    for (const auto& s : kSymbols) {
+        if (std::strcmp(s.name, name) == 0) return s.addr;
+    }
+    return nullptr;
+}
 
 JavaVM* guest_jni_init(JavaVM* host_vm) {
     g_host_vm = host_vm;

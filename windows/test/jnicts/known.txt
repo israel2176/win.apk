@@ -1,0 +1,7 @@
+# CtsJniTestCases tests that do not pass, and why. run.sh fails on any other, and says when one of these passes.
+# libRS.so (RenderScript, deprecated since Android 12) is not there: an app that finds it calls it.
+JniStaticTest.test_dlopenPublicLibraries
+# A library two class loaders' libraries both need is loaded once, not once per loader: no linker namespaces.
+JniStaticTest.test_linker_namespaces_classloaders
+# It lists /system/lib64 and the APEXes' library folders, which are not there as folders.
+JniStaticTest.test_linker_namespaces

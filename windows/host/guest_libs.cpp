@@ -486,12 +486,13 @@ jstring JNICALL link_only(JNIEnv* env, jclass, jstring path) {
     return open_for_stub(stub) ? nullptr : env->NewStringUTF("cannot load the library (see the log)");
 }
 
-// The system libraries' functions: the Bionic shim's, then libEGL/libGLES and
+// The system libraries' functions: the Bionic shim's, libnativehelper's, then libEGL/libGLES and
 // libandroid's native window, assets, activity, input and configuration,
 // libOpenSLES and libaaudio, which live with the host's GL, window, Java and
 // audio.
 void* resolve_system(const char* name) {
     if (void* p = winapk::mini_bionic_resolve(name)) return p;
+    if (void* p = winapk::guest_nativehelper_resolve(name)) return p;
     if (void* p = winapk::host::guest_gl_resolve(name)) return p;
     if (void* p = winapk::host::guest_vk_resolve(name)) return p;
     if (void* p = winapk::host::native_window_resolve(name)) return p;

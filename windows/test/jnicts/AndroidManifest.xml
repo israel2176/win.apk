@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The CTS module's package (its LinkerNamespacesHelper asks for its own APK by this name), with an
+     activity in place of its instrumentation. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="android.jni.cts"
+    android:versionCode="1" android:versionName="14.0.0_r1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <application android:label="CtsJniTestCases" android:extractNativeLibs="true">
+        <activity android:name="dev.winapk.jnicts.RunActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
