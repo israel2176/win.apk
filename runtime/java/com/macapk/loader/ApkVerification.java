@@ -24,10 +24,10 @@
 //
 // WHICH SIGNER. A v3 APK may carry several signers, each for a range of
 // platform levels, and v3.1 one more for newer levels: a device picks the one
-// for its own SDK_INT. Win.apk presents a level per app (PresentedSdk), and
-// two processes must not see two different certificates for one package, so
-// the choice is made for one fixed level, PLATFORM_SDK, the newest Win.apk
-// presents. The answer AOSP's PackageInfoUtils builds from it is in
+// for its own SDK_INT, so the choice is made for the platform's level,
+// PLATFORM_SDK, also in a process presented its app's higher minSdkVersion
+// (PresentedSdk): two processes must not see two different certificates for
+// one package. The answer AOSP's PackageInfoUtils builds from it is in
 // Result.signers (SigningDetails.getSignatures, the current signer) and
 // Result.past (SigningDetails.getPastSigningCertificates, the lineage oldest
 // first, the current signer last, each with its capability flags).
@@ -55,8 +55,8 @@ import java.util.List;
 public final class ApkVerification {
     private ApkVerification() {}
 
-    /** The platform level the signer is chosen for: PresentedSdk's ceiling. */
-    public static final int PLATFORM_SDK = 36;
+    /** The platform level the signer is chosen for: the platform's. */
+    public static final int PLATFORM_SDK = PresentedSdk.PLATFORM_SDK;
 
     /** Bumped when what is cached changes meaning; part of every cache key. */
     private static final String CACHE_VERSION = "1 apksig-9.5.1 sdk" + PLATFORM_SDK;

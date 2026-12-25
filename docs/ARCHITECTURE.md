@@ -1113,7 +1113,7 @@ the user installed run as apps, as upstream runs them on the Mac:
   user fetched from APKMirror, and installs a file only when
   `winapk-runtime --verify-apk` (`ApkCheck`) says Google signed it, its native
   code (if any) has an x86_64 build, and its minSdkVersion is not above
-  `PresentedSdk`'s ceiling. The launcher treats the three as system
+  the level apps are presented (`PresentedSdk`, 34). The launcher treats the three as system
   components: no tile or shortcut, only the setup page shows them.
 - **Google Play in the launcher's window.** The pane's Google Play starts the
   Play Store with `WINAPK_EMBED_PARENT=<hwnd>`, the handle of a panel the

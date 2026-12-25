@@ -282,12 +282,10 @@ public class ApkVerificationTest {
         check("and the same through the bundle's base member", fromApk != null && fromApk.equals(fromBundle));
 
         // ---- the presented API level ------------------------------------------------
-        check("presentedFor(target 30, min 31) = 31", PresentedSdk.presentedFor(30, 31, 36) == 31);
-        check("presentedFor(target 34, no min) = 34", PresentedSdk.presentedFor(34, 0, 36) == 34);
-        check("presentedFor(target 20, min 14) = 29 (the floor)", PresentedSdk.presentedFor(20, 14, 36) == 29);
-        check("presentedFor(target 37, min 21) = 36 (the ceiling)", PresentedSdk.presentedFor(37, 21, 36) == 36);
-        check("presentedFor(target 37, min 37) = 37 (min wins over the ceiling)",
-                PresentedSdk.presentedFor(37, 37, 36) == 37);
+        check("presentedFor(no min) = 34, the platform's", PresentedSdk.presentedFor(0) == 34);
+        check("presentedFor(min 14) = 34", PresentedSdk.presentedFor(14) == 34);
+        check("presentedFor(min 36) = 36 (never below the app's minSdk)", PresentedSdk.presentedFor(36) == 36);
+        check("presentedFor(min 10000, a preview's) = 37 (the newest known)", PresentedSdk.presentedFor(10000) == 37);
 
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);

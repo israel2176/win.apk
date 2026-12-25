@@ -248,14 +248,10 @@ public final class ResourceIndex {
      *  exactly this reason, so the text path now matches it. */
     private int cfgResSdk               = macapkUnifiedResSdk();
     /** ONE `-v<N>` acceptance level for the whole index, values AND file
-     *  selectors, both ingest paths: the explicitly presented level when
-     *  PresentedSdk chose it, else MACAPK_ARSC_RES_SDK (the level the
-     *  legacy CONFIG_DIRS carve-out always implied). */
+     *  selectors, both ingest paths: the presented level. */
     private static int macapkUnifiedResSdk() {
-        return com.macapk.loader.PresentedSdk.isExplicit()
-                ? android.os.Build.VERSION.SDK_INT : MACAPK_ARSC_RES_SDK;
+        return android.os.Build.VERSION.SDK_INT;
     }
-    private static final int MACAPK_ARSC_RES_SDK = 34;
 
     // ---- locale-qualified value resolution ----
     // AOSP ranks language/script/region as qualifier precedence #2 (only

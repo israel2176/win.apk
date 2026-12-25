@@ -2819,10 +2819,10 @@ int wmain(int argc, wchar_t** argv) {
         if (fs::is_regular_file(library_apk, ec1)) winapk::host::set_library_apk(library_apk.wstring());
     }
     // The installed APK, for the Java side's first moments: PresentedSdk reads
-    // the app's targetSdkVersion and minSdkVersion from it when Build.VERSION
-    // initializes, before any loader class could hand it over (upstream's
-    // main.cpp exports it the same way). Without it every app was presented
-    // API 29, below Play services' minSdk 31. Always this run's own APK: a
+    // the app's minSdkVersion from it when Build.VERSION initializes, before any
+    // loader class could hand it over (upstream's main.cpp exports it the same
+    // way): an app that needs more than API 34 is presented what it needs.
+    // Always this run's own APK: a
     // value inherited from the process that started this one (the broker
     // starting Play services for an app) names another app.
     SetEnvironmentVariableW(L"MACAPK_APK_PATH", b.options.apk.c_str());

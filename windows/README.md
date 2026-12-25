@@ -257,7 +257,7 @@ table lists every one (`windows/host`, `windows/src`, `runtime/java`,
 | `MACAPK_SERVICE_HOST=1`, `MACAPK_SYSTEM_NAME`, `MACAPK_PROCESS_NAME`, `MACAPK_SECONDARY_PROCESS=1` | Plumbing | Set by the broker on a process it starts: a headless service host, the broker's name, the android:process the runtime is to be, and that it is a second process of a running package (CI's "Start an app the broker runs as a service host" sets the first) |
 | `MACAPK_PROCESS_INSTANCE=<class>[:<instance>]` | Plumbing | Set by the broker on an `android:isolatedProcess` service's own process: the service record it runs (the class and `bindIsolatedService`'s instance name, `SystemServer.processKeyOf`); the runtime's single-instance lock and its registration take it, and `Process.isIsolated()` is true |
 | `MACAPK_BROKER_CHILD_PROCESSES=1` | Plumbing | Set by an app with Google services off on the broker it starts for its child-process services alone (`WindowsBroker.start`, `SystemClient.childLink`), together with that broker's own `MACAPK_SYSTEM_NAME` (`<session broker's name>.children.<the app's pid>`), and by that broker on the processes it starts: it boots no system app, runs no jobs and binds only the app's own child-process services; under the session broker's name it does not serve |
-| `MACAPK_APK_PATH` | Plumbing | The installed APK, which `PresentedSdk` reads the app's targetSdk and minSdk from to choose the API level the app is presented (its targetSdk within 29..36, never below its minSdk) |
+| `MACAPK_APK_PATH` | Plumbing | The installed APK, which `PresentedSdk` reads the app's minSdk from: every app is presented API level 34, or its minSdk when that is higher |
 | `MACAPK_LAUNCH_ACTIVITY`, `MACAPK_LAUNCH_ACTION`, `MACAPK_LAUNCH_DATA`, `MACAPK_LAUNCH_EXTRAS` | Plumbing | The activity an app with no launcher activity opens (the launcher's `.activity`), and the intent a start delivers, as `am start` does (`windows/test/compat/screens_crawl.py` uses all four) |
 | `MACAPK_INSTALLHELPER`, `MACAPK_PM_REGISTRY_FILE`, `MACAPK_STAGING_DIR`, `MACAPK_INSTALLER_RECORD_FILE`, `MACAPK_GMS_DIR` | Plumbing | Set by the runtime unless already set (tests set their own): the launcher's path for its helper verbs, the installed-apps registry, the install staging folder, the installers of record, the Google account's folder |
 | `WINAPK_USER_FOLDER_TARGETS` | Plumbing | Set by the runtime: the Windows folders the shared-storage junctions point at, so the Java side knows the host owns the mapping |
@@ -2201,10 +2201,11 @@ every such change is listed here:
   (`resourceApk`); they were looked up at the bundle's top, which has no
   `resources.arsc`, so Play services' `android:process="@string/..."` stayed
   `@0x7f...`.
-- `runtime/java/com/macapk/loader/PresentedSdk.java`: never presents a level
-  below the app's minSdkVersion (Play services 26.x needs 31); the runtime
-  exports `MACAPK_APK_PATH` as upstream's launcher does, so the per-app level
-  works at all (without it every app was presented 29).
+- `runtime/java/com/macapk/loader/PresentedSdk.java`: every app is presented the
+  platform's API level, 34 (upstream: its own targetSdk within 29..36), or its
+  minSdkVersion when that is higher, which the runtime's `MACAPK_APK_PATH` is
+  for (issue #496). `ResourceIndex.java`, `ApkVerification.java`, `Build.java`
+  and `CompatChanges.java` follow.
 - `runtime/java/android/os/BaseBundle.java`: copying a bundle that is still
   parcelled copies its bytes instead of unparcelling it, as AOSP's
   `copyInternal` does, so the broker can pass on an intent whose extras hold
@@ -4524,7 +4525,7 @@ every such change is listed here:
   `android/widget/VideoView.java`: Win.apk's again (`build_aosp_views.sh`'s `KEEP`): AOSP's implements
   `SubtitleController.Anchor` and builds the subtitle renderers over `MediaPlayer` members Win.apk's has not,
   so it did not load, and every `VideoView` ended the app.
-  Members of later Android levels an app targeting them calls (PresentedSdk): `windows/java/aosp_views/
+  Members of later Android levels an app needing them calls (PresentedSdk): `windows/java/aosp_views/
   .../Api36.java` (new, added to AOSP's classes by `AospAddMethods.java` as `Api35` is):
   `AccessibilityNodeInfo`'s tri-state checked, expanded state, required field, supplemental description and
   labels list, `BackEvent.getFrameTimeMillis` (androidx.activity reads it from every Back), `View`'s

@@ -287,8 +287,8 @@ like aospgfx.
 | V3 | HWUI's own pipeline (`ThreadedRenderer` with `RenderNode` display lists), then GPU with graphics' later milestones | | V1 | frame time no worse |
 
 Which AOSP level: the classes and `framework-res` must be the same level.
-Win.apk presents a per-app SDK level (`PresentedSdk`, up to the highest the
-app supports). An API 34 framework presenting 35 or 36 has no API 35 methods.
+Win.apk presents that level, 34, to every app (`PresentedSdk`; until #496 each
+app's own target, and an API 34 framework presenting 35 or 36 has no API 35 methods).
 Robolectric publishes android-all for 15, 16 and 17 on Maven Central
 (`16-robolectric-13921718`, `17-robolectric-16653203`). The level is chosen
 once for graphics and views together, against what the native runtime binds;
