@@ -246,13 +246,11 @@ extern "C" void GL_APIENTRY glWeightPointerOES(GLint size, GLenum type, GLsizei 
 WINAPK_GUEST_ABI EGLBoolean guest_eglBindAPI(EGLenum api) { return eglBindAPI(api); }
 WINAPK_GUEST_ABI EGLint guest_eglClientWaitSync(EGLDisplay dpy, EGLSync sync, EGLint flags, EGLTime timeout) { return eglClientWaitSync(dpy, sync, flags, timeout); }
 WINAPK_GUEST_ABI EGLContext guest_eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_context, const EGLint *attrib_list) { return eglCreateContext(dpy, config, share_context, attrib_list); }
-WINAPK_GUEST_ABI EGLImage guest_eglCreateImage(EGLDisplay dpy, EGLContext ctx, EGLenum target, EGLClientBuffer buffer, const EGLAttrib *attrib_list) { return eglCreateImage(dpy, ctx, target, buffer, attrib_list); }
 WINAPK_GUEST_ABI EGLSurface guest_eglCreatePbufferFromClientBuffer(EGLDisplay dpy, EGLenum buftype, EGLClientBuffer buffer, EGLConfig config, const EGLint *attrib_list) { return eglCreatePbufferFromClientBuffer(dpy, buftype, buffer, config, attrib_list); }
 WINAPK_GUEST_ABI EGLSurface guest_eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig config, const EGLint *attrib_list) { return eglCreatePbufferSurface(dpy, config, attrib_list); }
 WINAPK_GUEST_ABI EGLSurface guest_eglCreatePixmapSurface(EGLDisplay dpy, EGLConfig config, EGLNativePixmapType pixmap, const EGLint *attrib_list) { return eglCreatePixmapSurface(dpy, config, pixmap, attrib_list); }
 WINAPK_GUEST_ABI EGLSurface guest_eglCreatePlatformPixmapSurface(EGLDisplay dpy, EGLConfig config, void *native_pixmap, const EGLAttrib *attrib_list) { return eglCreatePlatformPixmapSurface(dpy, config, native_pixmap, attrib_list); }
 WINAPK_GUEST_ABI EGLSync guest_eglCreateSync(EGLDisplay dpy, EGLenum type, const EGLAttrib *attrib_list) { return eglCreateSync(dpy, type, attrib_list); }
-WINAPK_GUEST_ABI EGLBoolean guest_eglDestroyImage(EGLDisplay dpy, EGLImage image) { return eglDestroyImage(dpy, image); }
 WINAPK_GUEST_ABI EGLBoolean guest_eglDestroySync(EGLDisplay dpy, EGLSync sync) { return eglDestroySync(dpy, sync); }
 WINAPK_GUEST_ABI EGLBoolean guest_eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config, EGLint attribute, EGLint *value) { return eglGetConfigAttrib(dpy, config, attribute, value); }
 WINAPK_GUEST_ABI EGLBoolean guest_eglGetConfigs(EGLDisplay dpy, EGLConfig *configs, EGLint config_size, EGLint *num_config) { return eglGetConfigs(dpy, configs, config_size, num_config); }
@@ -1409,13 +1407,11 @@ WINAPK_GUEST_ABI void guest_glWindowRectanglesEXT(GLenum mode, GLsizei count, co
     {"eglBindAPI", reinterpret_cast<void*>(&guest_eglBindAPI)}, \
     {"eglClientWaitSync", reinterpret_cast<void*>(&guest_eglClientWaitSync)}, \
     {"eglCreateContext", reinterpret_cast<void*>(&guest_eglCreateContext)}, \
-    {"eglCreateImage", reinterpret_cast<void*>(&guest_eglCreateImage)}, \
     {"eglCreatePbufferFromClientBuffer", reinterpret_cast<void*>(&guest_eglCreatePbufferFromClientBuffer)}, \
     {"eglCreatePbufferSurface", reinterpret_cast<void*>(&guest_eglCreatePbufferSurface)}, \
     {"eglCreatePixmapSurface", reinterpret_cast<void*>(&guest_eglCreatePixmapSurface)}, \
     {"eglCreatePlatformPixmapSurface", reinterpret_cast<void*>(&guest_eglCreatePlatformPixmapSurface)}, \
     {"eglCreateSync", reinterpret_cast<void*>(&guest_eglCreateSync)}, \
-    {"eglDestroyImage", reinterpret_cast<void*>(&guest_eglDestroyImage)}, \
     {"eglDestroySync", reinterpret_cast<void*>(&guest_eglDestroySync)}, \
     {"eglGetConfigAttrib", reinterpret_cast<void*>(&guest_eglGetConfigAttrib)}, \
     {"eglGetConfigs", reinterpret_cast<void*>(&guest_eglGetConfigs)}, \

@@ -47,6 +47,7 @@
 #include "gl/gl_turn.h"
 #include "gl/guest_gl_extensions.h"
 #include "native_window.h"
+#include "ndk_hardware_buffer.h"
 #include "swap_pacing.h"
 
 typedef khronos_int32_t GLclampx;
@@ -496,17 +497,46 @@ WINAPK_GUEST_ABI EGLint guest_eglDupNativeFenceFDANDROID(EGLDisplay, EGLSyncKHR)
         GlTurn turn(false);                                                                       \
         return fn ? fn args : ret{};                                                              \
     }
-#define WINAPK_EGL_EXT(ret, name, params, args) WINAPK_EGL_EXT_AS(ret, guest_##name, name, params, args)
-WINAPK_EGL_EXT(EGLImageKHR, eglCreateImageKHR,
-               (EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLint* a), (d, c, t, b, a))
-WINAPK_EGL_EXT(EGLBoolean, eglDestroyImageKHR, (EGLDisplay d, EGLImageKHR i), (d, i))
+WINAPK_EGL_EXT_AS(EGLImageKHR, guest_angle_eglCreateImageKHR, eglCreateImageKHR,
+                  (EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLint* a), (d, c, t, b, a))
+WINAPK_EGL_EXT_AS(EGLBoolean, guest_angle_eglDestroyImageKHR, eglDestroyImageKHR, (EGLDisplay d, EGLImageKHR i), (d, i))
 WINAPK_EGL_EXT_AS(EGLSyncKHR, guest_angle_eglCreateSyncKHR, eglCreateSyncKHR, (EGLDisplay d, EGLenum t, const EGLint* a), (d, t, a))
 WINAPK_EGL_EXT_AS(EGLBoolean, guest_angle_eglDestroySyncKHR, eglDestroySyncKHR, (EGLDisplay d, EGLSyncKHR s), (d, s))
 WINAPK_EGL_EXT_AS(EGLint, guest_angle_eglClientWaitSyncKHR, eglClientWaitSyncKHR, (EGLDisplay d, EGLSyncKHR s, EGLint f, EGLTimeKHR t), (d, s, f, t))
 WINAPK_EGL_EXT_AS(EGLint, guest_angle_eglWaitSyncKHR, eglWaitSyncKHR, (EGLDisplay d, EGLSyncKHR s, EGLint f), (d, s, f))
 WINAPK_EGL_EXT_AS(EGLBoolean, guest_angle_eglGetSyncAttribKHR, eglGetSyncAttribKHR, (EGLDisplay d, EGLSyncKHR s, EGLint a, EGLint* v), (d, s, a, v))
-#undef WINAPK_EGL_EXT
 #undef WINAPK_EGL_EXT_AS
+
+// EGL_ANDROID_get_native_client_buffer and EGL_ANDROID_image_native_buffer, which Android requires: an image of an
+// AHardwareBuffer (ndk_hardware_buffer.h). The client buffer is the buffer. What is no buffer is ANGLE's to refuse,
+// with the error EGL has for it.
+WINAPK_GUEST_ABI EGLClientBuffer guest_eglGetNativeClientBufferANDROID(const struct AHardwareBuffer* buffer) {
+    return reinterpret_cast<EGLClientBuffer>(const_cast<struct AHardwareBuffer*>(buffer));
+}
+WINAPK_GUEST_ABI EGLImageKHR guest_eglCreateImageKHR(EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b,
+                                                     const EGLint* a) {
+    if (t == EGL_NATIVE_BUFFER_ANDROID && c == EGL_NO_CONTEXT) {
+        if (const EGLImage image = hardware_buffer_image(d, b)) return image;
+    }
+    return guest_angle_eglCreateImageKHR(d, c, t, b, a);
+}
+WINAPK_GUEST_ABI EGLImage guest_eglCreateImage(EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b,
+                                               const EGLAttrib* a) {
+    if (t == EGL_NATIVE_BUFFER_ANDROID && c == EGL_NO_CONTEXT) {
+        if (const EGLImage image = hardware_buffer_image(d, b)) return image;
+    }
+    return eglCreateImage(d, c, t, b, a);
+}
+WINAPK_GUEST_ABI EGLBoolean guest_eglDestroyImageKHR(EGLDisplay d, EGLImageKHR i) {
+    const EGLBoolean ok = guest_angle_eglDestroyImageKHR(d, i);
+    if (ok) hardware_buffer_image_destroyed(i);
+    return ok;
+}
+WINAPK_GUEST_ABI EGLBoolean guest_eglDestroyImage(EGLDisplay d, EGLImage i) {
+    const EGLBoolean ok = eglDestroyImage(d, i);
+    if (ok) hardware_buffer_image_destroyed(i);
+    return ok;
+}
 
 // EGL_KHR_fence_sync and EGL_KHR_wait_sync, which Android requires of every device and code counts on
 // (Chrome's GL fences call eglCreateSyncKHR(EGL_SYNC_FENCE_KHR) on Android without asking): ANGLE's
@@ -631,14 +661,16 @@ WINAPK_GUEST_ABI const char* guest_eglQueryString(EGLDisplay dpy, EGLint name) {
     if (name != EGL_EXTENSIONS) return s;
     const char* out = guest_extensions_filtered(s);
     if (dpy == EGL_NO_DISPLAY || !out) return out;
-    // A display's: with the fence syncs every Android device has (guest_eglCreateSyncKHR).
+    // A display's: with the fence syncs every Android device has (guest_eglCreateSyncKHR), and its images of an
+    // AHardwareBuffer.
     static std::mutex lock;
-    static std::unordered_map<std::string, std::string> with_fences;
+    static std::unordered_map<std::string, std::string> with_android;
     std::lock_guard<std::mutex> hold(lock);
-    std::string& e = with_fences[out];
+    std::string& e = with_android[out];
     if (e.empty()) {
         e = out;
-        for (const char* add : {"EGL_KHR_fence_sync", "EGL_KHR_wait_sync"}) {
+        for (const char* add : {"EGL_KHR_fence_sync", "EGL_KHR_wait_sync", "EGL_ANDROID_get_native_client_buffer",
+                                "EGL_ANDROID_image_native_buffer"}) {
             if ((" " + e + " ").find(std::string(" ") + add + " ") == std::string::npos) e += e.empty() ? add : std::string(" ") + add;
         }
     }
@@ -707,6 +739,9 @@ const std::unordered_map<std::string, void*>& symbols() {
         WINAPK_GUEST_GL(eglDupNativeFenceFDANDROID),
         WINAPK_GUEST_GL(eglCreateImageKHR),
         WINAPK_GUEST_GL(eglDestroyImageKHR),
+        WINAPK_GUEST_GL(eglCreateImage),
+        WINAPK_GUEST_GL(eglDestroyImage),
+        WINAPK_GUEST_GL(eglGetNativeClientBufferANDROID),
         WINAPK_GUEST_GL(eglCreateSyncKHR),
         WINAPK_GUEST_GL(eglQueryDeviceAttribEXT),
         WINAPK_GUEST_GL(eglQueryDeviceStringEXT),

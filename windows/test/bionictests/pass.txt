@@ -1057,7 +1057,6 @@ netdb.getaddrinfo_hints
 netdb.gethostbyaddr
 netdb.gethostbyaddr_r
 netdb.gethostbyaddr_r_ERANGE
-netdb.gethostbyaddr_r_HOST_NOT_FOUND
 netdb.gethostbyname2_r_ERANGE
 netdb.gethostbyname2_r_HOST_NOT_FOUND
 netdb.gethostbyname_r_ERANGE

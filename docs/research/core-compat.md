@@ -676,7 +676,7 @@ python windows/test/deqp/run.py results deqp-out/deqp.apk deqp-out/gles2-master.
 | List | Windows, WARP | Wine, llvmpipe |
 |---|---|---|
 | GLES2, 14,269 cases | 13,904 (97.4%) | 13,716 (96.1%) |
-| EGL, 3,825 cases | 3,783 (98.9%), before the last fix below | 3,793 (99.2%), from 3,667 at first |
+| EGL, 3,825 cases | 3,783 (98.9%), before the last two fixes below | 3,823 (99.9%), from 3,667 at first |
 
 What the EGL list found, fixed with it. Of the pbuffer Win.apk puts behind an
 app's window (`windows/host/gl/guest_gl.cpp`):
@@ -696,12 +696,28 @@ smallest first, so an app that names no color sizes and takes the first got a
 window of 16 shades a channel where a phone gives RGB565. RGBA4444 and
 RGBA5551 are no longer offered: 12 `preserve_swap` cases failed by it.
 
+Then, of images and buffers:
+
+- `glCopyTexSubImage2D` into a texture whose storage is an `EGLImage` crashed
+  (16 cases). Not the sharing: ANGLE's Direct3D 11 renderer takes every
+  texture's storage there for an ordinary 2D one, and an image's is another
+  class. The runtime's forwarder does that copy as a `glBlitFramebuffer`
+  (`windows/host/gl/gl_images.cpp`).
+- `libandroid.so` had no `AHardwareBuffer` (13 cases, each a call through a
+  null pointer). It is `windows/host/ndk_hardware_buffer.cpp` now: memory
+  until an `EGLImage` is made of it (`eglGetNativeClientBufferANDROID`,
+  `EGL_NATIVE_BUFFER_ANDROID`), then a texture its CPU locks read and write
+  back; `native_hardware_buffer.cpp` gives native code the one behind a Java
+  `HardwareBuffer`, and the other way. `AHardwareBuffer_isSupported` says no
+  to, and an allocation refuses, more than one layer, mipmaps, cube maps, protected content,
+  depth or stencil the CPU reads or writes, and YUV that GL samples; a buffer cannot be
+  sent to another process.
+- A swap of a floating-point window surface left the app a
+  `GL_INVALID_OPERATION`: its pixels were read as bytes, which ANGLE reads as
+  floats alone.
+
 What is left in GLES2 on Windows is ANGLE's on Direct3D 11: front and back
 stencil masks that differ and a constant color blended with a constant alpha,
 which Direct3D has no way to do and ANGLE refuses with `GL_INVALID_OPERATION`
 (`fragment_ops`), and a depth range from far to near. Under Wine two-component
-byte attributes fail too. In EGL: `AHardwareBuffer`, which `libandroid.so` does
-not have (13 cases, each a call through a null pointer); `glCopyTexSubImage2D`
-into a texture made from an `EGLImage` another context made, which crashes in
-Direct3D under ANGLE's own call, on Windows and under Wine, though the calls
-come one at a time (`gl_turn.h`; 16 cases); a floating-point window surface.
+byte attributes fail too, the two EGL cases left there among them.

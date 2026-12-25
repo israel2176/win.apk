@@ -2,8 +2,9 @@ package android.hardware;
 /** A cross-process graphics buffer handle (AHardwareBuffer). Mac.apk bitmaps and
  *  images are software/Skia-backed rather than GPU HardwareBuffers, so this is a
  *  DESCRIPTOR (format + dimensions + usage) rather than a mappable buffer. Apps
- *  that query getFormat()/dimensions or pass the handle through work; genuine
- *  zero-copy GPU access (an IOSurface-backed buffer) is future work.
+ *  that query getFormat()/dimensions or pass the handle through work; native
+ *  code that asks for its AHardwareBuffer gets one of its own to write and draw
+ *  (windows/host/ndk_hardware_buffer.h).
  *  Source: frameworks/base/core/java/android/hardware/HardwareBuffer.java */
 public final class HardwareBuffer implements android.os.Parcelable, AutoCloseable {
     public static final int RGBA_8888    = 1;
@@ -64,10 +65,48 @@ public final class HardwareBuffer implements android.os.Parcelable, AutoCloseabl
     private static final java.util.concurrent.atomic.AtomicLong sNextId =
         new java.util.concurrent.atomic.AtomicLong(1);
 
+    /** The AHardwareBuffer native code gets of this one (AHardwareBuffer_fromHardwareBuffer), 0 until it asks. */
+    private long mNativeObject;
+    /** Lets go of mNativeObject at close(), or once this object is gone. */
+    private java.lang.ref.Cleaner.Cleanable mNativeRelease;
+
     private HardwareBuffer(int width, int height, int format, int layers, long usage) {
-        mWidth = width; mHeight = height; mFormat = format; mLayers = layers; mUsage = usage;
-        mId = sNextId.getAndIncrement();
+        this(width, height, format, layers, usage, sNextId.getAndIncrement());
     }
+    private HardwareBuffer(int width, int height, int format, int layers, long usage, long id) {
+        mWidth = width; mHeight = height; mFormat = format; mLayers = layers; mUsage = usage;
+        mId = id;
+    }
+
+    private static native long nCreate(int width, int height, int format, int layers, long usage, long id);
+    private static native void nRelease(long nativeObject);
+
+    private static final class Releases {
+        static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    }
+    private void own(long nativeObject) {
+        mNativeObject = nativeObject;
+        mNativeRelease = Releases.CLEANER.register(this, () -> nRelease(nativeObject));
+    }
+
+    /** Called by the host (native_hardware_buffer.cpp): the AHardwareBuffer of this one, 0 when it is closed or of
+     *  a kind native code cannot allocate here either. */
+    private synchronized long macapkNativeObject() {
+        if (mNativeObject == 0 && !mClosed) {
+            long made = nCreate(mWidth, mHeight, mFormat, mLayers, mUsage, mId);
+            if (made != 0) own(made);
+        }
+        return mNativeObject;
+    }
+
+    /** Called by the host: a Java object of native code's buffer, holding the reference it is given. */
+    private static HardwareBuffer macapkOfNative(long nativeObject, int width, int height, int format, int layers,
+            long usage, long id) {
+        HardwareBuffer b = new HardwareBuffer(width, height, format, layers, usage, id);
+        b.own(nativeObject);
+        return b;
+    }
+
     public static HardwareBuffer create(int width, int height, int format, int layers, long usage) {
         if (width <= 0 || height <= 0 || layers <= 0)
             throw new IllegalArgumentException("Invalid HardwareBuffer dimensions");
@@ -86,7 +125,12 @@ public final class HardwareBuffer implements android.os.Parcelable, AutoCloseabl
      *  silently answering a stale id. */
     public long getId() { checkOpen(); return mId; }
     public boolean isClosed() { return mClosed; }
-    @Override public void close() { mClosed = true; }
+    @Override public synchronized void close() {
+        mClosed = true;
+        if (mNativeRelease != null) mNativeRelease.clean();
+        mNativeRelease = null;
+        mNativeObject = 0;
+    }
     private void checkOpen() { if (mClosed) throw new IllegalStateException("HardwareBuffer has been closed"); }
 
     @Override public int describeContents() { return CONTENTS_FILE_DESCRIPTOR; }
