@@ -1284,6 +1284,12 @@ WINAPK_GUEST_ABI void g_android_get_LD_LIBRARY_PATH(char* buffer, size_t size) {
     std::memcpy(buffer, kPath, sizeof kPath);
 }
 
+// The checks of a library built with Clang's cross-library CFI. Bionic's shadow marks the libraries that
+// check calls into them; none is marked here, so every target is an unchecked one, whose calls go through.
+WINAPK_GUEST_ABI void g_cfi_slowpath(uint64_t, void*) {}
+WINAPK_GUEST_ABI void g_cfi_slowpath_diag(uint64_t, void*, void*) {}
+WINAPK_GUEST_ABI size_t g_cfi_shadow_size() { return size_t{1} << 31; }
+
 struct LibdlSymbol {
     const char* name;
     void* addr;
@@ -1300,6 +1306,9 @@ const LibdlSymbol kLibdl[] = {
     WINAPK_LIBDL("dladdr", g_dladdr),
     WINAPK_LIBDL("dl_iterate_phdr", g_dl_iterate_phdr),
     WINAPK_LIBDL("dlvsym", g_dlvsym),
+    WINAPK_LIBDL("__cfi_slowpath", g_cfi_slowpath),
+    WINAPK_LIBDL("__cfi_slowpath_diag", g_cfi_slowpath_diag),
+    WINAPK_LIBDL("__cfi_shadow_size", g_cfi_shadow_size),
     WINAPK_LIBDL("android_get_LD_LIBRARY_PATH", g_android_get_LD_LIBRARY_PATH),
     WINAPK_LIBDL("__loader_dlopen", g_loader_dlopen),
     WINAPK_LIBDL("__loader_android_dlopen_ext", g_loader_android_dlopen_ext),

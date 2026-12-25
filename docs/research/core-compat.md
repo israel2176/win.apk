@@ -550,23 +550,23 @@ themselves. By Bionic's suite:
 | Suite | Not passing | Mostly |
 |---|---:|---|
 | `stdio`, `stdio_ext` (each test twice, with and without FORTIFY) | 248 | `fmemopen`, `open_memstream`, `funopen`, the wide `scanf` family, `%a` and `%La` digits, `%C`/`%S`, `%m`, the stream's buffer and its close-on-exec flag (since written, `streams.cpp` and `scanf.cpp`: about 20 of 199 are left, `fork` and a shell to `popen`) |
-| `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `pathconf`, `brk`, `sysconf(_SC_ARG_MAX)` |
+| `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `brk`; `pathconf`, `sysconf(_SC_ARG_MAX)` (since fixed) |
 | Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
 | `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (#391) |
 | `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |
 | `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (below) |
 | `stdlib` | 22 | pseudo-terminals, `system`, `realpath` (below) |
-| `netdb` | 19 | `gethostbyaddr`, `gethostent`, the host names of loopback |
+| `netdb` | 19 | `gethostbyaddr`, `gethostent`, the host names of loopback (since added) |
 | `math_h` (twice, the second with long double) | 12 | a result one unit in the last place off |
 | The other suites, a few each | 146 | |
 
 Three findings the numbers do not show:
 
-- The wide-character classes (`iswalpha`, `towupper`) know ASCII and Latin-1
-  and `wcwidth` is missing: Bionic answers all of them from ICU's character
-  properties. The graphics DLL carries ICU 72 with its data; giving the shim
-  those properties is a change between two layers, so an issue.
+- The wide-character classes (`iswalpha`, `towupper`) knew ASCII and Latin-1
+  and `wcwidth` was missing: Bionic answers all of them from ICU's character
+  properties. (Since: they ask Windows' ICU, `icu.cpp`, as Bionic asks
+  Android's.)
 - `realpath` answers with the host's path (`C:\...`) where `getcwd` answers
   with a rooted one (`/C:/...`) and an app's own files have Android names
   (`/data/user/0/<pkg>`): three spellings of one place. Which one native

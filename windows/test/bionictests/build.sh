@@ -64,8 +64,8 @@ compile "$T/wctype_test.cpp" -std=gnu++17 >> "$WORK/not-compiled.txt"  # an oper
 # Linked against the NDK's libc.so: an object that needs a symbol it has none of leaves, until the rest links.
 : > "$WORK/not-linked.txt"
 for _ in 1 2 3 4 5 6 7 8; do
-    if "$CXX" --target=x86_64-linux-android34 -pie -static-libstdc++ -o "$WORK/bionic-tests" "$WORK"/obj/*.o -llog \
-        2> "$WORK/log/link.log"; then
+    if "$CXX" --target=x86_64-linux-android34 -pie -static-libstdc++ -Wl,--export-dynamic \
+        -o "$WORK/bionic-tests" "$WORK"/obj/*.o -llog 2> "$WORK/log/link.log"; then
         break
     fi
     grep -A2 'undefined symbol' "$WORK/log/link.log" | grep -o 'obj/[A-Za-z0-9_]*\.o' | sort -u > "$WORK/log/drop.txt"

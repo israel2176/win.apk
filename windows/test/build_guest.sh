@@ -108,7 +108,8 @@ PY
 
 # The Bionic shim's guest-side test (winapk-bionic-test). Real ELF TLS, as an
 # NDK build for minSdk 29 or later uses.
-"$CC" "${COMMON[@]}" -fno-emulated-tls -Wl,-soname,libwinapk_bionic_guest.so \
+"$CC" "${COMMON[@]}" -fasynchronous-unwind-tables -Wl,--eh-frame-hdr -fno-emulated-tls \
+    -Wl,-soname,libwinapk_bionic_guest.so \
     -o "$OUT/libwinapk_bionic_guest.so" "$HERE/guest/bionic_guest.c" -L"$STUBS" -Wl,--no-as-needed -lz
 
 # Raw system calls in x86_64 code (winapk-syscall-test): SYSCALL instructions in

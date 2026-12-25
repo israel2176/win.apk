@@ -53,6 +53,7 @@ ShimTable printf_symbols();   // printf.cpp: the printf family and liblog's form
 ShimTable pthread_symbols();  // pthread.cpp: threads, mutexes, conditions, keys, once
 ShimTable streams_symbols();  // streams.cpp: FILE, on the descriptor functions
 ShimTable scanf_symbols();    // scanf.cpp
+ShimTable execinfo_symbols(); // execinfo.cpp
 ShimTable stdio_symbols();    // stdio.cpp: FILE, file descriptors, directories, stat
 ShimTable setjmp_symbols();   // setjmp.cpp: setjmp and longjmp for x86_64 guests
 ShimTable misc_symbols();     // misc.cpp: time, sysconf, system properties, environment, math

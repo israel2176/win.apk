@@ -1617,6 +1617,7 @@ struct GuestAddrinfo {
 WINAPK_GUEST_ABI int g_getaddrinfo(const char* node, const char* service, const GuestAddrinfo* hints,
                                    GuestAddrinfo** res) {
     winsock_init();
+    if (node && _stricmp(node, "ip6-localhost") == 0) node = "::1";  // /system/etc/hosts has it
     ADDRINFOA h{};
     if (hints) {
         h.ai_flags = hints->flags;
@@ -1682,18 +1683,53 @@ WINAPK_GUEST_ABI const char* g_gai_strerror(int e) {
                                         "System error returned in errno"};
     return e >= 0 && e < 12 ? kText[e] : "Unknown error";
 }
+// Android's /system/etc/hosts, all of it: 127.0.0.1 localhost, ::1 ip6-localhost.
+struct HostsLine {
+    int family;  // the guest's
+    uint8_t length;
+    uint8_t address[16];
+    const char* name;
+};
+constexpr HostsLine kHosts[] = {
+    {2, 4, {127, 0, 0, 1}, "localhost"},
+    {10, 16, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, "ip6-localhost"},
+};
+const HostsLine* hosts_line(int family, const void* address) {
+    for (const HostsLine& h : kHosts) {
+        if (h.family == family && std::memcmp(h.address, address, h.length) == 0) return &h;
+    }
+    return nullptr;
+}
 WINAPK_GUEST_ABI int g_getnameinfo(const void* addr, uint32_t len, char* host, uint32_t hostlen, char* serv,
                                    uint32_t servlen, int flags) {
     winsock_init();
+    if (!addr) return 4;  // EAI_FAIL
+    const int family = static_cast<const sockaddr*>(addr)->sa_family;
+    if (len < (family == 10 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in))) return 5;  // EAI_FAMILY
+    // By name the hosts file is asked first. NI_NUMERICHOST is 2, NI_NUMERICSERV 8.
+    const HostsLine* known = !host || !hostlen || (flags & 2) ? nullptr
+                             : family == 10 ? hosts_line(10, &static_cast<const sockaddr_in6*>(addr)->sin6_addr)
+                             : family == 2  ? hosts_line(2, &static_cast<const sockaddr_in*>(addr)->sin_addr)
+                                            : nullptr;
+    if (known) {
+        if (std::strlen(known->name) >= hostlen) return 6;  // EAI_MEMORY
+        std::strcpy(host, known->name);
+        host = nullptr, hostlen = 0;
+        if (!serv || !servlen) return 0;
+    }
     sockaddr_storage h;
     int hl;
     if (!to_host(addr, static_cast<int>(len), &h, &hl)) return 5;  // EAI_FAMILY
     const int r = ::getnameinfo(reinterpret_cast<sockaddr*>(&h), hl, host, hostlen, serv, servlen, flags);
     return r == 0 ? 0 : 8;  // EAI_NONAME
 }
+// The kernel's name for the machine, uname's: "localhost" on every Android device. The PC's is its owner's
+// business.
 WINAPK_GUEST_ABI int g_gethostname(char* name, size_t len) {
-    winsock_init();
-    return ::gethostname(name, static_cast<int>(len)) == 0 ? 0 : fail_wsa();
+    static constexpr char kName[] = "localhost";
+    if (len < sizeof kName) return *guest_errno() = 36, -1;  // ENAMETOOLONG
+    std::memcpy(name, kName, sizeof kName);
+    return 0;
 }
 
 WINAPK_GUEST_ABI int g_inet_pton(int family, const char* src, void* dst) {
@@ -2252,6 +2288,7 @@ int lookup_hostent(const char* name, int af, GuestHostent* out, char* buf, size_
     winsock_init();
     const size_t alen = af == 10 ? 16 : 4;
     if (!name || (af != 2 && af != 10)) return *herr = 3, -1;
+    if (af == 10 && _stricmp(name, "ip6-localhost") == 0) name = "::1";  // the hosts file's
     ADDRINFOA h{};
     h.ai_family = host_family(af);
     h.ai_socktype = SOCK_STREAM;
@@ -2291,13 +2328,82 @@ int lookup_hostent(const char* name, int af, GuestHostent* out, char* buf, size_
     *out = {name_at, aliases, af, static_cast<int>(alen), addrs};
     return *herr = 0, 0;
 }
+// The _r forms' return value: errno's for a buffer too small, 0 for a host that is not there.
+int hostent_result(int herr) { return herr == -1 ? kERANGE : herr == 1 ? 0 : herr; }
+
+// One name with one address, in the caller's buffer.
+bool put_hostent(const char* name, int family, const void* address, size_t length, GuestHostent* out, char* buf,
+                 size_t buflen) {
+    const size_t pad = (8 - reinterpret_cast<uintptr_t>(buf) % 8) % 8, name_len = std::strlen(name) + 1;
+    if (!buf || buflen < pad + 3 * sizeof(char*) + length + name_len) return false;
+    char** pointers = reinterpret_cast<char**>(buf + pad);  // the address, the list's end, no aliases
+    char* bytes = reinterpret_cast<char*>(pointers + 3);
+    std::memcpy(bytes, address, length);
+    std::memcpy(bytes + length, name, name_len);
+    pointers[0] = bytes;
+    pointers[1] = pointers[2] = nullptr;
+    *out = {bytes + length, pointers + 2, family, static_cast<int>(length), pointers};
+    return true;
+}
+// By address: the hosts file, then the resolver's reverse lookup. 0, or -1 with *herr set.
+int lookup_hostent_by_address(const void* address, uint32_t length, int family, GuestHostent* out, char* buf,
+                              size_t buflen, int* herr) {
+    winsock_init();
+    if (!address || (family != 2 && family != 10)) return *herr = 3, -1;
+    if (length != (family == 10 ? 16u : 4u)) return *guest_errno() = kEINVAL, *herr = -1, -1;
+    char name[1025];
+    if (const HostsLine* known = hosts_line(family, address)) {
+        std::strcpy(name, known->name);
+    } else {
+        sockaddr_in6 six{};
+        sockaddr_in four{};
+        six.sin6_family = AF_INET6;
+        four.sin_family = AF_INET;
+        std::memcpy(family == 10 ? static_cast<void*>(&six.sin6_addr) : &four.sin_addr, address, length);
+        const int r = family == 10 ? ::getnameinfo(reinterpret_cast<const sockaddr*>(&six), sizeof six, name,
+                                                   sizeof name, nullptr, 0, NI_NAMEREQD)
+                                   : ::getnameinfo(reinterpret_cast<const sockaddr*>(&four), sizeof four, name,
+                                                   sizeof name, nullptr, 0, NI_NAMEREQD);
+        if (r != 0) return *herr = r == WSATRY_AGAIN ? 2 : 1, -1;
+    }
+    if (!put_hostent(name, family, address, length, out, buf, buflen)) {
+        *guest_errno() = kERANGE;
+        return *herr = -1, -1;
+    }
+    return *herr = 0, 0;
+}
+WINAPK_GUEST_ABI int g_gethostbyaddr_r(const void* address, uint32_t length, int family, GuestHostent* out, char* buf,
+                                       size_t buflen, GuestHostent** result, int* h_errnop) {
+    int herr = 0;
+    const int r = lookup_hostent_by_address(address, length, family, out, buf, buflen, &herr);
+    if (result) *result = r == 0 ? out : nullptr;
+    if (h_errnop) *h_errnop = herr;
+    return r == 0 ? 0 : hostent_result(herr);
+}
+WINAPK_GUEST_ABI GuestHostent* g_gethostbyaddr(const void* address, uint32_t length, int family) {
+    static thread_local GuestHostent host;
+    static thread_local char buf[2048];
+    return lookup_hostent_by_address(address, length, family, &host, buf, sizeof buf, guest_h_errno()) == 0 ? &host
+                                                                                                              : nullptr;
+}
+// gethostent: the hosts file's lines, one a call.
+thread_local size_t t_next_host = 0;
+WINAPK_GUEST_ABI void g_sethostent(int) { t_next_host = 0; }  // endhostent too
+WINAPK_GUEST_ABI GuestHostent* g_gethostent() {
+    static thread_local GuestHostent host;
+    static thread_local char buf[128];
+    if (t_next_host >= sizeof kHosts / sizeof kHosts[0]) return *guest_h_errno() = 1, nullptr;
+    const HostsLine& h = kHosts[t_next_host++];
+    *guest_h_errno() = 0;
+    return put_hostent(h.name, h.family, h.address, h.length, &host, buf, sizeof buf) ? &host : nullptr;
+}
 WINAPK_GUEST_ABI int g_gethostbyname2_r(const char* name, int af, GuestHostent* out, char* buf, size_t buflen,
                                         GuestHostent** result, int* h_errnop) {
     int herr = 0;
     const int r = lookup_hostent(name, af, out, buf, buflen, &herr);
     if (result) *result = r == 0 ? out : nullptr;
     if (h_errnop) *h_errnop = herr;
-    return r == 0 ? 0 : herr == -1 ? kERANGE : -1;
+    return r == 0 ? 0 : hostent_result(herr);
 }
 WINAPK_GUEST_ABI int g_gethostbyname_r(const char* name, GuestHostent* out, char* buf, size_t buflen,
                                        GuestHostent** result, int* h_errnop) {
@@ -2317,15 +2423,6 @@ WINAPK_GUEST_ABI int g_android_getaddrinfofornet(const char* node, const char* s
 }
 WINAPK_GUEST_ABI GuestHostent* g_android_gethostbynamefornet(const char* name, int af, unsigned, unsigned) {
     return g_gethostbyname2(name, af);
-}
-// By address: still no result, h_errno NO_RECOVERY (3), -1, as Bionic answers a lookup that
-// failed (getnameinfo is implemented). The fallback's 0 was "found" with *result never written.
-int no_hostent(void** result, int* h_errnop) {
-    static std::atomic<bool> said{false};
-    say_once(said, "gethostbyaddr_r()", "not implemented (getnameinfo is); the lookup fails with NO_RECOVERY");
-    if (result) *result = nullptr;
-    if (h_errnop) *h_errnop = 3;
-    return -1;
 }
 // ---- services, protocols, networks -----------------------------------------------------
 //
@@ -2415,11 +2512,6 @@ WINAPK_GUEST_ABI GuestServent* g_getservbyport(int port, const char* proto) {
 WINAPK_GUEST_ABI void* g_no_netdb_entry() { return nullptr; }
 WINAPK_GUEST_ABI void g_no_netdb() {}
 
-WINAPK_GUEST_ABI int g_gethostbyaddr_r(const void*, uint32_t, int, void*, char*, size_t, void** result,
-                                       int* h_errnop) {
-    return no_hostent(result, h_errnop);
-}
-
 // ---- the classful address functions and <netinet/ether.h> ------------------------------------
 // An in_addr is in network order; nets and hosts are numbers in host order.
 WINAPK_GUEST_ABI uint32_t g_inet_lnaof(uint32_t in) {
@@ -2485,6 +2577,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__get_h_errno", g_get_h_errno),
     WINAPK_SHIM("gethostbyname2_r", g_gethostbyname2_r),
     WINAPK_SHIM("gethostbyaddr_r", g_gethostbyaddr_r),
+    WINAPK_SHIM("gethostbyaddr", g_gethostbyaddr),
+    WINAPK_SHIM("gethostent", g_gethostent),
+    WINAPK_SHIM("sethostent", g_sethostent),
+    WINAPK_SHIM("endhostent", g_sethostent),
     WINAPK_SHIM("getservent", g_getservent),
     WINAPK_SHIM("getservbyname", g_getservbyname),
     WINAPK_SHIM("getservbyport", g_getservbyport),

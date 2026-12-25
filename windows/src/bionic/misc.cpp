@@ -17,8 +17,10 @@
 #include <regex>
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <climits>
 #include <complex>
+#include <condition_variable>
 #include <limits>
 #include <cmath>
 #include <atomic>
@@ -98,6 +100,14 @@ int64_t process_cpu_ns(int pid) {
     auto v = [](const FILETIME& f) { return (static_cast<int64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
     return (v(kernel) + v(user)) * 100;
 }
+// A thread's of this process (pthread_getcpuclockid): its id, with the thread bit set.
+int64_t cpu_ns_of_thread(int tid) {
+    const HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(tid));
+    if (!thread) return -1;
+    const int64_t ns = GetProcessIdOfThread(thread) == GetCurrentProcessId() ? thread_cpu_ns(thread, false) : -1;
+    CloseHandle(thread);
+    return ns;
+}
 // False for a clock id Linux has none of.
 bool clock_ns(int clock, int64_t* ns) {
     switch (clock) {
@@ -107,6 +117,7 @@ bool clock_ns(int clock, int64_t* ns) {
         case 3: *ns = thread_cpu_ns(GetCurrentThread(), false); return true;
     }
     if (clock < 0 && (clock & 7) == kCpuClockSched) return (*ns = process_cpu_ns(~(clock >> 3))) >= 0;
+    if (clock < 0 && (clock & 7) == (kCpuClockSched | 4)) return (*ns = cpu_ns_of_thread(~(clock >> 3))) >= 0;
     return false;
 }
 
@@ -228,6 +239,7 @@ WINAPK_GUEST_ABI int g_thrd_sleep(const GuestTimespec* duration, GuestTimespec* 
     return *guest_errno() == kEINTR ? -1 : -2;
 }
 WINAPK_GUEST_ABI int g_clock_nanosleep(int clock, int flags, const GuestTimespec* req, GuestTimespec* rem) {
+    if (clock == 3) return kEINVAL;  // CLOCK_THREAD_CPUTIME_ID: it stands still in a sleep
     if (flags & 1) {  // TIMER_ABSTIME
         GuestTimespec now;
         g_clock_gettime(clock, &now);
@@ -1326,6 +1338,20 @@ std::map<std::string, std::string>& props() {
 
 constexpr size_t kPropValueMax = 92;  // PROP_VALUE_MAX
 
+// A property's serial, as Bionic lays it out: the value's length in the top byte, and a number that
+// changes with every new value. The area's counts every change of any.
+uint32_t g_props_serial = 0;  // these under g_props_lock
+std::map<std::string, uint32_t>& prop_changes() {
+    static std::map<std::string, uint32_t> m;
+    return m;
+}
+std::condition_variable g_props_changed;
+uint32_t prop_serial(const std::pair<const std::string, std::string>& e) {
+    const auto changes = prop_changes().find(e.first);
+    return static_cast<uint32_t>(std::min(e.second.size(), kPropValueMax - 1)) << 24 |
+           ((changes == prop_changes().end() ? 0 : changes->second) << 1 & 0xffffff);
+}
+
 // __system_property_get: the value's length, 0 (and "") when unset.
 WINAPK_GUEST_ABI int g_property_get(const char* name, char* value) {
     std::lock_guard<std::mutex> hold(g_props_lock);
@@ -1358,7 +1384,42 @@ WINAPK_GUEST_ABI int g_property_read(const void* pi, char* name, char* value) {
 using PropCallback = void(WINAPK_GUEST_ABI*)(void*, const char*, const char*, uint32_t);
 WINAPK_GUEST_ABI void g_property_read_callback(const void* pi, PropCallback cb, void* cookie) {
     const auto* e = static_cast<const std::pair<const std::string, std::string>*>(pi);
-    cb(cookie, e->first.c_str(), e->second.c_str(), 0);
+    std::string value;
+    uint32_t serial;
+    {
+        std::lock_guard<std::mutex> hold(g_props_lock);
+        value = e->second;
+        serial = prop_serial(*e);
+    }
+    cb(cookie, e->first.c_str(), value.c_str(), serial);
+}
+WINAPK_GUEST_ABI uint32_t g_property_area_serial() {
+    std::lock_guard<std::mutex> hold(g_props_lock);
+    return g_props_serial;
+}
+WINAPK_GUEST_ABI uint32_t g_property_serial(const void* pi) {
+    std::lock_guard<std::mutex> hold(g_props_lock);
+    return prop_serial(*static_cast<const std::pair<const std::string, std::string>*>(pi));
+}
+// Until the property (any, for a null one) is no longer at `old`, at most `timeout`; false when that ran out.
+WINAPK_GUEST_ABI bool g_property_wait(const void* pi, uint32_t old, uint32_t* now, const GuestTimespec* timeout) {
+    const auto* e = static_cast<const std::pair<const std::string, std::string>*>(pi);
+    std::unique_lock<std::mutex> hold(g_props_lock);
+    uint32_t serial = old;
+    const auto changed = [&] { return (serial = e ? prop_serial(*e) : g_props_serial) != old; };
+    if (!timeout) {
+        g_props_changed.wait(hold, changed);
+    } else if (!g_props_changed.wait_for(hold, std::chrono::seconds(timeout->tv_sec) +
+                                                   std::chrono::nanoseconds(timeout->tv_nsec), changed)) {
+        return false;
+    }
+    *now = serial;
+    return true;
+}
+WINAPK_GUEST_ABI uint32_t g_property_wait_any(uint32_t old) {
+    uint32_t now = old;
+    g_property_wait(nullptr, old, &now, nullptr);
+    return now;
 }
 WINAPK_GUEST_ABI int g_property_set(const char* name, const char* value) {
     property_set(name, value);
@@ -1606,18 +1667,43 @@ bool user_writable(const void* p, size_t n) {
     }
     return true;
 }
-// RLIMIT_STACK 3, RLIMIT_NOFILE 7; anything else is unlimited.
+// The process's limits: what it sets is what it reads back, by Linux's rules (the soft one no higher than
+// the hard, the hard one never raised), and nothing here is held to them. At the start RLIMIT_STACK (3) is
+// 8 MB, as a device's, RLIMIT_NOFILE (7) the C runtime's 8192, any other unlimited.
+constexpr int kLimits = 16;
+std::mutex g_limits_lock;
+GuestRlimit* limits() {
+    static GuestRlimit all[kLimits];
+    static const bool ready = [] {
+        for (GuestRlimit& r : all) r.cur = r.max = ~uint64_t{0};
+        all[3].cur = 8 * 1024 * 1024;
+        all[7].cur = all[7].max = 8192;
+        return true;
+    }();
+    (void)ready;
+    return all;
+}
 WINAPK_GUEST_ABI int g_getrlimit(int resource, GuestRlimit* r) {
+    if (resource < 0 || resource >= kLimits) return *guest_errno() = kEINVAL, -1;
     if (!user_writable(r, sizeof *r)) return *guest_errno() = kEFAULT, -1;
-    const uint64_t kInfinity = ~uint64_t{0};
-    r->cur = r->max = kInfinity;
-    if (resource == 3) r->cur = r->max = 8 * 1024 * 1024;
-    if (resource == 7) r->cur = r->max = 8192;
+    std::lock_guard<std::mutex> hold(g_limits_lock);
+    *r = limits()[resource];
     return 0;
 }
-WINAPK_GUEST_ABI int g_setrlimit(int, const GuestRlimit*) { return 0; }
-WINAPK_GUEST_ABI int g_prlimit(int, int resource, const GuestRlimit*, GuestRlimit* old) {
-    if (old && g_getrlimit(resource, old) != 0) return -1;
+WINAPK_GUEST_ABI int g_setrlimit(int resource, const GuestRlimit* r) {
+    if (resource < 0 || resource >= kLimits) return *guest_errno() = kEINVAL, -1;
+    if (!r) return *guest_errno() = kEFAULT, -1;
+    if (r->cur > r->max) return *guest_errno() = kEINVAL, -1;
+    std::lock_guard<std::mutex> hold(g_limits_lock);
+    GuestRlimit& now = limits()[resource];
+    if (r->max > now.max) return *guest_errno() = kEPERM, -1;
+    now = *r;
+    return 0;
+}
+WINAPK_GUEST_ABI int g_prlimit(int, int resource, const GuestRlimit* next, GuestRlimit* old) {
+    GuestRlimit before;
+    if (g_getrlimit(resource, &before) != 0 || (next && g_setrlimit(resource, next) != 0)) return -1;
+    if (old) *old = before;
     return 0;
 }
 
@@ -1633,7 +1719,8 @@ WINAPK_GUEST_ABI glong g_sysconf(int name) {
         return static_cast<glong>(r.cur);  // RLIM_INFINITY is -1
     };
     switch (name) {
-        case 0x00: return 2 * 1024 * 1024;                     // _SC_ARG_MAX: a quarter of the 8 MB stack
+        case 0x00:                                             // _SC_ARG_MAX: a quarter of the stack
+            return std::max<glong>((limit(3) < 0 ? 8 * 1024 * 1024 : limit(3)) / 4, 32 * 4096);
         case 0x05: return limit(6);                            // _SC_CHILD_MAX: RLIMIT_NPROC
         case 0x06: return 100;                                 // _SC_CLK_TCK
         case 0x0b: return limit(7);                            // _SC_OPEN_MAX: RLIMIT_NOFILE
@@ -2925,12 +3012,24 @@ GuestGroup* app_id_to_group(uint32_t gid, GroupState* state) {
     state->group.gr_gid = gid;
     return &state->group;
 }
+// The ids left to a device's maker: "oem_2900".
+bool is_oem_id(uint32_t id) { return (id >= 2900 && id <= 2999) || (id >= 5000 && id <= 5999); }
+uint32_t oem_id_from_name(const char* name) {
+    unsigned id = 0;
+    return std::sscanf(name, "oem_%u", &id) == 1 && is_oem_id(id) ? id : 0;
+}
 GuestPasswd* passwd_of_uid(uint32_t uid, PasswdState* state) {
     if (const AndroidId* a = find_android_id(uid)) return android_id_to_passwd(state, a);
+    if (is_oem_id(uid)) {
+        const std::string name = "oem_" + std::to_string(uid);
+        const AndroidId oem{name.c_str(), uid};
+        return android_id_to_passwd(state, &oem);
+    }
     return app_id_to_passwd(uid, state);
 }
 GuestPasswd* passwd_of_name(const char* login, PasswdState* state) {
     if (const AndroidId* a = find_android_id(login)) return android_id_to_passwd(state, a);
+    if (const uint32_t id = oem_id_from_name(login)) return passwd_of_uid(id, state);
     return app_id_to_passwd(app_id_from_name(login, false), state);
 }
 GuestGroup* group_of(const AndroidId* a, GroupState* state) {
@@ -2940,10 +3039,16 @@ GuestGroup* group_of(const AndroidId* a, GroupState* state) {
 }
 GuestGroup* group_of_gid(uint32_t gid, GroupState* state) {
     if (const AndroidId* a = find_android_id(gid)) return group_of(a, state);
+    if (is_oem_id(gid)) {
+        const std::string name = "oem_" + std::to_string(gid);
+        const AndroidId oem{name.c_str(), gid};
+        return group_of(&oem, state);
+    }
     return app_id_to_group(gid, state);
 }
 GuestGroup* group_of_name(const char* name, GroupState* state) {
     if (const AndroidId* a = find_android_id(name)) return group_of(a, state);
+    if (const uint32_t id = oem_id_from_name(name)) return group_of_gid(id, state);
     return app_id_to_group(app_id_from_name(name, true), state);
 }
 PasswdState* passwd_tls() {
@@ -2960,6 +3065,46 @@ WINAPK_GUEST_ABI GuestPasswd* g_getpwuid(uint32_t uid) { return passwd_of_uid(ui
 WINAPK_GUEST_ABI GuestPasswd* g_getpwnam(const char* login) { return passwd_of_name(login, passwd_tls()); }
 WINAPK_GUEST_ABI GuestGroup* g_getgrgid(uint32_t gid) { return group_of_gid(gid, group_tls()); }
 WINAPK_GUEST_ABI GuestGroup* g_getgrnam(const char* name) { return group_of_name(name, group_tls()); }
+// Walking all of them: Android's own ids, the maker's, then the first user's apps and what else has an
+// id of its own (a group walk has the caches' and the shared ones too). Further users' are not listed.
+struct IdRange {
+    uint32_t start, end;
+};
+constexpr IdRange kUserRanges[] = {{kAidAppStart, kAidAppEnd}, {kAidIsolatedStart, kAidIsolatedEnd}};
+constexpr IdRange kGroupRanges[] = {{kAidAppStart, kAidAppEnd},
+                                    {kAidCacheGidStart, kAidCacheGidEnd},
+                                    {kAidExtGidStart, kAidExtGidEnd},
+                                    {kAidExtCacheGidStart, kAidExtCacheGidEnd},
+                                    {kAidSharedGidStart, kAidSharedGidEnd},
+                                    {kAidIsolatedStart, kAidIsolatedEnd}};
+// The id at place `index` of the walk; false past its end.
+template <size_t N>
+bool id_at(int64_t index, const IdRange (&apps)[N], uint32_t* id) {
+    constexpr int64_t kNamed = sizeof kAndroidIds / sizeof kAndroidIds[0];
+    if (index < kNamed) return *id = kAndroidIds[index].aid, true;
+    index -= kNamed;
+    for (const IdRange& r : {IdRange{2900, 2999}, IdRange{5000, 5999}}) {
+        if (index <= r.end - r.start) return *id = r.start + static_cast<uint32_t>(index), true;
+        index -= r.end - r.start + 1;
+    }
+    for (const IdRange& r : apps) {
+        if (index <= r.end - r.start) return *id = r.start + static_cast<uint32_t>(index), true;
+        index -= r.end - r.start + 1;
+    }
+    return false;
+}
+WINAPK_GUEST_ABI GuestPasswd* g_getpwent() {
+    PasswdState* state = passwd_tls();
+    uint32_t id;
+    return id_at(state->getpwent_idx, kUserRanges, &id) ? ++state->getpwent_idx, passwd_of_uid(id, state) : nullptr;
+}
+WINAPK_GUEST_ABI void g_setpwent() { passwd_tls()->getpwent_idx = 0; }  // endpwent too
+WINAPK_GUEST_ABI GuestGroup* g_getgrent() {
+    GroupState* state = group_tls();
+    uint32_t id;
+    return id_at(state->getgrent_idx, kGroupRanges, &id) ? ++state->getgrent_idx, group_of_gid(id, state) : nullptr;
+}
+WINAPK_GUEST_ABI void g_setgrent() { group_tls()->getgrent_idx = 0; }  // endgrent too
 // The _r forms: Bionic's state lives in the caller's buffer, aligned; errno is as it was.
 int getpasswd_r(bool by_name, const char* name, uint32_t uid, GuestPasswd* pwd, char* buf, size_t buflen,
                 GuestPasswd** result) {
@@ -3573,6 +3718,11 @@ WINAPK_GUEST_ABI int g_sched_cpucount(size_t size, const uint64_t* set) {
 }
 // Pinning threads is tuning: accepted, and the scheduler keeps its own counsel.
 WINAPK_GUEST_ABI int g_sched_setaffinity(int, size_t, const void*) { return 0; }
+// SCHED_OTHER's time slice, as Linux's scheduler has it on an idle machine.
+WINAPK_GUEST_ABI int g_sched_rr_get_interval(int, GuestTimespec* slice) {
+    *slice = {0, 4000000};
+    return 0;
+}
 WINAPK_GUEST_ABI int g_sched_getcpu() { return static_cast<int>(GetCurrentProcessorNumber()); }
 WINAPK_GUEST_ABI int g_sched_getparam(int, int* param) {
     if (!param) return *guest_errno() = kEINVAL, -1;
@@ -3872,6 +4022,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("sched_setaffinity", g_sched_setaffinity),
     WINAPK_SHIM("sched_getcpu", g_sched_getcpu),
     WINAPK_SHIM("sched_getparam", g_sched_getparam),
+    WINAPK_SHIM("sched_rr_get_interval", g_sched_rr_get_interval),
     WINAPK_SHIM("__progname", g_progname_var),
     WINAPK_SHIM("getprogname", g_getprogname),
     WINAPK_SHIM("setprogname", g_setprogname),
@@ -3948,6 +4099,12 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("getpwnam", g_getpwnam),
     WINAPK_SHIM("getgrnam", g_getgrnam),
     WINAPK_SHIM("getgrgid", g_getgrgid),
+    WINAPK_SHIM("getpwent", g_getpwent),
+    WINAPK_SHIM("setpwent", g_setpwent),
+    WINAPK_SHIM("endpwent", g_setpwent),
+    WINAPK_SHIM("getgrent", g_getgrent),
+    WINAPK_SHIM("setgrent", g_setgrent),
+    WINAPK_SHIM("endgrent", g_setgrent),
     WINAPK_SHIM("getgrouplist", g_getgrouplist),
     WINAPK_SHIM("getpwuid", g_getpwuid),
     WINAPK_SHIM("getlogin", g_getlogin),
@@ -4000,6 +4157,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__system_property_read", g_property_read),
     WINAPK_SHIM("__system_property_read_callback", g_property_read_callback),
     WINAPK_SHIM("__system_property_set", g_property_set),
+    WINAPK_SHIM("__system_property_area_serial", g_property_area_serial),
+    WINAPK_SHIM("__system_property_serial", g_property_serial),
+    WINAPK_SHIM("__system_property_wait", g_property_wait),
+    WINAPK_SHIM("__system_property_wait_any", g_property_wait_any),
     WINAPK_SHIM("android_get_device_api_level", g_get_device_api_level),
     WINAPK_SHIM("android_get_application_target_sdk_version", g_get_application_target_sdk_version),
     WINAPK_SHIM("syscall", g_syscall),
@@ -4347,6 +4508,9 @@ void property_set(const char* name, const char* value) {
     std::lock_guard<std::mutex> hold(bionic::g_props_lock);
     if (value) bionic::props()[name] = value;
     else bionic::props().erase(name);
+    ++bionic::prop_changes()[name];
+    ++bionic::g_props_serial;
+    bionic::g_props_changed.notify_all();
 }
 
 const char* bionic_getenv(const char* name) {
