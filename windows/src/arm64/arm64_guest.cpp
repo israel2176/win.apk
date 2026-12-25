@@ -1152,6 +1152,20 @@ bool current_guest_stack(uint64_t* lo, uint64_t* hi) {
 
 uint64_t guest_return_address() { return t_state && t_state->depth > 0 ? t_state->cpu.x[30] : 0; }
 
+bool interrupted_registers(Registers* r) {
+    if (!t_state || t_state->depth == 0) return false;
+    const Cpu& c = t_state->cpu;
+    std::memcpy(r->x, c.x, sizeof r->x);
+    r->sp = c.sp;
+    r->pc = c.x[30];
+    r->nzcv = c.nzcv;
+    r->fpsr = c.fpsr;
+    r->fpcr = c.fpcr;
+    static_assert(sizeof c.v == sizeof r->v, "32 vector registers");
+    std::memcpy(r->v, c.v, sizeof r->v);
+    return true;
+}
+
 namespace {
 std::mutex g_entries_lock;
 std::unordered_map<void*, void*> g_entries;   // guest function -> its host_callable entry

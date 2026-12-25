@@ -293,6 +293,12 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     check("fdsan's error level from dlsym(dlopen(\"libc.so\")): set returns the previous one (#360)",
           call0("arm64_fdsan") == 3, std::to_string(call0("arm64_fdsan")));
     {
+        const auto r = call0("arm64_signal_handlers");
+        check("signal handlers in an arm64 library run: raise, SA_SIGINFO with arm64's ucontext_t, the mask, a "
+              "blocked one later, a sleep ended by pthread_kill (#391)",
+              r == 63, std::to_string(r));
+    }
+    {
         // WebRTC's rtc::getifaddrs on Android: an RTM_GETADDR dump over NETLINK_ROUTE, then SIOCGIFFLAGS (#360).
         int unsupported = 0;
         const uint64_t a[1] = {reinterpret_cast<uint64_t>(&unsupported)};

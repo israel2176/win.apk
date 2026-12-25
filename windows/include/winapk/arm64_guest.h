@@ -102,6 +102,16 @@ bool current_guest_stack(uint64_t* lo, uint64_t* hi);
 // when no arm64 code ran on the thread.
 uint64_t guest_return_address();
 
+// The arm64 registers of the calling thread as the host function it called last returns to them:
+// what a signal handler run from that function is told was interrupted. The callee-saved ones may
+// be older than that, as the JIT keeps them in its own. False when no arm64 code runs on the thread.
+struct Registers {
+    uint64_t x[31], sp, pc;
+    uint32_t nzcv, fpsr, fpcr;
+    alignas(16) uint8_t v[32][16];
+};
+bool interrupted_registers(Registers* r);
+
 // `host_fn` takes a va_list as argument number `index` (0-based); calls from
 // guest code get it converted from AAPCS64 to System V.
 void register_va_list_function(const void* host_fn, unsigned index);

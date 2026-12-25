@@ -41,9 +41,11 @@
 //     crash report and not in an endless loop.
 // What is not delivered: HotSpot's own faults (JIT code, jvm.dll), which it
 // handles in its structured exception handler after every vectored one has
-// passed; faults in arm64 guest code (the interpreter and JIT own those);
-// handlers that live in an arm64 library (they would need an arm64
-// ucontext). Windows writes the exception record below the faulting rsp, so
+// passed; faults in arm64 guest code (the interpreter and JIT own those); a
+// fault in x86_64 code to a handler in an arm64 library, whose registers it
+// could not read. Every other signal does run an arm64 handler
+// (run_arm64_handler), when the thread leaves a wait at the latest: a loop of
+// arm64 code that makes no such call is not interrupted. Windows writes the exception record below the faulting rsp, so
 // the System V red zone of the interrupted frame is lost before any handler
 // runs: a leaf function that resumes after a fault and kept live data there
 // misbehaves; a handler that redirects rip, or fixes a mapping, does not.
@@ -56,6 +58,7 @@
 
 #include "bionic_internal.h"
 
+#include "winapk/arm64_guest.h"
 #include "winapk/elf_loader.h"
 #include "winapk/linker.h"
 #include "winapk/mini_bionic.h"
@@ -182,6 +185,33 @@ static_assert(offsetof(GuestUcontext, stack) == 16 && offsetof(GuestUcontext, mc
                   offsetof(GuestUcontext, sigmask) == 296 && offsetof(GuestUcontext, fpregs_mem) == 424 &&
                   sizeof(GuestUcontext) == 936,
               "Bionic x86_64 ucontext_t");
+
+// The same on arm64: the signal set comes before the machine context.
+struct GuestArm64Ucontext {
+    uint64_t flags;
+    GuestArm64Ucontext* link;
+    GuestStack stack;
+    uint64_t sigmask;
+    uint8_t padding[128 - sizeof(uint64_t)];
+    alignas(16) uint64_t fault_address;
+    uint64_t regs[31];
+    uint64_t sp;
+    uint64_t pc;
+    uint64_t pstate;
+    alignas(16) uint8_t reserved[4096];  // records of a magic and a size, an empty one last
+};
+struct Arm64FpsimdRecord {
+    uint32_t magic;
+    uint32_t size;
+    uint32_t fpsr;
+    uint32_t fpcr;
+    uint8_t v[32][16];
+};
+constexpr uint32_t kFpsimdMagic = 0x46508001;
+static_assert(offsetof(GuestArm64Ucontext, sigmask) == 40 && offsetof(GuestArm64Ucontext, fault_address) == 176 &&
+                  offsetof(GuestArm64Ucontext, regs) == 184 && offsetof(GuestArm64Ucontext, reserved) == 464 &&
+                  sizeof(GuestArm64Ucontext) == 4560 && sizeof(Arm64FpsimdRecord) == 528,
+              "Bionic arm64 ucontext_t");
 
 using Handler1 = void(WINAPK_GUEST_ABI*)(int);
 using Handler3 = void(WINAPK_GUEST_ABI*)(int, GuestSiginfo*, GuestUcontext*);
@@ -640,10 +670,40 @@ void ucontext_to_context(const GuestUcontext& uc, CONTEXT* c) {
     }
 }
 
-bool handler_in_arm64_image(const void* handler) {
-    GuestLinker* linker = GuestLinker::process();
-    const ElfImage* img = linker ? linker->image_containing(handler) : nullptr;
-    return img && img->is_arm64();
+// The handler of an arm64 library: called through the bridge, as any callback is, on the thread's
+// arm64 stack below what it interrupted (sigaltstack's is not used: it is for a stack that overflowed,
+// which is a fault). It gets arm64's ucontext_t; of what it changes there only the mask is taken.
+void run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info) {
+    ThreadSignals& ts = t_sig;
+    ++ts.handlers_run;
+    alignas(16) GuestArm64Ucontext uc;
+    std::memset(&uc, 0, sizeof(uc));
+    uc.sigmask = ts.mask;
+    uc.stack = ts.altstack;
+    uc.stack.flags = altstack_enabled(ts) ? 0 : kSsDisable;
+    arm64::Registers r;
+    if (arm64::interrupted_registers(&r)) {
+        std::memcpy(uc.regs, r.x, sizeof(uc.regs));
+        uc.sp = r.sp;
+        uc.pc = r.pc;
+        uc.pstate = r.nzcv;
+        auto* fp = reinterpret_cast<Arm64FpsimdRecord*>(uc.reserved);
+        fp->magic = kFpsimdMagic;
+        fp->size = sizeof(*fp);
+        fp->fpsr = r.fpsr;
+        fp->fpcr = r.fpcr;
+        std::memcpy(fp->v, r.v, sizeof(fp->v));
+    }
+
+    uint64_t during = ts.mask | act.mask;
+    if (!(static_cast<uint32_t>(act.flags) & kSaNodefer)) during |= bit(sig);
+    set_mask(ts, during);
+    const bool with_info = static_cast<uint32_t>(act.flags) & kSaSiginfo;
+    const uint64_t args[] = {static_cast<uint64_t>(sig), with_info ? reinterpret_cast<uint64_t>(info) : 0,
+                             with_info ? reinterpret_cast<uint64_t>(&uc) : 0};
+    arm64::call(act.handler, args, 3);
+    set_mask(ts, uc.sigmask);
+    deliver_pending();
 }
 
 // Runs `act` for `sig` on this thread with the mask Linux gives a handler,
@@ -877,7 +937,7 @@ LONG CALLBACK fault_handler(EXCEPTION_POINTERS* e) {
         note(line);
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    if (handler_in_arm64_image(act.handler)) {
+    if (arm64::is_guest_code(act.handler)) {
         static std::once_flag once;
         std::call_once(once, [] {
             note("[win.apk] a signal handler in an arm64 library cannot be called for an x86_64 fault; not delivered\n");
@@ -983,14 +1043,11 @@ int raise_self(int sig) {
         default_action(sig);
         return 0;
     }
-    if (handler_in_arm64_image(act.handler)) {
-        static std::once_flag once;
-        std::call_once(once, [] {
-            note("[win.apk] a signal handler in an arm64 library cannot be called from x86_64 code; signal dropped\n");
-        });
+    if (static_cast<uint32_t>(act.flags) & kSaResethand) reset_action(sig);
+    if (arm64::is_guest_code(act.handler)) {
+        run_arm64_handler(sig, act, &info);
         return 0;
     }
-    if (static_cast<uint32_t>(act.flags) & kSaResethand) reset_action(sig);
     alignas(16) CONTEXT ctx;
     std::memset(&ctx, 0, sizeof(ctx));
     RtlCaptureContext(&ctx);
@@ -1023,9 +1080,13 @@ extern "C" void winapk_sig_async_entry(int sig, CONTEXT* saved) {
         const auto h = reinterpret_cast<uintptr_t>(act.handler);
         if (h == kSigDfl) {
             default_action(sig);
-        } else if (h != kSigIgn && !handler_in_arm64_image(act.handler)) {
+        } else if (h != kSigIgn) {
             if (static_cast<uint32_t>(act.flags) & kSaResethand) reset_action(sig);
-            run_handler(sig, act, &info, saved);
+            if (arm64::is_guest_code(act.handler)) {
+                run_arm64_handler(sig, act, &info);
+            } else {
+                run_handler(sig, act, &info, saved);
+            }
         }
     }
     RtlRestoreContext(saved, nullptr);
@@ -1558,7 +1619,7 @@ WaitEnd signal_take_posted() {
         // may reset it); a blocked signal waits in the pending set and interrupts nothing.
         const GuestSigaction act = read_action(sig);
         const auto h = reinterpret_cast<uintptr_t>(act.handler);
-        if (!(t_sig.mask & bit(sig)) && h != kSigIgn && h != kSigDfl && !handler_in_arm64_image(act.handler)) {
+        if (!(t_sig.mask & bit(sig)) && h != kSigIgn && h != kSigDfl) {
             if (!(static_cast<uint32_t>(act.flags) & kSaRestart)) end = WaitEnd::kInterrupted;
             else if (end == WaitEnd::kNone) end = WaitEnd::kRestart;
         }
