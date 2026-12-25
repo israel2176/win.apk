@@ -177,6 +177,15 @@ int start_guest_thread(void* (WINAPK_GUEST_ABI* start)(void*), void* arg, const 
 // The calling thread's blocked set, for sigsetjmp/siglongjmp (setjmp.cpp).
 uint64_t signal_mask_of_current_thread();
 void signal_set_mask_of_current_thread(uint64_t mask);
+// Faults of arm64 code that its engine finds (src/arm64/), for the app's handler of the signal. True when
+// the handler had the guest go on elsewhere, which the registers are then set for; false when it is for
+// the caller to try again, or no handler takes it.
+//   signal_deliver_access_fault: the load or store fault_handler gave up, or, given an address and what
+//   the access was (Windows' 0 read, 1 write, 8 execute), that one;
+//   signal_deliver_arm64_trap: a BRK (SIGTRAP), or an undefined instruction (SIGILL).
+bool signal_deliver_access_fault();
+bool signal_deliver_access_fault(uint64_t addr, uint64_t kind);
+bool signal_deliver_arm64_trap(bool brk, uint64_t pc);
 // The calling thread's own alternate signal stack, as Bionic gives every
 // thread one; once per thread, nothing if the guest set its own.
 void signal_altstack_for_current_thread();

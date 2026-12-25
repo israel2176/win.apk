@@ -171,6 +171,9 @@ mkdir -p "$LINK/arm64"
 # a translation of the first must not be taken for.
 "$CC" "${ARM64[@]}" -O2 -mno-outline-atomics -Wl,-soname,libwinapk_arm64_rebased.so -Wl,--image-base=0x200000 \
     -o "$ARM64_OUT/libwinapk_arm64_rebased.so" "$HERE/guest/arm64_isa.c"
+# Faults and the handlers an app has for them (arm64_fault_guest.c).
+"$CC" "${ARM64[@]}" -O2 -Wl,-soname,libwinapk_arm64_fault.so \
+    -o "$ARM64_OUT/libwinapk_arm64_fault.so" "$HERE/guest/arm64_fault_guest.c"
 # A library that patches its own code (arm64_patch_guest.c), one copy per
 # engine: the first patch retires a library's translation for good.
 for engine in interp jit aot; do

@@ -173,6 +173,7 @@ void write_stamp(const std::string& so, AotStampKind kind) {
 // translation loaded, wherever they are, turn translation off for the app.
 struct LoadedDll {
     uint64_t lo, hi;
+    uint64_t bias;       // the library's
     std::string so;      // file name, for the message
     std::wstring stamp;  // <lib>.so.aot.stamp
     std::string bad;     // the stamp's "bad" line, made at load: the handler asks the file system for nothing more
@@ -250,6 +251,7 @@ void remember_dll(HMODULE h, const AotModule* m, const std::filesystem::path& dl
     LoadedDll d;
     d.lo = reinterpret_cast<uint64_t>(h);
     d.hi = d.lo + nt->OptionalHeader.SizeOfImage;
+    d.bias = *m->base;
     d.so = dll.stem().u8string();  // <lib>.so.aot.dll -> <lib>.so.aot
     if (d.so.size() > 4 && d.so.compare(d.so.size() - 4, 4, ".aot") == 0) d.so.resize(d.so.size() - 4);
     std::wstring base = dll.wstring();  // <lib>.so.aot.dll or <lib>.so.aot.dll.new
@@ -550,5 +552,28 @@ AotFn aot_lookup(uint64_t pc) {
 }
 
 uint32_t aot_run(AotFn fn, Cpu* c) { return fn(c); }
+
+void aot_report_fault(void* exception) { report_aot_fault(static_cast<EXCEPTION_POINTERS*>(exception)); }
+
+bool aot_function_at(uint64_t rip, uint64_t* lo, uint64_t* hi) {
+    bool found = false;
+    AcquireSRWLockShared(&g_dlls_lock);
+    for (const LoadedDll& d : *g_dlls) {
+        if (rip < d.lo || rip >= d.hi) continue;
+        const auto it = std::upper_bound(d.fns.begin(), d.fns.end(), std::make_pair(rip, UINT64_MAX));
+        if (it == d.fns.begin()) break;
+        const uint64_t at = std::prev(it)->second;
+        uint64_t next = UINT64_MAX - d.bias;
+        for (const auto& f : d.fns) {
+            if (f.second > at && f.second < next) next = f.second;
+        }
+        *lo = d.bias + at;
+        *hi = d.bias + next;
+        found = true;
+        break;
+    }
+    ReleaseSRWLockShared(&g_dlls_lock);
+    return found;
+}
 
 }  // namespace winapk::arm64

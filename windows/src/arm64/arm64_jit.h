@@ -21,6 +21,14 @@ public:
     // Runs from c.pc until c.pc == c.stop_pc, like run(c): branches out of
     // guest code go to Hooks::host_call, SVC to Hooks::svc.
     virtual void run(Cpu& c) = 0;
+    // While the engine makes a host call from inside its generated code, `c` has
+    // the argument registers alone: this fills in the rest, and the whole of `c`
+    // is taken back after the call.
+    virtual void sync(Cpu& c) = 0;
+
+    int depth = 0;         // the nesting level it runs at
+    bool running = false;  // in run()
+    bool take_all = false; // the host call it makes changed more of `c` than a result
 
     // For stats() (arm64_guest.h): returns from generated code to run() (host
     // calls, interpreter fallbacks, SVCs and dynarmic's own halts), and the
@@ -39,8 +47,23 @@ public:
 // first (`outermost`) gets the large code cache; the others run callbacks.
 std::unique_ptr<JitEngine> make_jit_engine(Cpu& c, bool outermost = true);
 
+// Executes the instruction at c.pc in the interpreter, for an engine: a fault in it goes to the app's
+// signal handler, which may have the guest go on elsewhere (arm64_guest.cpp).
+void engine_step(Cpu& c);
+
+// Runs the translated function `fn` for an engine, the same way.
+uint32_t engine_translated(AotFn fn, Cpu& c);
+
+// A load or store of the running engine faulted and was given up, c.pc being its instruction: runs the
+// app's handler, and leaves in `c` where the guest goes on (arm64_guest.cpp).
+void engine_access_fault(Cpu& c);
+
 // Whether this build has the JIT.
 bool jit_built();
+
+// When `rip` is in the load or store of a memory callback, which faulted: where the thread goes on to give
+// that access up (run() then calls engine_access_fault). 0 for any other address.
+uint64_t jit_access_failed(uint64_t rip);
 
 // The guest wrote code at `addr` and said so with IC IVAU, on any thread and
 // whichever engine ran it. Arm makes that reach every core; here each thread

@@ -39,14 +39,20 @@
 //     it faulted on) gets the same fault again; after kMaxNoProgress times it
 //     is treated as having declined, so a reporter that returns ends in the
 //     crash report and not in an endless loop.
+// An arm64 library's handler gets arm64's ucontext_t. A fault in arm64 code reaches it with the
+// registers the engine that runs the code has (arm64_guest.h, FaultPlace): right ones from the JIT
+// and the interpreter, and what it changes, or where a siglongjmp of its goes, is where the code goes
+// on. Code translated at install time keeps its registers in the host's: the handler gets the
+// function's address and the registers of its last call, which a crash report can use, and a handler
+// that makes the access legal or leaves by siglongjmp works; one that sets another pc in the function
+// cannot be followed. That translation is then marked bad, and the JIT runs the library from the next
+// start.
 // What is not delivered: HotSpot's own faults (JIT code, jvm.dll), which it
 // handles in its structured exception handler after every vectored one has
-// passed; faults in arm64 guest code (the interpreter and JIT own those); a
-// fault in x86_64 code to a handler in an arm64 library, whose registers it
-// could not read. Every other signal does run an arm64 handler
-// (run_arm64_handler), when the thread leaves a wait at the latest: a loop of
-// arm64 code that makes no such call is not interrupted. Windows writes the exception record below the faulting rsp, so
-// the System V red zone of the interrupted frame is lost before any handler
+// passed; a fault in x86_64 code to a handler in an arm64 library, or the other
+// way round. Another signal runs an arm64 handler when the thread leaves a wait at the latest: a loop of
+// arm64 code that makes no such call is not interrupted. Windows writes the exception record below the
+// faulting rsp, so the System V red zone of the interrupted frame is lost before any handler
 // runs: a leaf function that resumes after a fault and kept live data there
 // misbehaves; a handler that redirects rip, or fixes a mapping, does not.
 //
@@ -58,6 +64,7 @@
 
 #include "bionic_internal.h"
 
+#include "winapk/arm64_aot.h"
 #include "winapk/arm64_guest.h"
 #include "winapk/elf_loader.h"
 #include "winapk/linker.h"
@@ -69,10 +76,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <windows.h>
@@ -83,6 +92,7 @@ namespace winapk::bionic {
 namespace {
 
 constexpr int kSigCount = 64;  // signals 1..64
+constexpr int kSigRtMin = 32;  // the real-time ones
 // Linux x86_64 signal numbers (include/uapi/asm-generic/signal.h).
 constexpr int kSigQuit = 3, kSigIll = 4, kSigTrap = 5, kSigAbrt = 6, kSigBus = 7, kSigFpe = 8, kSigKill = 9,
               kSigSegv = 11, kSigChld = 17, kSigCont = 18, kSigStop = 19, kSigTstp = 20, kSigTtin = 21, kSigTtou = 22,
@@ -409,13 +419,18 @@ struct ThreadPost {
     std::atomic<bool> guest{false};
     std::atomic<uint64_t> mask{0};
     std::atomic<uint64_t> waits_for{0};
-    // What came with a signal that is not a plain kill's (SignalInfo), by signal: written before the
-    // signal is posted, taken when it is delivered (take_info). A code of 0 is none.
+    // What came with a signal, by signal: written before the signal is posted, taken when it is delivered
+    // (take_info). One of each waits at a time, as on Linux, but of a real-time signal every one does.
     struct Info {
-        std::atomic<int32_t> code{0}, timer{0};
+        std::atomic<int32_t> code{kSiTkill}, timer{0};
         std::atomic<uint64_t> value{0};
     };
-    Info info[kSigCount + 1];
+    Info info[kSigRtMin];
+    struct RealTime {
+        std::mutex lock;
+        std::deque<std::pair<int, SignalInfo>> all;  // in the order sent
+    };
+    RealTime real_time;
     ~ThreadPost() {
         if (event) CloseHandle(event);
     }
@@ -470,48 +485,84 @@ void set_mask(ThreadSignals& ts, uint64_t mask) {
 // Signals sent to the process while every thread blocks them: the first thread to unblock or wait
 // for one takes it (take_process_pending).
 std::atomic<uint64_t> g_process_pending{0};
-ThreadPost::Info g_process_info[kSigCount + 1];
+ThreadPost::Info g_process_info[kSigRtMin];
+ThreadPost::RealTime g_process_real_time;
 
-void put_info(ThreadPost::Info& to, const SignalInfo* info) {
-    to.value = info ? info->value : 0;
-    to.timer = info ? info->timer : 0;
-    to.code = info ? info->code : 0;
+constexpr SignalInfo kPlain{kSiTkill, 0, 0};  // raise() and kill() are tgkill() in Bionic
+
+// Keeps what comes with `sig`, sent to the owner of the two. `waits`: one that is not taken yet is there; a
+// real-time signal is queued behind it, any other is one with it.
+void put_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig, const SignalInfo* info, bool waits) {
+    const SignalInfo& from = info ? *info : kPlain;
+    if (sig >= kSigRtMin) {
+        std::lock_guard<std::mutex> hold(real_time.lock);
+        real_time.all.emplace_back(sig, from);
+    } else if (!waits) {
+        infos[sig].value = from.value;
+        infos[sig].timer = from.timer;
+        infos[sig].code = from.code;
+    }
+}
+// Takes it. False when there is no such real-time signal left: one that was posted while its thread took
+// all that were queued. `more`: another one of it waits.
+bool get_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig, SignalInfo* out, bool* more) {
+    *more = false;
+    if (sig < kSigRtMin) {
+        *out = SignalInfo{infos[sig].code.exchange(kSiTkill), infos[sig].timer, infos[sig].value};
+        return true;
+    }
+    std::lock_guard<std::mutex> hold(real_time.lock);
+    auto& all = real_time.all;
+    const auto is_it = [sig](const auto& one) { return one.first == sig; };
+    const auto first = std::find_if(all.begin(), all.end(), is_it);
+    if (first == all.end()) return false;
+    *out = first->second;
+    const auto after = all.erase(first);
+    *more = std::any_of(after, all.end(), is_it);
+    return true;
 }
 // Set by the first signalfd: a poll on it sleeps until fd_notify().
 std::atomic<bool> g_signal_fds{false};
 
-// Moves what is pending for the process and in `set` to the calling thread's pending set.
+// Moves what is pending for the process and in `set` to the calling thread's pending set, of a real-time
+// signal one: the next is for whichever thread takes it.
 void take_process_pending(uint64_t set) {
     if (!(g_process_pending.load() & set)) return;
     const uint64_t got = g_process_pending.fetch_and(~set) & set;
     for (int sig = 1; sig <= kSigCount; ++sig) {
         if (!(got & bit(sig))) continue;
-        const ThreadPost::Info& from = g_process_info[sig];
-        const SignalInfo info{from.code, from.timer, from.value};
-        put_info(own_post().info[sig], &info);
+        SignalInfo info;
+        bool more;
+        if (!get_info(g_process_info, g_process_real_time, sig, &info, &more)) continue;
+        if (more) g_process_pending.fetch_or(bit(sig));
+        ThreadPost& post = own_post();
+        put_info(post.info, post.real_time, sig, &info, false);
         t_sig.pending |= bit(sig);
     }
 }
 
 // The siginfo_t of `sig`, which is being delivered to the calling thread: what was sent with it, or
-// a kill's.
-void take_info(int sig, GuestSiginfo* out) {
+// a kill's. False when the signal is not there after all (get_info).
+bool take_info(int sig, GuestSiginfo* out) {
     std::memset(out, 0, sizeof(*out));
     out->signo = sig;
-    ThreadPost::Info& from = own_post().info[sig];
-    const int code = from.code.exchange(0);
-    if (code == kSiTimer) {
-        out->code = code;
+    ThreadPost& post = own_post();
+    SignalInfo from;
+    bool more;
+    if (!get_info(post.info, post.real_time, sig, &from, &more)) return false;
+    if (more) t_sig.pending |= bit(sig);
+    out->code = from.code;
+    if (from.code == kSiTimer) {
         out->timer.id = from.timer;
         out->timer.overrun = timer_signal_taken(from.timer);
         out->timer.value = from.value;
-        return;
+        return true;
     }
-    out->code = code ? code : kSiTkill;  // raise() is tgkill() in Bionic
-    if (code == kSiKernel) return;       // an interval timer's: from no process
+    if (from.code == kSiKernel) return true;  // an interval timer's: from no process
     out->kill.pid = static_cast<int32_t>(GetCurrentProcessId());
     out->kill.uid = app_uid();
     out->kill.value = from.value;
+    return true;
 }
 
 // Wakes the wait `post`'s thread sleeps in, if any. Called with no thread suspended: the wake
@@ -530,8 +581,10 @@ void wake_waiter(const ThreadPost& post) {
 // Delivers what was sent to this thread while blocked and is unblocked now.
 void deliver_pending() {
     ThreadSignals& ts = t_sig;
-    take_process_pending(~ts.mask);
-    while (uint64_t ready = ts.pending & ~ts.mask) {
+    for (;;) {
+        take_process_pending(~ts.mask);
+        const uint64_t ready = ts.pending & ~ts.mask;
+        if (!ready) return;
         int sig = 1;
         while (!(ready & bit(sig))) ++sig;
         ts.pending &= ~bit(sig);
@@ -683,29 +736,46 @@ void ucontext_to_context(const GuestUcontext& uc, CONTEXT* c) {
     }
 }
 
-// The handler of an arm64 library: called through the bridge, as any callback is, on the thread's
-// arm64 stack below what it interrupted (sigaltstack's is not used: it is for a stack that overflowed,
-// which is a fault). It gets arm64's ucontext_t; of what it changes there only the mask is taken.
-void run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info) {
+// arm64's signal frame has records after the registers: the vector ones, and for a fault the syndrome,
+// from which Breakpad and a runtime's handler tell a write from a read.
+struct Arm64EsrRecord {
+    uint32_t magic;
+    uint32_t size;
+    uint64_t esr;
+};
+constexpr uint32_t kEsrMagic = 0x45535201;
+constexpr size_t kTranslatedFrame = 64 * 1024;  // more than a translated function's guest frame takes
+
+// The handler of an arm64 library, for a signal that interrupted `r` (null: no arm64 code): called through
+// the bridge, as any callback is, on the alternate stack if the action asks for it, else on the thread's
+// arm64 stack `skip` bytes below what it interrupted. What it changed in its ucontext_t is in `r` after.
+// False when it left by longjmp: `r` is where to, and the mask the one the longjmp set.
+bool run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, arm64::Registers* r, uint64_t esr = 0,
+                       uint64_t skip = 0) {
     ThreadSignals& ts = t_sig;
     ++ts.handlers_run;
     alignas(16) GuestArm64Ucontext uc;
     std::memset(&uc, 0, sizeof(uc));
     uc.sigmask = ts.mask;
     uc.stack = ts.altstack;
-    uc.stack.flags = altstack_enabled(ts) ? 0 : kSsDisable;
-    arm64::Registers r;
-    if (arm64::interrupted_registers(&r)) {
-        std::memcpy(uc.regs, r.x, sizeof(uc.regs));
-        uc.sp = r.sp;
-        uc.pc = r.pc;
-        uc.pstate = r.nzcv;
-        auto* fp = reinterpret_cast<Arm64FpsimdRecord*>(uc.reserved);
+    const bool already_on_alt = r && on_altstack(ts, reinterpret_cast<const void*>(r->sp));
+    uc.stack.flags = altstack_enabled(ts) ? (already_on_alt ? kSsOnstack : 0) : kSsDisable;
+    auto* fp = reinterpret_cast<Arm64FpsimdRecord*>(uc.reserved);
+    if (r) {
+        std::memcpy(uc.regs, r->x, sizeof(uc.regs));
+        uc.sp = r->sp;
+        uc.pc = r->pc;
+        uc.pstate = r->nzcv;
         fp->magic = kFpsimdMagic;
         fp->size = sizeof(*fp);
-        fp->fpsr = r.fpsr;
-        fp->fpcr = r.fpcr;
-        std::memcpy(fp->v, r.v, sizeof(fp->v));
+        fp->fpsr = r->fpsr;
+        fp->fpcr = r->fpcr;
+        std::memcpy(fp->v, r->v, sizeof(fp->v));
+    }
+    if (esr) {
+        uc.fault_address = reinterpret_cast<uint64_t>(info->fault.addr);
+        const Arm64EsrRecord record{kEsrMagic, sizeof(record), esr};
+        std::memcpy(uc.reserved + sizeof(*fp), &record, sizeof(record));
     }
 
     uint64_t during = ts.mask | act.mask;
@@ -714,9 +784,39 @@ void run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info) {
     const bool with_info = static_cast<uint32_t>(act.flags) & kSaSiginfo;
     const uint64_t args[] = {static_cast<uint64_t>(sig), with_info ? reinterpret_cast<uint64_t>(info) : 0,
                              with_info ? reinterpret_cast<uint64_t>(&uc) : 0};
-    arm64::call(act.handler, args, 3);
+    const bool use_alt = r && (static_cast<uint32_t>(act.flags) & kSaOnstack) && altstack_enabled(ts) &&
+                         !already_on_alt && commit_own_altstack(ts);
+    const uint64_t alt = use_alt ? reinterpret_cast<uint64_t>(ts.altstack.sp) : 0;
+    arm64::Registers left;
+    if (!arm64::call_handler(act.handler, args, alt, use_alt ? alt + ts.altstack.size : 0, skip, &left)) {
+        if (r) *r = left;
+        return false;
+    }
+    if (r) {
+        std::memcpy(r->x, uc.regs, sizeof(uc.regs));
+        r->sp = uc.sp;
+        r->pc = uc.pc;
+        r->nzcv = static_cast<uint32_t>(uc.pstate) & 0xf0000000;
+        if (fp->magic == kFpsimdMagic) {
+            r->fpsr = fp->fpsr;
+            r->fpcr = fp->fpcr;
+            std::memcpy(r->v, fp->v, sizeof(fp->v));
+        }
+    }
     set_mask(ts, uc.sigmask);
     deliver_pending();
+    return true;
+}
+
+// A signal sent to the thread, which is in a host function: of what the handler changes in its
+// ucontext_t only the mask is taken, but a longjmp out of it is followed.
+void run_sent_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info) {
+    arm64::Registers r;
+    const bool in_guest = arm64::interrupted_registers(&r);
+    if (run_arm64_handler(sig, act, info, in_guest ? &r : nullptr)) return;
+    if (arm64::prepare_to_go_on(r)) arm64::go_on();
+    std::fputs("[win.apk] a signal handler in an arm64 library left by longjmp where it cannot be followed\n", stderr);
+    std::abort();
 }
 
 // Runs `act` for `sig` on this thread with the mask Linux gives a handler,
@@ -884,12 +984,14 @@ bool stack_has_guest_frame(uint64_t rsp) {
 
 // Whether a fault at `rip` is the guest's to handle. Not: a fault in code no
 // module owns (HotSpot's JIT code, its implicit null checks and safepoint
-// polls, which its own handler takes after every vectored one declined), in
-// the JVM's DLLs, in arm64 guest code (the interpreter's business), or in a
-// Windows DLL with no guest frame on the stack (the host's own).
-bool fault_for_guest(uint64_t rip, uint64_t rsp) {
+// polls, which its own handler takes after every vectored one declined; the
+// arm64 JIT's, which makes the access again in a callback), in the JVM's DLLs,
+// in arm64 guest code (the bridge's business), or in a Windows DLL with no guest
+// frame on the stack (the host's own).
+// `arm64_runs`: arm64 code runs on the thread, and has the handler.
+bool fault_for_guest(uint64_t rip, uint64_t rsp, bool arm64_runs) {
     bool arm64 = false;
-    if (guest_code(reinterpret_cast<const void*>(rip), &arm64)) return !arm64;
+    if (guest_code(reinterpret_cast<const void*>(rip), &arm64)) return !arm64 && !arm64_runs;
     HMODULE mod = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(rip), &mod) ||
@@ -905,29 +1007,118 @@ bool fault_for_guest(uint64_t rip, uint64_t rsp) {
     const UINT wn = GetSystemWindowsDirectoryW(windir, MAX_PATH);
     if (wn && wn < MAX_PATH) {
         for (UINT i = 0; i < wn; ++i) windir[i] = static_cast<wchar_t>(towlower(windir[i]));
-        if (std::wcsncmp(path, windir, wn) == 0) return stack_has_guest_frame(rsp);
+        if (std::wcsncmp(path, windir, wn) == 0) return arm64_runs || stack_has_guest_frame(rsp);
     }
     return true;
 }
 
 // After a handler returned without moving rip: did it make the access legal
 // (a mapping the handler committed or unprotected)?
-bool access_now_permitted(const EXCEPTION_RECORD& r) {
-    if (r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r.NumberParameters < 2) return false;
+bool access_permitted(uint64_t addr, uint64_t kind) {
     MEMORY_BASIC_INFORMATION mbi{};
-    const auto* at = reinterpret_cast<const void*>(r.ExceptionInformation[1]);
-    if (!VirtualQuery(at, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD)) return false;
+    if (!VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD)) return false;
     const DWORD p = mbi.Protect & 0xff;
-    switch (r.ExceptionInformation[0]) {
+    switch (kind) {
         case 0: return p != PAGE_NOACCESS;
         case 1: return p == PAGE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY;
         default: return p == PAGE_EXECUTE || p == PAGE_EXECUTE_READ || p == PAGE_EXECUTE_READWRITE || p == PAGE_EXECUTE_WRITECOPY;
     }
 }
 
+bool access_now_permitted(const EXCEPTION_RECORD& r) {
+    return r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r.NumberParameters >= 2 &&
+           access_permitted(r.ExceptionInformation[1], r.ExceptionInformation[0]);
+}
+
 void note(const char* text) {
     std::fputs(text, stderr);
     std::fflush(stderr);
+}
+
+// ---- faults of arm64 code ------------------------------------------------------------
+
+// An access the JIT is to give up (fault_handler), for signal_deliver_access_fault.
+struct AccessFault {
+    int sig = 0;
+    int code = 0;
+    void* addr = nullptr;
+    uint64_t kind = 0;  // Windows' 0 read, 1 write, 8 execute
+};
+thread_local AccessFault t_access;
+
+// The syndrome of a memory fault at EL0: a data abort, or an instruction abort, of a 32-bit instruction;
+// a write or not; no page mapped at the last level, or one without the permission.
+uint64_t arm64_esr(int code, uint64_t kind) {
+    const uint64_t status = code == kSegvAccerr ? 0x0f : 0x07;
+    if (kind == 8) return (uint64_t{0x20} << 26) | (1u << 25) | status;
+    return (uint64_t{0x24} << 26) | (1u << 25) | (kind == 1 ? 1u << 6 : 0) | status;
+}
+
+enum class After { kUnchanged, kElsewhere, kLeft };  // kLeft: by longjmp
+
+// Runs arm64 code's handler for a fault that hit it at `r`.
+After run_arm64_fault_handler(const GuestSigaction& act, const AccessFault& f, arm64::Registers* r, uint64_t skip = 0) {
+    if (static_cast<uint32_t>(act.flags) & kSaResethand) reset_action(f.sig);
+    alignas(16) GuestSiginfo info;
+    std::memset(&info, 0, sizeof(info));
+    info.signo = f.sig;
+    info.code = f.code;
+    info.fault.addr = f.addr;
+    const bool memory = f.sig == kSigSegv || f.sig == kSigBus;
+    const arm64::Registers before = *r;
+    if (!run_arm64_handler(f.sig, act, &info, r, memory ? arm64_esr(f.code, f.kind) : 0, skip)) return After::kLeft;
+    const bool same = std::memcmp(before.x, r->x, sizeof r->x) == 0 && before.sp == r->sp && before.pc == r->pc &&
+                      before.nzcv == r->nzcv && before.fpsr == r->fpsr && before.fpcr == r->fpcr &&
+                      std::memcmp(before.v, r->v, sizeof r->v) == 0;
+    return same ? After::kUnchanged : After::kElsewhere;
+}
+
+// Whether arm64 code has a handler for `sig` that can run now.
+bool arm64_takes(int sig, GuestSigaction* act) {
+    *act = read_action(sig);
+    const auto h = reinterpret_cast<uintptr_t>(act->handler);
+    return h != kSigDfl && h != kSigIgn && !(t_sig.mask & bit(sig)) && arm64::is_guest_code(act->handler);
+}
+
+// A fault the engine that runs the code has the registers of. True when the guest goes on elsewhere.
+bool deliver_from_engine(const AccessFault& f, uint64_t pc, bool gone_on_by_caller) {
+    GuestSigaction act;
+    arm64::Registers r;
+    if (!arm64_takes(f.sig, &act) || !arm64::interrupted_registers(&r)) return false;
+    r.pc = pc;
+    if (run_arm64_fault_handler(act, f, &r) == After::kUnchanged) return false;
+    t_sig.np_count = 0;
+    if (gone_on_by_caller && arm64::go_on_here(r)) return true;
+    if (arm64::prepare_to_go_on(r)) arm64::go_on();
+    return false;
+}
+
+// A fault in translated code, in an instruction the interpreter runs or in a host function arm64 code
+// called: the handler runs here, over the frames of what faulted. False when it did not help.
+bool deliver_arm64_fault(EXCEPTION_POINTERS* e, const GuestSigaction& act, const AccessFault& f,
+                         arm64::FaultPlace place, arm64::Registers* r) {
+    CONTEXT* ctx = e->ContextRecord;
+    const uint64_t rip = ctx->Rip;
+    const bool translated = place == arm64::FaultPlace::kTranslated;
+    const After after = run_arm64_fault_handler(act, f, r, translated ? kTranslatedFrame : 0);
+    if (after == After::kUnchanged) {
+        if (access_now_permitted(*e->ExceptionRecord)) {
+            t_sig.np_count = 0;  // fixed the cause; the retry succeeds
+        } else {
+            ++t_sig.np_count;
+        }
+        return true;
+    }
+    // The registers it changed were not the ones the code had: the JIT, which has them, is to run it from now on.
+    if (translated && after == After::kElsewhere) arm64::aot_report_fault(e);
+    // A pc in a translated function that did not leave it is relative to one the handler was not given.
+    if (translated && after == After::kElsewhere && arm64::in_translated_function(rip, r->pc)) return false;
+    const uint64_t to = arm64::prepare_to_go_on(*r);
+    if (!to) return false;
+    t_sig.np_count = 0;
+    ctx->Rip = to;
+    ctx->Rsp = (ctx->Rsp & ~uint64_t{15}) - 40;  // as after a call, with the shadow space
+    return true;
 }
 
 LONG CALLBACK fault_handler(EXCEPTION_POINTERS* e) {
@@ -940,7 +1131,14 @@ LONG CALLBACK fault_handler(EXCEPTION_POINTERS* e) {
     const GuestSigaction act = read_action(sig);
     const auto h = reinterpret_cast<uintptr_t>(act.handler);
     if (h == kSigDfl || h == kSigIgn) return EXCEPTION_CONTINUE_SEARCH;  // the default action: a crash
-    if (!fault_for_guest(rip, ctx->Rsp)) return EXCEPTION_CONTINUE_SEARCH;
+    const bool arm64_handler = arm64::is_guest_code(act.handler);
+    arm64::Registers regs;
+    const arm64::FaultPlace place = arm64_handler ? arm64::fault_place(rip, &regs) : arm64::FaultPlace::kNone;
+    const bool arm64_runs = place != arm64::FaultPlace::kNone;
+    // A jump of arm64 code to an address that is no code at all: called as a host function.
+    const bool wild_call = arm64_runs && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && rec.NumberParameters >= 2 &&
+                           rec.ExceptionInformation[0] == 8 && !committed(reinterpret_cast<const void*>(rip));
+    if (!wild_call && !fault_for_guest(rip, ctx->Rsp, arm64_runs)) return EXCEPTION_CONTINUE_SEARCH;
 
     ThreadSignals& ts = t_sig;
     char line[256];
@@ -950,7 +1148,7 @@ LONG CALLBACK fault_handler(EXCEPTION_POINTERS* e) {
         note(line);
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    if (arm64::is_guest_code(act.handler)) {
+    if (arm64_handler && !arm64_runs) {
         static std::once_flag once;
         std::call_once(once, [] {
             note("[win.apk] a signal handler in an arm64 library cannot be called for an x86_64 fault; not delivered\n");
@@ -975,6 +1173,15 @@ LONG CALLBACK fault_handler(EXCEPTION_POINTERS* e) {
         ts.np_rip = rip;
         ts.np_addr = reinterpret_cast<uint64_t>(addr);
         ts.np_count = 0;
+    }
+    if (arm64_runs) {
+        const AccessFault f{sig, code, addr, rec.NumberParameters >= 2 ? rec.ExceptionInformation[0] : 0};
+        if (place == arm64::FaultPlace::kAccess) {
+            t_access = f;
+            ctx->Rip = arm64::access_failed_entry(rip);
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        return deliver_arm64_fault(e, act, f, place, &regs) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
     }
     if (static_cast<uint32_t>(act.flags) & kSaResethand) reset_action(sig);
 
@@ -1049,7 +1256,7 @@ int raise_self(int sig) {
         return 0;
     }
     alignas(16) GuestSiginfo info;
-    take_info(sig, &info);
+    if (!take_info(sig, &info)) return 0;
     const GuestSigaction act = read_action(sig);
     const auto h = reinterpret_cast<uintptr_t>(act.handler);
     if (h == kSigIgn) return 0;
@@ -1059,7 +1266,7 @@ int raise_self(int sig) {
     }
     if (static_cast<uint32_t>(act.flags) & kSaResethand) reset_action(sig);
     if (arm64::is_guest_code(act.handler)) {
-        run_arm64_handler(sig, act, &info);
+        run_sent_arm64_handler(sig, act, &info);
         return 0;
     }
     alignas(16) CONTEXT ctx;
@@ -1087,9 +1294,7 @@ extern "C" void winapk_sig_async_entry(int sig, CONTEXT* saved) {
     ThreadSignals& ts = t_sig;
     if (ts.mask & bit(sig)) {
         ts.pending |= bit(sig);
-    } else {
-        alignas(16) GuestSiginfo info;
-        take_info(sig, &info);
+    } else if (alignas(16) GuestSiginfo info; take_info(sig, &info)) {
         const GuestSigaction act = read_action(sig);
         const auto h = reinterpret_cast<uintptr_t>(act.handler);
         if (h == kSigDfl) {
@@ -1097,7 +1302,7 @@ extern "C" void winapk_sig_async_entry(int sig, CONTEXT* saved) {
         } else if (h != kSigIgn) {
             if (static_cast<uint32_t>(act.flags) & kSaResethand) reset_action(sig);
             if (arm64::is_guest_code(act.handler)) {
-                run_arm64_handler(sig, act, &info);
+                run_sent_arm64_handler(sig, act, &info);
             } else {
                 run_handler(sig, act, &info, saved);
             }
@@ -1244,10 +1449,8 @@ int inject(uint32_t tid, int sig, const SignalInfo* info) {
     if (!h) return kESRCH;
     const std::shared_ptr<ThreadPost> post = post_for(tid, creation_time(h));
     // Sent before and not taken yet: the two are one, as a pending signal is on Linux.
-    if (!(post->posted.load() & bit(sig))) {
-        put_info(post->info[sig], info);
-        post->posted.fetch_or(bit(sig));
-    }
+    put_info(post->info, post->real_time, sig, info, post->posted.load() & bit(sig));
+    post->posted.fetch_or(bit(sig));
     if (look_at(h, *post, sig, kInjectLooks)) CloseHandle(h);
     else look_later(h, post);
     return 0;
@@ -1275,8 +1478,9 @@ void wait_slice() {
     }
 }
 
-// Takes the lowest pending signal of `set` (0 when `timeout_ms`, < 0 for none, runs out first).
-int take_pending(uint64_t set, int64_t timeout_ms) {
+// Takes the lowest pending signal of `set` (0 when `timeout_ms`, < 0 for none, runs out first), and in
+// `info`, unless null, what came with it.
+int take_pending(uint64_t set, int64_t timeout_ms, GuestSiginfo* info) {
     ThreadSignals& ts = t_sig;
     const ULONGLONG start = GetTickCount64();
     struct Waiting {  // seen by a sender that looks for a thread to give `set`'s signals to
@@ -1291,28 +1495,23 @@ int take_pending(uint64_t set, int64_t timeout_ms) {
             int sig = 1;
             while (!(ready & bit(sig))) ++sig;
             ts.pending &= ~bit(sig);
+            GuestSiginfo taken;
+            if (!take_info(sig, &taken)) continue;
+            if (info) *info = taken;
             return sig;
         }
         if (timeout_ms >= 0 && GetTickCount64() - start >= static_cast<ULONGLONG>(timeout_ms)) return 0;
         wait_slice();
     }
 }
-void fill_waited(GuestSiginfo* info, int sig) {
-    GuestSiginfo taken;
-    take_info(sig, &taken);
-    if (info) *info = taken;
-}
 WINAPK_GUEST_ABI int g_sigwait(const uint64_t* set, int* sig) {
     if (!set || !sig) return kEINVAL;  // an errno value, not -1
-    *sig = take_pending(*set, -1);
-    fill_waited(nullptr, *sig);
+    *sig = take_pending(*set, -1, nullptr);
     return 0;
 }
 WINAPK_GUEST_ABI int g_sigwaitinfo(const uint64_t* set, GuestSiginfo* info) {
     if (!set) return *guest_errno() = kEINVAL, -1;
-    const int sig = take_pending(*set, -1);
-    fill_waited(info, sig);
-    return sig;
+    return take_pending(*set, -1, info);
 }
 struct GuestTimespec {
     int64_t tv_sec, tv_nsec;
@@ -1321,9 +1520,8 @@ WINAPK_GUEST_ABI int g_sigtimedwait(const uint64_t* set, GuestSiginfo* info, con
     if (!set || (timeout && (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000))) {
         return *guest_errno() = kEINVAL, -1;
     }
-    const int sig = take_pending(*set, timeout ? timeout->tv_sec * 1000 + timeout->tv_nsec / 1000000 : -1);
+    const int sig = take_pending(*set, timeout ? timeout->tv_sec * 1000 + timeout->tv_nsec / 1000000 : -1, info);
     if (!sig) return *guest_errno() = kEAGAIN, -1;
-    fill_waited(info, sig);
     return sig;
 }
 // pause and sigsuspend return once a handler has run on the thread: -1 with EINTR, always.
@@ -1349,8 +1547,7 @@ WINAPK_GUEST_ABI int g_sigsuspend(const uint64_t* mask) {
 }
 
 // ---- sigqueue ---------------------------------------------------------------------------
-// A signal with a value for its handler's siginfo_t. One of each signal waits at a time, the
-// real-time ones too, which Linux queues: a second one sent before the first is taken is lost.
+// A signal with a value for its handler's siginfo_t.
 WINAPK_GUEST_ABI int g_sigqueue(int pid, int sig, uint64_t value) {
     if (pid != static_cast<int>(GetCurrentProcessId())) return *guest_errno() = kESRCH, -1;
     const SignalInfo info{kSiQueue, 0, value};
@@ -1564,7 +1761,8 @@ int signal_send(uint32_t tid, int sig, const SignalInfo* info) {
     }
     if (sig == kSigStop) return 0;  // nothing to stop a windowed app for
     if (tid == 0 || tid == GetCurrentThreadId()) {
-        if (!(t_sig.pending & bit(sig))) put_info(own_post().info[sig], info);  // pending already: the two are one
+        ThreadPost& post = own_post();
+        put_info(post.info, post.real_time, sig, info, t_sig.pending & bit(sig));
         return raise_self(sig);
     }
     return inject(tid, sig, info);
@@ -1580,19 +1778,22 @@ int signal_send_process(int sig, const SignalInfo* info, uint32_t first) {
     // long. Linux leaves the choice open.
     uint32_t waiting = 0, asleep = 0, open = 0;
     bool first_open = false;
+    ThreadPost* waiter = nullptr;
     {
         std::lock_guard<std::mutex> hold(g_posts_lock);
         for (const auto& [tid, p] : g_posts) {
             if (!p->guest.load()) continue;
-            if (p->waits_for.load() & bit(sig)) waiting = tid;
+            if (p->waits_for.load() & bit(sig)) waiting = tid, waiter = p.get();
             if (p->mask.load() & bit(sig)) continue;
             if (tid == first) first_open = true;
             (p->wait_addr.load() ? asleep : open) = tid;
         }
+        // One signal for each wait: the next is for another thread that waits, or stays with the process.
+        if (!first_open && waiter) waiter->waits_for = 0;
     }
     const uint32_t tid = first_open ? first : waiting ? waiting : asleep ? asleep : open;
     if (!tid) {  // every thread blocks it: the first to unblock it takes it
-        if (!(g_process_pending.load() & bit(sig))) put_info(g_process_info[sig], info);
+        put_info(g_process_info, g_process_real_time, sig, info, g_process_pending.load() & bit(sig));
         g_process_pending.fetch_or(bit(sig));
         if (g_signal_fds.load(std::memory_order_relaxed)) fd_notify();
         return 0;
@@ -1671,7 +1872,7 @@ int signal_take(uint64_t set, TakenSignal* out) {
     while (!(ready & bit(sig))) ++sig;
     t_sig.pending &= ~bit(sig);
     GuestSiginfo info;
-    take_info(sig, &info);
+    if (!take_info(sig, &info)) return signal_take(set, out);
     *out = TakenSignal{sig, info.code, 0, 0, 0, 0, 0};
     if (info.code == kSiTimer) {
         out->timer = info.timer.id;
@@ -1688,6 +1889,26 @@ uint64_t signal_mask_of_current_thread() { return t_sig.mask; }
 void signal_set_mask_of_current_thread(uint64_t mask) {
     set_mask(t_sig, mask);
     deliver_pending();
+}
+
+bool signal_deliver_access_fault() {
+    const AccessFault f = t_access;
+    if (deliver_from_engine(f, arm64::guest_pc(), true)) return true;
+    if (access_permitted(reinterpret_cast<uint64_t>(f.addr), f.kind)) {
+        t_sig.np_count = 0;  // the handler made it legal
+    } else {
+        ++t_sig.np_count;  // after kMaxNoProgress of them fault_handler leaves the access to the crash
+    }
+    return false;
+}
+bool signal_deliver_access_fault(uint64_t addr, uint64_t kind) {
+    const AccessFault f{kSigSegv, committed(reinterpret_cast<const void*>(addr)) ? kSegvAccerr : kSegvMaperr,
+                        reinterpret_cast<void*>(addr), kind};
+    return deliver_from_engine(f, addr, true);
+}
+bool signal_deliver_arm64_trap(bool brk, uint64_t pc) {
+    return deliver_from_engine({brk ? kSigTrap : kSigIll, brk ? kTrapBrkpt : kIllIllopc, reinterpret_cast<void*>(pc), 0},
+                               pc, false);
 }
 
 }  // namespace winapk::bionic

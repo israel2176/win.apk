@@ -3529,6 +3529,24 @@ static void test_missing_forms(const char* dir) {
     check("sigtimedwait takes it too", sigtimedwait(&usr1, 0, &fifty) == 10, 0);
     sigprocmask(1, &usr1, 0);  // SIG_UNBLOCK: nothing is left pending
 
+    // Of a real-time signal every one that was sent waits, in order; of another, one.
+    const unsigned long rt = 1ul << 49 | usr1;  // signal 50
+    guest_siginfo sent = {0};
+    sigprocmask(0, &rt, 0);
+    for (int i = 1; i <= 5; ++i) sigqueue(getpid(), 50, i), sigqueue(getpid(), 10, i);
+    int in_order = sigtimedwait(&usr1, &sent, &fifty) == 10 && *(long*)((char*)&sent + 24) == 1 &&
+                   sigtimedwait(&usr1, &sent, &fifty) == -1;
+    for (int i = 1; i <= 3; ++i) {
+        in_order &= sigtimedwait(&rt, &sent, &fifty) == 50 && *(long*)((char*)&sent + 24) == i;
+    }
+    check("sigtimedwait takes a real-time signal as often as it was sent, in order", in_order, 0);
+    struct guest_sigaction on_rt = {4, 0, (void*)on_timer, 0, 0}, was;  // SA_SIGINFO
+    sigaction(50, &on_rt, &was);
+    g_timer_hits = 0;
+    sigprocmask(1, &rt, 0);
+    check("... and unblocking it runs the handler for each of the rest", g_timer_hits == 2 && g_timer_value == 5, 0);
+    sigaction(50, &was, 0);
+
     // Locks with a deadline, and the spin lock.
     long spin = 7;
     check("pthread_spin_lock holds the lock: trylock is EBUSY until unlock",
@@ -3740,7 +3758,7 @@ static void test_popular_imports(const char* dir) {
     check("__progname and getprogname name the process",
           __progname && strlen(__progname) > 0 && strcmp(getprogname(), __progname) == 0, __progname);
     check("sys_signame and strsignal",
-          strcmp(sys_signame[11], "segv") == 0 && strcmp(strsignal(11), "Segmentation fault") == 0 &&
+          strcmp(sys_signame[11], "SEGV") == 0 && strcmp(strsignal(11), "Segmentation fault") == 0 &&
               strstr(strsignal(41), "Real-time") && strstr(strsignal(99), "Unknown"), strsignal(11));
     int cookie = 0;
     props_seen = props_sdk = 0;

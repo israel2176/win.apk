@@ -53,7 +53,7 @@ the existing design; "feature" and "structural" start as an issue.
 | # | Gap | Evidence | Impact | Layer | Kind |
 |---|---|---|---|---|---|
 | 1 | No measurement past the first screen: no conformance number for the shim, JNI, the framework or GLES | Zero stub hits in 102 logs while 483 libc symbols are absent; every gap below was found by reading code or by a user's crash | all | all | structural (section 3) |
-| 2 | (Since done, but for faults in arm64 code: `src/bionic/signal.cpp`, `timers.cpp`.) Signals are recorded, never delivered; timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
+| 2 | (Since done: `src/bionic/signal.cpp`, `timers.cpp`.) Signals are recorded, never delivered; timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
 | 3 | `fork`/`vfork`/`clone` fail with ENOSYS; no ptys | `fork` 10 apps, `execvp` 7, `waitpid` 9, `popen` 5, `system` 6; Terminal draws blank; [#117](https://github.com/israel2176/win.apk/issues/117) | 10 | shim | feature |
 | 4 | `swprintf` missing: the stub returns 0, which says "wrote nothing" and leaves the buffer as it was | 18 apps (every statically linked libc++: `std::to_wstring`) | 18, rarely called | shim | fix |
 | 5 | `symlink` fails with EPERM | 11 apps | 11 | shim | feature |
@@ -482,7 +482,8 @@ platform's helper libraries or the dynamic linker's own test libraries; the
 script writes both lists. `run.py` runs the program as the shim's
 `posix_spawn` runs an app's child program (`--exec`, `host/exec_main.cpp`),
 one process per suite, marks a test that ends the process as CRASH and one
-that does not end as TIMEOUT, and runs the rest of its suite again. Death
+that does not end as TIMEOUT, and runs the rest of its suite again; a test
+that fails runs once more in a process of its own, as on a device. Death
 tests are left out: they need `fork`, which the shim does not have (#117).
 Two informational CI jobs on pull requests: the program built on Ubuntu, run
 on Windows; `pass.txt` beside the script is the list a change must not
@@ -553,7 +554,7 @@ themselves. By Bionic's suite:
 | `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `brk`; `pathconf`, `sysconf(_SC_ARG_MAX)` (since fixed) |
 | Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
-| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (#391) |
+| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (since done, #391) |
 | `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |
 | `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (since Bionic's own, below; two are left: `fork`, a parent process's clock) |
 | `stdlib` | 22 | pseudo-terminals, `system`, `realpath` (below) |

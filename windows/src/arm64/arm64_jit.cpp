@@ -3,8 +3,11 @@
 // Guest and host share the address space, so dynarmic's fastmem runs with a
 // base of 0 and all 64 address bits: a guest load or store is one host load
 // or store in the generated code. A fault there (a bad guest pointer) makes
-// dynarmic recompile the block with the memory callbacks below, which then
-// fault in the host as the interpreter would.
+// dynarmic recompile the block with the memory callbacks below. They access
+// memory in winapk_arm64_guarded_* alone: a fault there with an arm64 handler
+// for it (bionic/signal.cpp) ends the access, the block stops at that
+// instruction with every register as it is there (check_halt_on_memory_access),
+// and run() has the app's handler called. With no handler it is the crash.
 //
 // When the guest branches to an address outside registered guest code, the
 // code fetch fails (MemoryReadCode returns nothing) and dynarmic raises
@@ -23,6 +26,7 @@
 
 #include "arm64_internal.h"
 #include "winapk/arm64_aot.h"
+#include "winapk/guest_abi.h"
 
 #include <dynarmic/interface/A64/a64.h>
 #include <dynarmic/interface/A64/config.h>
@@ -39,6 +43,83 @@
 #include <mutex>
 #include <optional>
 #include <vector>
+
+// The guest's loads and stores from the memory callbacks. A fault in them goes on at winapk_arm64_guarded_fail when a handler of the app's takes it
+// (fault_place, arm64_guest.cpp): they are leaves, so the return address is at rsp there. System V
+// functions: the result is in rax, and whether the access failed in rdx.
+struct Guarded {
+    uint64_t value;
+    uint64_t failed;
+};
+#define WINAPK_GUARDED(name, ...) extern "C" WINAPK_GUEST_ABI Guarded winapk_arm64_guarded_##name(__VA_ARGS__)
+WINAPK_GUARDED(load8, uint64_t a);
+WINAPK_GUARDED(load16, uint64_t a);
+WINAPK_GUARDED(load32, uint64_t a);
+WINAPK_GUARDED(load64, uint64_t a);
+WINAPK_GUARDED(store8, uint64_t a, uint64_t v);
+WINAPK_GUARDED(store16, uint64_t a, uint64_t v);
+WINAPK_GUARDED(store32, uint64_t a, uint64_t v);
+WINAPK_GUARDED(store64, uint64_t a, uint64_t v);
+WINAPK_GUARDED(touch, uint64_t a);  // a write that changes nothing
+#undef WINAPK_GUARDED
+extern "C" const char winapk_arm64_guarded_begin[], winapk_arm64_guarded_fail[];
+
+asm(R"(
+    .text
+    .p2align 4
+    .globl winapk_arm64_guarded_begin
+winapk_arm64_guarded_begin:
+    .globl winapk_arm64_guarded_load8
+winapk_arm64_guarded_load8:
+    movzbl (%rdi), %eax
+    xorl %edx, %edx
+    retq
+    .globl winapk_arm64_guarded_load16
+winapk_arm64_guarded_load16:
+    movzwl (%rdi), %eax
+    xorl %edx, %edx
+    retq
+    .globl winapk_arm64_guarded_load32
+winapk_arm64_guarded_load32:
+    movl (%rdi), %eax
+    xorl %edx, %edx
+    retq
+    .globl winapk_arm64_guarded_load64
+winapk_arm64_guarded_load64:
+    movq (%rdi), %rax
+    xorl %edx, %edx
+    retq
+    .globl winapk_arm64_guarded_store8
+winapk_arm64_guarded_store8:
+    movb %sil, (%rdi)
+    xorl %edx, %edx
+    retq
+    .globl winapk_arm64_guarded_store16
+winapk_arm64_guarded_store16:
+    movw %si, (%rdi)
+    xorl %edx, %edx
+    retq
+    .globl winapk_arm64_guarded_store32
+winapk_arm64_guarded_store32:
+    movl %esi, (%rdi)
+    xorl %edx, %edx
+    retq
+    .globl winapk_arm64_guarded_store64
+winapk_arm64_guarded_store64:
+    movq %rsi, (%rdi)
+    xorl %edx, %edx
+    retq
+    .globl winapk_arm64_guarded_touch
+winapk_arm64_guarded_touch:
+    lock orb $0, (%rdi)
+    xorl %edx, %edx
+    retq
+    .globl winapk_arm64_guarded_fail
+winapk_arm64_guarded_fail:
+    xorl %eax, %eax
+    movl $1, %edx
+    retq
+)");
 
 namespace winapk::arm64 {
 
@@ -102,13 +183,6 @@ Invalidations& invalidations() {
     return *i;
 }
 
-template <typename T> T load(VAddr a) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const void*>(a), sizeof(T));
-    return v;
-}
-template <typename T> void store(VAddr a, T v) { std::memcpy(reinterpret_cast<void*>(a), &v, sizeof(T)); }
-
 template <typename T> bool cas(VAddr a, T desired, T expected) {
     return __atomic_compare_exchange_n(reinterpret_cast<T*>(a), &expected, desired, false, __ATOMIC_SEQ_CST,
                                        __ATOMIC_SEQ_CST);
@@ -129,6 +203,7 @@ public:
         conf.recompile_on_fastmem_failure = true;
         conf.fastmem_exclusive_access = true;
         conf.recompile_on_exclusive_fastmem_failure = true;
+        conf.check_halt_on_memory_access = true;
         conf.enable_cycle_counting = false;
         conf.hook_data_cache_operations = true;
         conf.define_unpredictable_behaviour = true;
@@ -213,6 +288,15 @@ public:
             ++exits;
             jit_->ClearHalt(kHalt);
             save_state(c);
+            if (access_failed_) {
+                access_failed_ = false;
+                jit_->ClearHalt(Dynarmic::HaltReason::MemoryAbort);
+                engine_access_fault(c);
+                if (c.pc == c.stop_pc) return;
+                apply_invalidations();
+                load_state(c);
+                continue;
+            }
             switch (pending_) {
                 case Pending::kHostCall:
                     c.pc = target_;
@@ -225,7 +309,7 @@ public:
                     for (size_t i = 0; i < count_; ++i) {
                         uint64_t lo, hi;
                         if (c.pc == c.stop_pc || !hooks().code_range(c.pc, &lo, &hi)) break;
-                        step(c);
+                        engine_step(c);
                         ++interp_insns;
                     }
                     if (c.pc == c.stop_pc) return;
@@ -239,6 +323,14 @@ public:
             apply_invalidations();
             load_state(c);
         }
+    }
+
+    void sync(Cpu& c) override {
+        if (!in_place_) return;
+        const uint64_t pc = c.pc;
+        save_state(c);
+        c.pc = pc;
+        take_all = true;
     }
 
 private:
@@ -291,7 +383,14 @@ private:
         c.x[30] = jit_->GetRegister(30);
         c.sp = jit_->GetSP();
         c.pc = target;
+        take_all = false;
+        in_place_ = true;
         hooks().host_call(c, target);
+        in_place_ = false;
+        if (take_all) {
+            load_state(c);
+            return;
+        }
         jit_->SetRegister(0, c.x[0]);
         jit_->SetRegister(1, c.x[1]);
         jit_->SetVector(0, {c.v[0].d[0], c.v[0].d[1]});
@@ -317,28 +416,46 @@ private:
         // Each block is fetched once, when dynarmic compiles it: the code
         // that runs, for the translation's profile (arm64_aot.h, "Profiles").
         aot_profile_hit(vaddr);
-        return load<uint32_t>(vaddr);
+        return *reinterpret_cast<const uint32_t*>(vaddr);
     }
 
-    uint8_t MemoryRead8(VAddr a) override { return load<uint8_t>(a); }
-    uint16_t MemoryRead16(VAddr a) override { return load<uint16_t>(a); }
-    uint32_t MemoryRead32(VAddr a) override { return load<uint32_t>(a); }
-    uint64_t MemoryRead64(VAddr a) override { return load<uint64_t>(a); }
-    Vector MemoryRead128(VAddr a) override { return {load<uint64_t>(a), load<uint64_t>(a + 8)}; }
-    void MemoryWrite8(VAddr a, uint8_t v) override { store(a, v); }
-    void MemoryWrite16(VAddr a, uint16_t v) override { store(a, v); }
-    void MemoryWrite32(VAddr a, uint32_t v) override { store(a, v); }
-    void MemoryWrite64(VAddr a, uint64_t v) override { store(a, v); }
+    // The access just made, given up if it faulted: the generated code stops at its instruction.
+    uint64_t done(Guarded g) {
+        if (g.failed) {
+            access_failed_ = true;
+            jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+        }
+        return g.value;
+    }
+    // Whether `a` can be written, for what the functions above do not do.
+    bool writable(VAddr a) {
+        done(winapk_arm64_guarded_touch(a));
+        return !access_failed_;
+    }
+
+    uint8_t MemoryRead8(VAddr a) override { return static_cast<uint8_t>(done(winapk_arm64_guarded_load8(a))); }
+    uint16_t MemoryRead16(VAddr a) override { return static_cast<uint16_t>(done(winapk_arm64_guarded_load16(a))); }
+    uint32_t MemoryRead32(VAddr a) override { return static_cast<uint32_t>(done(winapk_arm64_guarded_load32(a))); }
+    uint64_t MemoryRead64(VAddr a) override { return done(winapk_arm64_guarded_load64(a)); }
+    Vector MemoryRead128(VAddr a) override {
+        const uint64_t low = done(winapk_arm64_guarded_load64(a));
+        return {low, access_failed_ ? 0 : done(winapk_arm64_guarded_load64(a + 8))};
+    }
+    void MemoryWrite8(VAddr a, uint8_t v) override { done(winapk_arm64_guarded_store8(a, v)); }
+    void MemoryWrite16(VAddr a, uint16_t v) override { done(winapk_arm64_guarded_store16(a, v)); }
+    void MemoryWrite32(VAddr a, uint32_t v) override { done(winapk_arm64_guarded_store32(a, v)); }
+    void MemoryWrite64(VAddr a, uint64_t v) override { done(winapk_arm64_guarded_store64(a, v)); }
     void MemoryWrite128(VAddr a, Vector v) override {
-        store(a, v[0]);
-        store(a + 8, v[1]);
+        done(winapk_arm64_guarded_store64(a, v[0]));
+        if (!access_failed_) done(winapk_arm64_guarded_store64(a + 8, v[1]));
     }
 
-    bool MemoryWriteExclusive8(VAddr a, uint8_t v, uint8_t e) override { return cas(a, v, e); }
-    bool MemoryWriteExclusive16(VAddr a, uint16_t v, uint16_t e) override { return cas(a, v, e); }
-    bool MemoryWriteExclusive32(VAddr a, uint32_t v, uint32_t e) override { return cas(a, v, e); }
-    bool MemoryWriteExclusive64(VAddr a, uint64_t v, uint64_t e) override { return cas(a, v, e); }
+    bool MemoryWriteExclusive8(VAddr a, uint8_t v, uint8_t e) override { return writable(a) && cas(a, v, e); }
+    bool MemoryWriteExclusive16(VAddr a, uint16_t v, uint16_t e) override { return writable(a) && cas(a, v, e); }
+    bool MemoryWriteExclusive32(VAddr a, uint32_t v, uint32_t e) override { return writable(a) && cas(a, v, e); }
+    bool MemoryWriteExclusive64(VAddr a, uint64_t v, uint64_t e) override { return writable(a) && cas(a, v, e); }
     bool MemoryWriteExclusive128(VAddr a, Vector v, Vector e) override {
+        if (!writable(a)) return false;
         unsigned __int128 expected = (static_cast<unsigned __int128>(e[1]) << 64) | e[0];
         const unsigned __int128 desired = (static_cast<unsigned __int128>(v[1]) << 64) | v[0];
         return __sync_bool_compare_and_swap(reinterpret_cast<unsigned __int128*>(a), expected, desired);
@@ -362,12 +479,12 @@ private:
                     // or where it stopped).
                     save_state(cpu_);
                     cpu_.pc = pc;
-                    if (fn(&cpu_) == kAotBail && cpu_.pc == pc) {
+                    if (engine_translated(fn, cpu_) == kAotBail && cpu_.pc == pc) {
                         // It handed over before its first instruction (the
                         // host stack is low: Cpu::stack_floor), and the JIT
                         // does not fetch code that has a translation: the
                         // interpreter runs that instruction, the JIT the rest.
-                        step(cpu_);
+                        engine_step(cpu_);
                         ++interp_insns;
                     }
                     load_state(cpu_);
@@ -377,16 +494,11 @@ private:
                     halt(Pending::kHostCall, pc);
                 }
                 break;
-            case Exception::Breakpoint: {
-                Cpu c;
-                c.pc = pc;
-                if (hooks().fault) hooks().fault(c, load<uint32_t>(pc), "BRK (the guest aborted or hit a trap)");
-                std::abort();
-            }
+            case Exception::Breakpoint:
             case Exception::UnallocatedEncoding:
             case Exception::ReservedValue:
             case Exception::UnpredictableInstruction:
-                // Not translated: the interpreter executes it, or names it.
+                // Not translated: the interpreter executes it, or names it (a BRK too).
                 halt(Pending::kInterpret, pc, 1);
                 break;
             default:
@@ -396,6 +508,7 @@ private:
 
     void DataCacheOperationRaised(Dynarmic::A64::DataCacheOperation op, VAddr value) override {
         if (op == Dynarmic::A64::DataCacheOperation::ZeroByVA) {
+            // Not guarded: dynarmic does not stop the block after this one.
             std::memset(reinterpret_cast<void*>(value & ~VAddr{63}), 0, 64);
         }
     }
@@ -427,11 +540,19 @@ private:
     uint64_t target_ = 0;
     size_t count_ = 0;
     uint32_t svc_ = 0;
+    bool in_place_ = false;       // in host_call_in_place's call
+    bool access_failed_ = false;  // done()
 };
 
 const uint64_t DynarmicEngine::kZero = 0;
 
 }  // namespace
+
+uint64_t jit_access_failed(uint64_t rip) {
+    const auto at = [](const void* p) { return reinterpret_cast<uint64_t>(p); };
+    const uint64_t fail = at(winapk_arm64_guarded_fail);
+    return rip >= at(winapk_arm64_guarded_begin) && rip < fail ? fail : 0;
+}
 
 void jit_code_written(uint64_t addr) { DynarmicEngine::publish(addr & ~uint64_t{63}); }
 
@@ -452,6 +573,7 @@ namespace winapk::arm64 {
 
 std::unique_ptr<JitEngine> make_jit_engine(Cpu&, bool) { return nullptr; }
 bool jit_built() { return false; }
+uint64_t jit_access_failed(uint64_t) { return 0; }
 void jit_code_written(uint64_t) {}
 
 }  // namespace winapk::arm64

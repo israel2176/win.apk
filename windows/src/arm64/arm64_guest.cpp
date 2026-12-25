@@ -12,6 +12,7 @@
 #include "winapk/mini_bionic.h"
 #include "winapk/protector_compat.h"
 
+#include "../bionic/bionic_internal.h"
 #include "arm64_jit.h"
 
 #include <algorithm>
@@ -278,6 +279,11 @@ struct ThreadState {
     size_t stack_size = 0;
     uint64_t stack_top = 0;
     int depth = 0;  // nested runs on this thread
+    uint64_t entry_sp = 0;          // the guest sp the innermost one began at
+    struct Landing* landing = nullptr;         // where interrupted code can be given up, innermost first
+    struct HandlerCall* handler = nullptr;     // the signal handlers running
+    Landing* target = nullptr;      // prepare_to_go_on's
+    Registers next;                 // and what goes on there
     // JIT engines, created on first use; they read cpu.tpidr in place. The
     // JIT makes host calls from inside its generated code, so a guest
     // callback under one (a qsort comparator) cannot run on that engine and
@@ -340,7 +346,194 @@ struct ThreadState {
     }
 };
 
+thread_local std::unique_ptr<ThreadState> t_state;
+
 std::atomic<Engine> g_engine{Engine::kAot};
+
+// ---- leaving interrupted code ---------------------------------------------------
+//
+// An app's signal handler may have the thread go on somewhere else than where a
+// fault, or a raise(), interrupted it: it changes its ucontext_t, or leaves by
+// longjmp. The host frames in between (translated code, the host function that
+// faulted) are then given up: the thread goes back to a Landing, which stands
+// where the bridge entered them, with the guest's new registers in ts.next. The
+// JIT's generated code is never left that way (it stops by itself, at a fault),
+// but a host call it makes is.
+
+// setjmp for that, with the registers Windows' x64 calls keep and no unwinding: the C runtime's longjmp
+// unwinds the frames, which here are translated code's and an exception handler's, and the compilers'
+// __builtin_setjmp does not agree with GCC's frames on Windows.
+struct JumpBuffer {
+    uint64_t gpr[10];  // rbx, rbp, rdi, rsi, r12-r15, rsp, the return address
+    uint64_t mxcsr, x87;
+    alignas(16) uint8_t xmm[10][16];
+};
+extern "C" int winapk_arm64_setjmp(JumpBuffer* to) __attribute__((returns_twice));
+extern "C" [[noreturn]] void winapk_arm64_longjmp(const JumpBuffer* to);
+
+asm(R"(
+    .text
+    .p2align 4
+    .globl winapk_arm64_setjmp
+winapk_arm64_setjmp:
+    movq %rbx, 0(%rcx)
+    movq %rbp, 8(%rcx)
+    movq %rdi, 16(%rcx)
+    movq %rsi, 24(%rcx)
+    movq %r12, 32(%rcx)
+    movq %r13, 40(%rcx)
+    movq %r14, 48(%rcx)
+    movq %r15, 56(%rcx)
+    leaq 8(%rsp), %rax
+    movq %rax, 64(%rcx)
+    movq (%rsp), %rax
+    movq %rax, 72(%rcx)
+    stmxcsr 80(%rcx)
+    fnstcw 88(%rcx)
+    movaps %xmm6, 96(%rcx)
+    movaps %xmm7, 112(%rcx)
+    movaps %xmm8, 128(%rcx)
+    movaps %xmm9, 144(%rcx)
+    movaps %xmm10, 160(%rcx)
+    movaps %xmm11, 176(%rcx)
+    movaps %xmm12, 192(%rcx)
+    movaps %xmm13, 208(%rcx)
+    movaps %xmm14, 224(%rcx)
+    movaps %xmm15, 240(%rcx)
+    xorl %eax, %eax
+    retq
+    .globl winapk_arm64_longjmp
+winapk_arm64_longjmp:
+    movq 0(%rcx), %rbx
+    movq 8(%rcx), %rbp
+    movq 16(%rcx), %rdi
+    movq 24(%rcx), %rsi
+    movq 32(%rcx), %r12
+    movq 40(%rcx), %r13
+    movq 48(%rcx), %r14
+    movq 56(%rcx), %r15
+    movq 64(%rcx), %rsp
+    ldmxcsr 80(%rcx)
+    fninit
+    fldcw 88(%rcx)
+    movaps 96(%rcx), %xmm6
+    movaps 112(%rcx), %xmm7
+    movaps 128(%rcx), %xmm8
+    movaps 144(%rcx), %xmm9
+    movaps 160(%rcx), %xmm10
+    movaps 176(%rcx), %xmm11
+    movaps 192(%rcx), %xmm12
+    movaps 208(%rcx), %xmm13
+    movaps 224(%rcx), %xmm14
+    movaps 240(%rcx), %xmm15
+    movl $1, %eax
+    jmpq *72(%rcx)
+)");
+
+struct Landing {
+    JumpBuffer jump;
+    Landing* outer;
+    int depth;
+    size_t jits_running;
+    uint64_t entry_sp;
+};
+
+void copy_registers(Registers* r, const Cpu& c) {
+    static_assert(sizeof c.v == sizeof r->v, "32 vector registers");
+    std::memcpy(r->x, c.x, sizeof r->x);
+    r->sp = c.sp;
+    r->pc = c.pc;
+    r->nzcv = c.nzcv;
+    r->fpsr = c.fpsr;
+    r->fpcr = c.fpcr;
+    std::memcpy(r->v, c.v, sizeof r->v);
+}
+void set_registers(Cpu& c, const Registers& r) {
+    std::memcpy(c.x, r.x, sizeof r.x);
+    c.sp = r.sp;
+    c.pc = r.pc;
+    c.nzcv = r.nzcv;
+    c.fpsr = r.fpsr;
+    c.fpcr = r.fpcr;
+    std::memcpy(c.v, r.v, sizeof r.v);
+    c.excl_valid = false;
+}
+
+void open_landing(ThreadState& ts, Landing& l) {
+    l.outer = ts.landing;
+    l.depth = ts.depth;
+    l.jits_running = ts.jits_running;
+    l.entry_sp = ts.entry_sp;
+    ts.landing = &l;
+}
+void close_landing(ThreadState& ts, const Landing& l) { ts.landing = l.outer; }
+
+// The nested runs above `depth` were left: their engines are not in use any more. One that was making a
+// host call from inside its generated code cannot be entered again, and is dropped.
+void give_up_runs(ThreadState& ts, int depth, size_t jits_running, uint64_t entry_sp) {
+    for (size_t i = jits_running; i < ts.jits_running; ++i) {
+        if (ts.jits[i]->running) {
+            ts.stats.jit_exits += ts.jits[i]->exits;
+            ts.stats.interp_insns += ts.jits[i]->interp_insns;
+            ts.jits.resize(i);
+            break;
+        }
+    }
+    ts.depth = depth;
+    ts.jits_running = jits_running;
+    ts.entry_sp = entry_sp;
+}
+
+// The thread arrived at `l`, which is closed: ts.cpu is what goes on.
+void landed(ThreadState& ts, const Landing& l) {
+    close_landing(ts, l);
+    give_up_runs(ts, l.depth, l.jits_running, l.entry_sp);
+    set_registers(ts.cpu, ts.next);
+    if (ts.jits_running) ts.jits[ts.jits_running - 1]->take_all = true;
+}
+
+// A signal handler of arm64 code that runs (call_handler).
+struct HandlerCall {
+    JumpBuffer jump;
+    HandlerCall* outer;
+    uint64_t lo, hi;  // the guest stack it has
+    // What it interrupted.
+    int depth;
+    size_t jits_running;
+    uint64_t entry_sp, sp;
+    Landing* landing;
+    Registers* left;  // where its longjmp went, for the caller
+};
+
+// After a longjmp: when it went to a frame outside the signal handler that runs, the handler is over, and
+// call_handler returns with the registers.
+__attribute__((noinline)) void leave_handler(const Cpu& c) {
+    ThreadState& ts = *t_state;
+    if (&c != &ts.cpu || !ts.handler || (c.sp > ts.handler->lo && c.sp < ts.handler->hi)) return;
+    copy_registers(&ts.next, c);
+    winapk_arm64_longjmp(&ts.handler->jump);
+}
+
+uint32_t run_translated(ThreadState& ts, AotFn fn) {
+    Landing l;
+    open_landing(ts, l);
+    if (winapk_arm64_setjmp(&l.jump)) {
+        ThreadState& self = *t_state;
+        landed(self, *self.target);
+        return kAotBail;
+    }
+    const uint32_t end = aot_run(fn, &ts.cpu);
+    close_landing(ts, l);
+    return end;
+}
+
+void interpret() {
+    Landing l;
+    if (winapk_arm64_setjmp(&l.jump)) landed(*t_state, *t_state->target);
+    open_landing(*t_state, l);
+    run(t_state->cpu);
+    close_landing(*t_state, l);
+}
 
 // Runs ts.cpu from its pc until it returns to its stop_pc.
 void execute(ThreadState& ts) {
@@ -351,7 +544,7 @@ void execute(ThreadState& ts) {
             // Done is a return; only one to stop_pc ends the call. A guest
             // function that returns somewhere else (an exception's landing
             // pad, a longjmp) goes on from there.
-            if (aot_run(fn, &ts.cpu) == kAotDone && ts.cpu.pc == ts.cpu.stop_pc) return;
+            if (run_translated(ts, fn) == kAotDone && ts.cpu.pc == ts.cpu.stop_pc) return;
             ++ts.stats.aot_bails;  // on from ts.cpu.pc
         }
     }
@@ -364,15 +557,16 @@ void execute(ThreadState& ts) {
         if (ts.jits_running < ts.jits.size()) {
             JitEngine& jit = *ts.jits[ts.jits_running];
             ++ts.jits_running;
+            jit.depth = ts.depth;
+            jit.running = true;
             jit.run(ts.cpu);
+            jit.running = false;
             --ts.jits_running;
             return;
         }
     }
-    run(ts.cpu);
+    interpret();
 }
-
-thread_local std::unique_ptr<ThreadState> t_state;
 
 ThreadState& thread_state() {
     if (!t_state) t_state.reset(new ThreadState());
@@ -400,7 +594,12 @@ std::string where(uint64_t pc) {
     return buf;
 }
 
+// An instruction that traps: SIGTRAP for a BRK, SIGILL for one that is undefined, to the app's handler.
 void fault(Cpu& c, uint32_t insn, const char* what) {
+    if (t_state && &c == &t_state->cpu) {
+        const bool brk = (insn & 0xffe0001f) == 0xd4200000;
+        bionic::signal_deliver_arm64_trap(brk, c.pc);
+    }
     std::fprintf(stderr, "[win.apk] arm64 guest stopped: %s, instruction 0x%08x at %s (lr %s)\n", what, insn,
                  where(c.pc).c_str(), where(c.x[30]).c_str());
     std::fflush(stderr);
@@ -542,7 +741,8 @@ HostFunction host_function(uint64_t fn) {
 // cannot stand in for them: an arm64 library's imports of these names are
 // bound to marker addresses (guest_intrinsic) that host_call handles here.
 // The jmp_buf layout is private to the pair; bionic's arm64 jmp_buf has room
-// for 32 words and this uses 22: x19..x30, sp, d8..d15, and a check word.
+// for 32 words and this uses 24: x19..x30, sp, d8..d15, a check word, and the
+// signal mask with whether it was saved.
 // strtold is here too, for its result: a binary128 in all of q0. And mallinfo, for
 // its: a struct of ten size_t that AAPCS64 returns through the indirect result
 // register x8, where the x86_64 shim takes a hidden first argument (rdi, which
@@ -560,7 +760,7 @@ HostFunction host_function(uint64_t fn) {
 // FPCR.RMode (bits 22-23); no exception traps.
 
 enum Intrinsic {
-    kSetjmp, kSigsetjmp, kLongjmp, kStrtold, kTlsDesc, kMallinfo,
+    kSetjmp, kSetjmpNoMask, kSigsetjmp, kLongjmp, kStrtold, kTlsDesc, kMallinfo,
     kFeClearExcept, kFeGetExceptFlag, kFeSetExceptFlag, kFeRaiseExcept, kFeTestExcept, kFeGetRound, kFeSetRound,
     kFeGetEnv, kFeSetEnv, kFeHoldExcept, kFeUpdateEnv, kFeEnableExcept, kFeDisableExcept, kFeGetExcept,
     kIntrinsicCount
@@ -666,8 +866,11 @@ bool run_intrinsic(Cpu& c, uint64_t target) {
             c.pc = c.x[30];
             break;
         }
-        case kSetjmp:
-        case kSigsetjmp:  // the signal mask is not saved: the guest has no signals
+        case kSetjmp:  // sigsetjmp(env, 1) in Bionic, and _setjmp sigsetjmp(env, 0)
+        case kSetjmpNoMask:
+        case kSigsetjmp:
+            buf[22] = kind == kSetjmp || (kind == kSigsetjmp && uint32_t(c.x[1]));
+            buf[23] = buf[22] ? bionic::signal_mask_of_current_thread() : 0;
             std::memcpy(buf, &c.x[19], 12 * sizeof(uint64_t));
             buf[12] = c.sp;
             for (int i = 0; i < 8; ++i) buf[13 + i] = c.v[8 + i].d[0];
@@ -686,6 +889,8 @@ bool run_intrinsic(Cpu& c, uint64_t target) {
             }
             c.x[0] = value ? value : 1;
             c.pc = c.x[30];
+            if (buf[22]) bionic::signal_set_mask_of_current_thread(buf[23]);
+            leave_handler(c);
             break;
         }
     }
@@ -735,7 +940,11 @@ template <typename Call> void watch_stack_around(const Cpu& c, uint64_t target, 
 }
 
 void host_call(Cpu& c, uint64_t target) {
-    if (target == 0) fault(c, 0, "call through a null function pointer");
+    if (target == 0) {
+        // SIGSEGV at address 0, to a handler that may have the guest go on elsewhere.
+        if (bionic::signal_deliver_access_fault(0, 8)) return;
+        fault(c, 0, "call through a null function pointer");
+    }
     if (run_intrinsic(c, target)) return;
     SysvCallFrame f;
     uint64_t gpr[8];
@@ -762,6 +971,12 @@ void host_call(Cpu& c, uint64_t target) {
     const uint64_t lr = c.x[30];
     ThreadState& ts = *t_state;  // host_call runs only under run_guest
     ++ts.stats.host_calls;
+    Landing l;
+    open_landing(ts, l);
+    if (winapk_arm64_setjmp(&l.jump)) {  // a signal handler gave the call up
+        landed(*t_state, *t_state->target);
+        return;
+    }
     if (g_profiling.load(std::memory_order_relaxed)) {
         const uint64_t callbacks0 = ts.callback_ns;
         const uint64_t t0 = now_ns();
@@ -772,6 +987,7 @@ void host_call(Cpu& c, uint64_t target) {
     } else {
         winapk_arm64_call_sysv(reinterpret_cast<const void*>(target), &f);
     }
+    close_landing(ts, l);
     c.x[0] = f.rax;
     c.x[1] = f.rdx;
     c.v[0] = VReg{};
@@ -795,6 +1011,7 @@ void run_guest(ThreadState& ts, uint64_t pc, const uint64_t gpr[8], const uint64
         std::memcpy(reinterpret_cast<void*>(sp), stack_args, 8 * nstack);
     }
     c.sp = sp;
+    const uint64_t outer_entry_sp = std::exchange(ts.entry_sp, sp);
     std::memcpy(c.x, gpr, 8 * sizeof(uint64_t));
     for (int i = 0; i < 8; ++i) {
         c.v[i] = VReg{};
@@ -819,6 +1036,7 @@ void run_guest(ThreadState& ts, uint64_t pc, const uint64_t gpr[8], const uint64
         execute(ts);
     }
     --ts.depth;
+    ts.entry_sp = outer_entry_sp;
     *x0 = c.x[0];
     if (x1) *x1 = c.x[1];
     if (d0) *d0 = c.v[0].d[0];
@@ -1087,7 +1305,7 @@ void* guest_intrinsic(const char* name) {
         const char* name;
         Intrinsic kind;
     } kNames[] = {
-        {"setjmp", kSetjmp}, {"_setjmp", kSetjmp}, {"sigsetjmp", kSigsetjmp},
+        {"setjmp", kSetjmp}, {"_setjmp", kSetjmpNoMask}, {"sigsetjmp", kSigsetjmp},
         {"longjmp", kLongjmp}, {"_longjmp", kLongjmp}, {"siglongjmp", kLongjmp},
         {"strtold", kStrtold}, {"strtold_l", kStrtold},
         {"mallinfo", kMallinfo},
@@ -1153,19 +1371,124 @@ bool current_guest_stack(uint64_t* lo, uint64_t* hi) {
 
 uint64_t guest_return_address() { return t_state && t_state->depth > 0 ? t_state->cpu.x[30] : 0; }
 
+namespace {
+// ts.cpu with every register, when the JIT makes a host call for it.
+void whole_registers(ThreadState& ts, Registers* r) {
+    if (ts.jits_running && ts.jits[ts.jits_running - 1]->depth == ts.depth) ts.jits[ts.jits_running - 1]->sync(ts.cpu);
+    copy_registers(r, ts.cpu);
+}
+}  // namespace
+
 bool interrupted_registers(Registers* r) {
     if (!t_state || t_state->depth == 0) return false;
-    const Cpu& c = t_state->cpu;
-    std::memcpy(r->x, c.x, sizeof r->x);
-    r->sp = c.sp;
-    r->pc = c.x[30];
-    r->nzcv = c.nzcv;
-    r->fpsr = c.fpsr;
-    r->fpcr = c.fpcr;
-    static_assert(sizeof c.v == sizeof r->v, "32 vector registers");
-    std::memcpy(r->v, c.v, sizeof r->v);
+    whole_registers(*t_state, r);
+    r->pc = r->x[30];
     return true;
 }
+
+uint64_t guest_pc() { return t_state ? t_state->cpu.pc : 0; }
+
+FaultPlace fault_place(uint64_t rip, Registers* r) {
+    if (!t_state || t_state->depth == 0) return FaultPlace::kNone;
+    if (jit_access_failed(rip)) return FaultPlace::kAccess;
+    uint64_t lo, hi;
+    const bool translated = aot_function_at(rip, &lo, &hi);
+    whole_registers(*t_state, r);
+    if (translated) r->pc = lo;
+    return translated ? FaultPlace::kTranslated : FaultPlace::kGuest;
+}
+uint64_t access_failed_entry(uint64_t rip) { return jit_access_failed(rip); }
+
+bool in_translated_function(uint64_t rip, uint64_t pc) {
+    uint64_t lo, hi;
+    return aot_function_at(rip, &lo, &hi) && pc >= lo && pc < hi;
+}
+
+bool call_handler(const void* fn, const uint64_t args[3], uint64_t stack_lo, uint64_t stack_hi, uint64_t skip,
+                  Registers* left) {
+    ThreadState& ts = thread_state();
+    HandlerCall h;
+    h.outer = ts.handler;
+    h.depth = ts.depth;
+    h.jits_running = ts.jits_running;
+    h.entry_sp = ts.entry_sp;
+    h.landing = ts.landing;
+    h.sp = ts.cpu.sp;
+    h.left = left;
+    const uint64_t bottom = reinterpret_cast<uint64_t>(ts.stack) + kStackGuard;
+    if (stack_hi) {
+        h.lo = stack_lo;
+        h.hi = stack_hi;
+    } else {
+        const uint64_t sp = ts.depth ? ts.cpu.sp : ts.stack_top;
+        h.lo = bottom;
+        h.hi = sp >= bottom + 2 * skip || sp < bottom ? sp - skip : sp;
+    }
+    if (ts.depth) ts.cpu.sp = h.hi & ~uint64_t{15};
+    ts.handler = &h;
+    uint64_t gpr[8] = {args[0], args[1], args[2]};
+    if (winapk_arm64_setjmp(&h.jump)) {
+        ThreadState& self = *t_state;
+        const HandlerCall& was = *self.handler;
+        self.landing = was.landing;
+        give_up_runs(self, was.depth, was.jits_running, was.entry_sp);
+        self.cpu.sp = was.sp;
+        self.handler = was.outer;
+        *was.left = self.next;
+        return false;
+    }
+    uint64_t x0;
+    run_guest(ts, reinterpret_cast<uint64_t>(fn), gpr, nullptr, nullptr, 0, &x0, nullptr, nullptr);
+    ts.cpu.sp = h.sp;
+    ts.handler = h.outer;
+    return true;
+}
+
+uint64_t prepare_to_go_on(const Registers& r) {
+    ThreadState& ts = *t_state;
+    const auto on_stack = [&](uint64_t sp) {
+        return sp > reinterpret_cast<uint64_t>(ts.stack) && sp <= ts.stack_top + kStackSlack;
+    };
+    // A frame above the innermost run's belongs to an outer one: a jmp_buf from before the host function
+    // that called the guest back.
+    const auto above = [&](uint64_t entry_sp) { return on_stack(r.sp) && on_stack(entry_sp) && r.sp > entry_sp; };
+    Landing* l = ts.landing;
+    if (above(ts.entry_sp)) {
+        while (l && (l->depth == ts.depth || above(l->entry_sp))) l = l->outer;
+    } else if (l && l->depth != ts.depth) {
+        l = nullptr;  // the JIT's code runs, which stops by itself
+    }
+    if (!l) return 0;
+    ts.target = l;
+    ts.next = r;
+    return reinterpret_cast<uint64_t>(&go_on);
+}
+
+bool go_on_here(const Registers& r) {
+    ThreadState& ts = *t_state;
+    if (prepare_to_go_on(r) && ts.target->depth != ts.depth) return false;
+    set_registers(ts.cpu, r);
+    return true;
+}
+
+void go_on() {
+    winapk_arm64_longjmp(&t_state->target->jump);
+}
+
+void engine_step(Cpu& c) {
+    Landing l;
+    open_landing(*t_state, l);
+    if (winapk_arm64_setjmp(&l.jump)) {
+        landed(*t_state, *t_state->target);
+        return;
+    }
+    step(c);
+    close_landing(*t_state, l);
+}
+
+uint32_t engine_translated(AotFn fn, Cpu&) { return run_translated(*t_state, fn); }
+
+void engine_access_fault(Cpu&) { bionic::signal_deliver_access_fault(); }
 
 namespace {
 std::mutex g_entries_lock;
