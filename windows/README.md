@@ -1263,13 +1263,15 @@ to the Linux plain-JVM tests (`test/aospgfx`, `test/aospviews`,
   GDI, and the runtime stops (`error: AOSP graphics`) when the DLL has no
   compositor. A Direct3D 11 device that fails falls back to WARP.
 - What the host has is two host layers at the display's size:
-  under the windows (an EGL window surface's frame, as a texture; as pixels a SurfaceView's `lockCanvas`, an
-  app's native window below its view, a video frame) and over them
-  (`setZOrderOnTop`, a native window on top). `PixelCopy` of a window reads
+  under the windows (an EGL window surface's frame, as a texture; as pixels an
+  app's native window below its view) and over them
+  (a native window on top). A SurfaceView's own frames (`lockCanvas`, a video) are a layer
+  each at the view's rectangle (`winapk_hwui_surface`, `winapk_hwui_surface_places`), over the first or,
+  `setZOrderOnTop`, over the windows, stretched by the GPU. `PixelCopy` of a window reads
   its layer back (`Readback::copySurfaceInto`); `Bitmap.copy(HARDWARE)` is a
   heap bitmap with the pixels (no AHardwareBuffer); a TextureView draws
   through its own layer. `test/surfaces/build.sh` builds the APK that shows
-  all four, each logging a `SURFACES` line.
+  all four, each logging a `SURFACES` line, and `run.sh` checks them and the frame.
 - An app's own GL (a `GLSurfaceView`, native EGL, a `NativeActivity`, an
   `EGL14` thread) is on an ANGLE display of its own (`host/gl/gl_surface.cpp`),
   not the DLL's: ANGLE has one Direct3D 11 device and immediate context per

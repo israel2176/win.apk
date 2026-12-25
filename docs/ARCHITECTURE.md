@@ -697,8 +697,8 @@ magnifier's popup, a drag shadow) is a layer as well, which Win.apk's
 `SurfaceControl` keeps in SurfaceFlinger's tree (parent, position, z, shown, as
 Transactions set them) and `Compositor` draws over its window. A
 window drawn in software (`hardwareAccelerated="false"`) posts its bitmap to
-its layer. What the host has (an EGL window surface's frame, as a texture; as pixels a SurfaceView's
-`lockCanvas`, an app's native window, a video frame) is a host layer under the
+its layer. What the host has (an EGL window surface's frame, as a texture; as pixels an app's native
+window; a SurfaceView's `lockCanvas` or video frames, each at its view's rectangle) is a layer under the
 windows, seen through the hole a SurfaceView punches (from `draw`, or from
 `dispatchDraw` when the view will not draw and has no background, as AOSP's
 does), or over them for

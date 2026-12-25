@@ -31,6 +31,7 @@
 #include <string>
 #include <cstdarg>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -395,6 +396,17 @@ struct HostLayer {
 };
 std::mutex g_host_lock;
 HostLayer g_host_below, g_host_above;
+std::map<int, HostLayer> g_surfaces;  // the SurfaceViews' frames, by key
+std::vector<WinApkHwuiPlace> g_surface_places;
+std::vector<GLuint> g_surface_textures;  // of dropped surfaces, for the render thread to delete
+
+// g_host_lock held.
+bool surface_shown() {
+    for (const WinApkHwuiPlace& p : g_surface_places) {
+        if (g_surfaces.count(p.key)) return true;
+    }
+    return false;
+}
 
 // The app's GL frames on the GPU (hwui_host_api.h, winapk_hwui_shared_open): another device's
 // textures, opened here as pbuffers. A queue of buffers as BufferQueue keeps them: the one on show, the
@@ -683,7 +695,8 @@ void compose_now() {
         for (const Placed& p : scene) drawn |= p.layer->has_frame.load();
         {
             std::lock_guard<std::mutex> hold(g_host_lock);
-            drawn |= (g_host_below.w > 0 && g_host_below.h > 0) || (g_host_above.w > 0 && g_host_above.h > 0);
+            drawn |= (g_host_below.w > 0 && g_host_below.h > 0) || (g_host_above.w > 0 && g_host_above.h > 0) ||
+                     surface_shown();
         }
         if (!drawn) return;
         shown_once = true;
@@ -779,7 +792,37 @@ void compose_now() {
         draw_tex(lay.x, lay.y, lay.w, lay.h, cw, ch, true, 1.0f);
         if (opaque) glEnable(GL_BLEND);
     };
+    // The SurfaceViews' frames, each stretched over its view by the GPU, as SurfaceFlinger does.
+    auto draw_surfaces = [&](bool above) {
+        std::lock_guard<std::mutex> hold(g_host_lock);
+        glDisable(GL_BLEND);
+        for (const WinApkHwuiPlace& p : g_surface_places) {
+            auto it = g_surfaces.find(p.key);
+            if ((p.above != 0) != above || it == g_surfaces.end() || p.w <= 0 || p.h <= 0) continue;
+            HostLayer& l = it->second;
+            if (l.dirty) {
+                upload(&l.tex, l.px.data(), l.w, l.h, true);
+                l.dirty = false;
+            }
+            glBindTexture(GL_TEXTURE_2D, l.tex);
+            // Both edges rounded, so that neighbours stay neighbours; cut at the display's edge.
+            const int x0 = lay.x + static_cast<int>(std::lround(p.x * sx));
+            const int y0 = lay.y + static_cast<int>(std::lround(p.y * sy));
+            const int x1 = lay.x + static_cast<int>(std::lround((p.x + p.w) * sx));
+            const int y1 = lay.y + static_cast<int>(std::lround((p.y + p.h) * sy));
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(lay.x, g_gl.flip_y ? lay.y : ch - lay.y - lay.h, lay.w, lay.h);
+            draw_tex(x0, y0, x1 - x0, y1 - y0, cw, ch, true, 1.0f);
+            glDisable(GL_SCISSOR_TEST);
+        }
+        glEnable(GL_BLEND);
+        if (!g_surface_textures.empty()) {
+            glDeleteTextures(static_cast<GLsizei>(g_surface_textures.size()), g_surface_textures.data());
+            g_surface_textures.clear();
+        }
+    };
     draw_host(g_host_below, true);
+    draw_surfaces(false);
     for (Placed& p : scene) {
         Layer* l = p.layer;
         if (p.dim > 0) draw_color(lay.x, lay.y, lay.w, lay.h, cw, ch, 0, 0, 0, p.dim / 255.0f);
@@ -808,6 +851,7 @@ void compose_now() {
             eglReleaseTexImage(d, l->pbuffer, EGL_BACK_BUFFER);
         }
     }
+    draw_surfaces(true);
     draw_host(g_host_above, false);  // straight alpha 0 or 255: the same premultiplied
     {
         std::lock_guard<std::mutex> hold(g_host_lock);
@@ -1182,6 +1226,34 @@ static void set_host_layer(HostLayer& l, const uint32_t* argb, int w, int h) {
 
 void winapk_hwui_host_layer(const uint32_t* argb, int w, int h) { set_host_layer(g_host_below, argb, w, h); }
 void winapk_hwui_host_layer_above(const uint32_t* argb, int w, int h) { set_host_layer(g_host_above, argb, w, h); }
+
+void winapk_hwui_surface(int key, const uint32_t* argb, int w, int h) {
+    std::lock_guard<std::mutex> hold(g_host_lock);
+    if (!argb || w <= 0 || h <= 0) {
+        auto it = g_surfaces.find(key);
+        if (it == g_surfaces.end()) return;
+        if (it->second.tex) g_surface_textures.push_back(it->second.tex);
+        g_surfaces.erase(it);
+        return;
+    }
+    HostLayer& l = g_surfaces[key];
+    l.px.assign(argb, argb + static_cast<size_t>(w) * h);
+    l.w = w;
+    l.h = h;
+    l.dirty = true;
+    if (RenderThread::hasInstance()) request_compose();
+}
+
+void winapk_hwui_surface_places(const WinApkHwuiPlace* places, int count) {
+    std::lock_guard<std::mutex> hold(g_host_lock);
+    const size_t n = places && count > 0 ? static_cast<size_t>(count) : 0;
+    if (n == g_surface_places.size() &&
+        (n == 0 || std::memcmp(places, g_surface_places.data(), n * sizeof(WinApkHwuiPlace)) == 0)) {
+        return;
+    }
+    g_surface_places.assign(places, places + n);
+    if (RenderThread::hasInstance()) request_compose();
+}
 
 int winapk_hwui_shared_open(void* const* handles, int count, int w, int h, int config_id) {
     if (!handles || count <= 0 || count > Shared::kMax || w <= 0 || h <= 0) return 0;

@@ -24,6 +24,8 @@ namespace {
 using attach_t = void (*)(const WinApkHwuiHost*);
 using recompose_t = void (*)();
 using host_layer_t = void (*)(const uint32_t*, int, int);
+using surface_t = void (*)(int, const uint32_t*, int, int);
+using surface_places_t = void (*)(const WinApkHwuiPlace*, int);
 using shared_open_t = int (*)(void* const*, int, int, int, int);
 using shared_close_t = void (*)(int);
 using shared_dequeue_t = int (*)(int);
@@ -35,6 +37,8 @@ std::atomic<bool> g_active{false};
 recompose_t g_recompose = nullptr;
 host_layer_t g_host_layer = nullptr;
 host_layer_t g_host_layer_above = nullptr;
+surface_t g_surface = nullptr;
+surface_places_t g_surface_places = nullptr;
 shared_open_t g_shared_open = nullptr;
 shared_close_t g_shared_close = nullptr;
 shared_dequeue_t g_shared_dequeue = nullptr;
@@ -71,7 +75,9 @@ bool hwui_attach() {
     g_shared_close = reinterpret_cast<shared_close_t>(GetProcAddress(dll, "winapk_hwui_shared_close"));
     g_shared_dequeue = reinterpret_cast<shared_dequeue_t>(GetProcAddress(dll, "winapk_hwui_shared_dequeue"));
     g_shared_queue = reinterpret_cast<shared_queue_t>(GetProcAddress(dll, "winapk_hwui_shared_queue"));
-    if (!g_shared_close || !g_shared_dequeue || !g_shared_queue) return false;
+    g_surface = reinterpret_cast<surface_t>(GetProcAddress(dll, "winapk_hwui_surface"));
+    g_surface_places = reinterpret_cast<surface_places_t>(GetProcAddress(dll, "winapk_hwui_surface_places"));
+    if (!g_surface || !g_surface_places || !g_shared_close || !g_shared_dequeue || !g_shared_queue) return false;
     if (refresh) {
         DEVMODEW mode{};
         mode.dmSize = sizeof mode;
@@ -96,6 +102,14 @@ void hwui_host_layer(const uint32_t* argb, int w, int h) {
 
 void hwui_host_layer_above(const uint32_t* argb, int w, int h) {
     if (g_active && g_host_layer_above) g_host_layer_above(argb, w, h);
+}
+
+void hwui_surface(int key, const uint32_t* argb, int w, int h) {
+    if (g_active) g_surface(key, argb, w, h);
+}
+
+void hwui_surface_places(const WinApkHwuiPlace* places, int count) {
+    if (g_active) g_surface_places(places, count);
 }
 
 int hwui_shared_open(void* const* handles, int count, int w, int h, int config_id) {
