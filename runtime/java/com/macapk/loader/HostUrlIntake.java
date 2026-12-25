@@ -719,6 +719,14 @@ public final class HostUrlIntake {
         urls.addAll(takeHandedOver(sHandoffDir, System.currentTimeMillis(), HANDOFF_TTL_MS));
         for (String u : urls) {
             if (u == null || u.isEmpty()) continue;
+            if (ShortcutStore.isShortcutUrl(u)) {
+                // An entry of the app's jump list: a shortcut's intents, not a link.
+                for (Intent s : ShortcutStore.intentsFor(u, sOwnPkg, sPm)) {
+                    s.setExtrasClassLoader(ActivityHost.macapkAppClassLoader());
+                    out.add(s);
+                }
+                continue;
+            }
             Intent in = resolveOwn(hostIntentFor(u, sOwnPkg, true), sOwnPkg, sPm);
             if (in == null) {
                 String named = intentUriPackage(u);

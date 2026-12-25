@@ -253,6 +253,7 @@ public class AospAppRewrite {
             {"android/content/pm/IPackageManager", PKG + "PackageService"},
             {"android/app/slice/ISliceManager", PKG + "SliceService"},
             {"android/safetycenter/ISafetyCenterManager", PKG + "SafetyCenterService"},
+            {"android/content/pm/IShortcutService", PKG + "ShortcutService"},
             {"android/speech/tts/ITextToSpeechManager", PKG + "TextToSpeechManagerService"},
     };
 

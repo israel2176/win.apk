@@ -98,6 +98,8 @@ public final class AospApp {
                 new SafetyCenterService());
         Services.register(Context.TEXT_TO_SPEECH_MANAGER_SERVICE, android.speech.tts.ITextToSpeechManager.class,
                 new TextToSpeechManagerService());
+        Services.register(Context.SHORTCUT_SERVICE, android.content.pm.IShortcutService.class,
+                new ShortcutService(this, new Handler(system.getLooper())));
     }
 
     /** PackageManager.resolveActivity, as ActivityTaskManagerService resolves a start through

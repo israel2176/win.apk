@@ -3757,20 +3757,7 @@ WINAPK_GUEST_ABI char* g_ctermid(char* buf) {
 // CPU_ALLOC and CPU_FREE: a set of `count` CPUs, in 64-bit words.
 WINAPK_GUEST_ABI void* g_sched_cpualloc(size_t count) { return std::malloc(((count + 63) / 64) * 8); }
 WINAPK_GUEST_ABI void g_sched_cpufree(void* set) { std::free(set); }
-// syslog(3): not written anywhere (Bionic's goes to logcat; an app's own lines reach the log through liblog).
 WINAPK_GUEST_ABI void g_void0() {}
-// vsyslog is its own function, not g_void0: the arm64 bridge converts the va_list of a function it knows by
-// address, and with vsyslog on g_void0 it read every no-op call's third argument as one (openlog("libc++abi",
-// 0, 0) in libc++abi's abort path: a read of 0x18, a crash in the host instead of the abort).
-WINAPK_GUEST_ABI void g_vsyslog(int, const char*, void*) {}
-// setlogmask, as Bionic keeps it: the mask of priorities syslog logs, 0xff at first; 0 only asks.
-// (syslog itself writes nothing here yet.)
-WINAPK_GUEST_ABI int g_setlogmask(int new_mask) {
-    static std::atomic<int> mask{0xff};
-    const int old = mask.load();
-    if (new_mask != 0) mask.store(new_mask);
-    return old;
-}
 WINAPK_GUEST_ABI void g_android_set_abort_message(const char* message) { set_abort_message(message); }
 // The real-time signals an app may use: Bionic keeps the first nine for itself (32 to 40, AOSP 14's
 // reserved_signals.h; signal.cpp's apply_libc_mask).
@@ -3932,11 +3919,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("mincore", g_mincore),
     WINAPK_SHIM("__libc_current_sigrtmin", g_sigrtmin),
     WINAPK_SHIM("__libc_current_sigrtmax", g_sigrtmax),
-    WINAPK_SHIM("openlog", g_void0),
-    WINAPK_SHIM("closelog", g_void0),
-    WINAPK_SHIM("syslog", g_void0),
-    WINAPK_SHIM("vsyslog", g_vsyslog),
-    WINAPK_SHIM("setlogmask", g_setlogmask),
     WINAPK_SHIM("android_set_abort_message", g_android_set_abort_message),
     WINAPK_SHIM("tsearch", g_tsearch),
     WINAPK_SHIM("hcreate", g_hcreate),
@@ -4404,6 +4386,8 @@ char** guest_environ() {
     std::lock_guard<std::mutex> hold(g_env_lock);
     return g_environ;
 }
+
+const char* program_name() { return g_progname_var; }
 
 void say_once(std::atomic<bool>& said, const char* call, const char* what) {
     if (said.exchange(true)) return;

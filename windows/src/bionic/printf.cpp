@@ -17,6 +17,7 @@
 
 #include "winapk/abi_thunk.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -439,6 +440,21 @@ WINAPK_GUEST_ABI int g_android_log_vprint(int prio, const char* tag, const char*
     return 1;
 }
 
+// syslog(3), Bionic's: a line of the log under openlog's tag, else the program's name, its priority one of the
+// log's.
+std::atomic<const char*> g_syslog_tag{nullptr};
+std::atomic<int> g_syslog_mask{0xff};
+WINAPK_GUEST_ABI void g_openlog(const char* tag, int, int) { g_syslog_tag = tag; }
+WINAPK_GUEST_ABI void g_closelog() { g_syslog_tag = nullptr; }
+WINAPK_GUEST_ABI int g_setlogmask(int mask) { return mask != 0 ? g_syslog_mask.exchange(mask) : g_syslog_mask.load(); }
+WINAPK_GUEST_ABI void g_vsyslog(int priority, const char* fmt, SysVVaList* va) {
+    priority &= 7;
+    if (!(g_syslog_mask & 1 << priority)) return;
+    const char* tag = g_syslog_tag;
+    const int log = priority <= 3 ? 6 : priority == 4 ? 5 : priority <= 6 ? 4 : 3;
+    log_line(log, tag ? tag : program_name(), format_string(fmt, va).c_str());
+}
+
 // ---- the variadic forms: make_sysv_variadic_entry hands over the va_list -----
 WINAPK_GUEST_ABI int h_printf(const char* fmt, SysVVaList* va) { return g_vprintf(fmt, va); }
 WINAPK_GUEST_ABI int h_sscanf(const char* in, const char* fmt, SysVVaList* va) { return scan(in, fmt, va); }
@@ -465,6 +481,7 @@ WINAPK_GUEST_ABI int h_snprintf_chk(char* b, size_t n, int fl, size_t dn, const 
 WINAPK_GUEST_ABI int h_android_log_print(int prio, const char* tag, const char* fmt, SysVVaList* va) {
     return g_android_log_vprint(prio, tag, fmt, va);
 }
+WINAPK_GUEST_ABI void h_syslog(int priority, const char* fmt, SysVVaList* va) { g_vsyslog(priority, fmt, va); }
 // The forms that name a log buffer (main, radio, events, system, crash): one log here. Missing,
 // they answered 0 and the line was lost; Unity and the Facebook apps log through them.
 WINAPK_GUEST_ABI int g_android_log_buf_write(int, int prio, const char* tag, const char* text) {
@@ -522,6 +539,11 @@ ShimTable printf_symbols() {
             {"wprintf", variadic(1, &h_wprintf)},
             {"__sprintf_chk", variadic(4, &h_sprintf_chk)},
             {"__snprintf_chk", variadic(5, &h_snprintf_chk)},
+            WINAPK_SHIM("openlog", g_openlog),
+            WINAPK_SHIM("closelog", g_closelog),
+            WINAPK_SHIM("setlogmask", g_setlogmask),
+            WINAPK_SHIM("vsyslog", g_vsyslog),
+            {"syslog", variadic(2, &h_syslog)},
             {"__android_log_print", variadic(3, &h_android_log_print)},
             WINAPK_SHIM("__android_log_buf_write", g_android_log_buf_write),
             {"__android_log_buf_print", variadic(4, &h_android_log_buf_print)},

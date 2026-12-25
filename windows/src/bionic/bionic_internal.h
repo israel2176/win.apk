@@ -349,6 +349,7 @@ void say_once(std::atomic<bool>& said, const char* call, const char* what);
 
 // Writes a guest log line the way liblog does: "<prio letter>/<tag>: <text>".
 void log_line(int prio, const char* tag, const char* text);
+const char* program_name();  // getprogname's
 
 // android_set_abort_message: the first message is kept (as Bionic keeps it for the tombstone), and abort()'s
 // line in the app's log carries it: libc++abi's "terminating due to uncaught exception of type ..." is one.

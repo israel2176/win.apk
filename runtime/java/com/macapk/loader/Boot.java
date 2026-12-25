@@ -2024,6 +2024,7 @@ public final class Boot {
             NativeLog.w(TAG, "another app's start waiting at start was unreadable (" + t + "); launching normally");
         }
         try {
+            ShortcutStore.setBootResources(resources);
             Intent url = HostUrlIntake.bootTakeRoot(manifest.packageName, pm);
             if (first == null && url != null) {
                 first = url;

@@ -1818,6 +1818,7 @@ void prepare_host_url_queue(JNIEnv* env) {
 }
 
 void set_library_apk(const std::wstring& apk) { g_library_apk = apk; }
+const std::wstring& library_apk() { return g_library_apk; }
 
 void queue_host_url(JNIEnv* env, const std::wstring& url) {
     jclass cls = nullptr;

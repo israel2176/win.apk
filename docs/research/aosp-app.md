@@ -246,6 +246,10 @@ closure of what they name that Win.apk lacks, bounded to AOSP's plumbing
 - `TextToSpeechManagerService` (`ITextToSpeechManager`, "texttospeech"): binds the
   engine an app's `TextToSpeech` asks for; Windows' voices are one
   (`com.macapk.loader.HostSpeechService`).
+- `ShortcutService` (`IShortcutService`, "shortcut"): what AOSP's `ShortcutManager`
+  asks, under system_server's rules (declared ones immutable, 15 per activity,
+  consecutive ranks); `com.macapk.loader.ShortcutStore` keeps them and makes them
+  the app's jump list. Pinning is refused.
 - `SafetyCenterService` (`ISafetyCenterManager`, "safety_center"): what AOSP's
   `SafetyCenterManager` asks, answered as a phone whose config disables Safety
   Center: `isSafetyCenterEnabled` false, a source's data dropped, nothing to

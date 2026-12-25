@@ -1343,12 +1343,8 @@ public abstract class Context {
                 result = new android.hardware.fingerprint.FingerprintManager();
                 break;
             case SHORTCUT_SERVICE:
-                // Wikipedia's onCreate does
-                // `getSystemService(ShortcutManager.class).getDynamicShortcuts()`;
-                // a null service NPEs. The ShortcutManager impl already
-                // returns empty lists (no launcher shortcuts on macOS),
-                // so wiring it is the honest "pinning unsupported" result.
-                result = new android.content.pm.ShortcutManager();
+                // AOSP's, over the in-process IShortcutService (windows/java/aosp_app ShortcutService).
+                result = new android.content.pm.ShortcutManager(this);
                 break;
             case APPWIDGET_SERVICE:
                 // AOSP registers AppWidgetManager under Context.APPWIDGET_SERVICE

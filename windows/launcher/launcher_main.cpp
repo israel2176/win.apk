@@ -1372,11 +1372,20 @@ void make_app_shortcuts(const App& app, bool desktop) {
     }
 }
 
+// The app's shortcuts in the menu of its taskbar button and Start entry (host/native_shortcuts.cpp).
+void remove_jump_list(const std::wstring& name) {
+    ICustomDestinationList* list = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_DestinationList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&list)))) return;
+    list->DeleteList(app_user_model_id(name).c_str());
+    list->Release();
+}
+
 void remove_app_shortcuts(const App& app) {
     std::error_code ec;
     const std::wstring file = file_name_safe(app.label) + L".lnk";
     fs::remove(start_menu_apps() / file, ec);
     fs::remove(known_folder(FOLDERID_Desktop) / file, ec);
+    remove_jump_list(app.name);
 }
 
 // Shortcuts written by an older launcher lack the AppUserModelID, without which
@@ -5698,6 +5707,9 @@ bool clear_storage(const App& a, const std::string& pkg) {
         }
     }
     empty_folders(winapk::launcher::data_folders(data_dir() / L"android", a.name, pkg, false));
+    std::error_code ec;
+    fs::remove(app_dir(a.name) / L"shortcuts.parcel", ec);  // the shortcuts it published (ShortcutStore.java)
+    remove_jump_list(a.name);
     appops_reset_runtime(pkg);
     if (saved_sizes(a.name, pkg).data > 0) {
         info(fmt(L"Not everything {0} saved could be deleted: a file of it is in use. Try again in a moment.",
@@ -7108,6 +7120,7 @@ int remove_shortcuts_main() {
         ec.clear();
     }
     fs::remove(start_menu_apps(), ec);  // when empty
+    for (const App& app : library()) remove_jump_list(app.name);
     winapk::url_schemes::take_away(L"");  // the apps' URL schemes, for the same reason
     SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, known_folder(FOLDERID_Desktop).c_str(), nullptr);
     return 0;
