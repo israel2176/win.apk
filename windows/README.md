@@ -4731,6 +4731,8 @@ every such change is listed here:
   - `android/net/ConnectivityManager.java`: `requestNetwork` and `registerNetworkCallback` with a `PendingIntent` send
     it when a network is there, with `EXTRA_NETWORK` and `EXTRA_NETWORK_REQUEST`; `NetworkRequest.java` is Parcelable.
   - `android/hardware/SensorManager.java`: `requestTriggerSensor` refuses what is no one-shot sensor, as AOSP's does.
+- `runtime/java/com/macapk/loader/Boot.java`: the system fonts are made on a thread of their own beside the manifest and
+  the resources (`docs/research/startup-cds.md`).
 
 ## License
 
