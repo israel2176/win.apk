@@ -42,8 +42,9 @@ BUDGETS = [
     ("ARM translation's compiler (clang/)", ["clang/"], 250),
     # 120 until November 2026; 24 MB less since (the API-36 table and the framework's shadowed classes),
     # and 7.5 MB less again (about 7.4 MB under LZMA) with Win.apk's Java2D graphics gone from
-    # android-framework.jar (its classes, and the fonts it bundled: 6.9 MB of the jar).
-    ("Win.apk itself (the rest, bin/tools/ included)", None, 92),
+    # android-framework.jar (its classes, and the fonts it bundled: 6.9 MB of the jar). 92 until the shim had
+    # the rest of the NDK's libc (about 190 functions) and its timers, which took it just past that.
+    ("Win.apk itself (the rest, bin/tools/ included)", None, 93),
 ]
 TOTAL_BUDGET = 574       # the installed folder (572 until AOSP's app layer, +1.3 MB)
 INSTALLER_BUDGET = 160   # Win.apk-Setup.exe (158 until AOSP's app layer, +1.25 MB)

@@ -53,7 +53,7 @@ the existing design; "feature" and "structural" start as an issue.
 | # | Gap | Evidence | Impact | Layer | Kind |
 |---|---|---|---|---|---|
 | 1 | No measurement past the first screen: no conformance number for the shim, JNI, the framework or GLES | Zero stub hits in 102 logs while 483 libc symbols are absent; every gap below was found by reading code or by a user's crash | all | all | structural (section 3) |
-| 2 | Signals are recorded, never delivered (`src/bionic/signal.cpp`); timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
+| 2 | (Since done, but for handlers in arm64 libraries: `src/bionic/signal.cpp`, `timers.cpp`.) Signals are recorded, never delivered; timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
 | 3 | `fork`/`vfork`/`clone` fail with ENOSYS; no ptys | `fork` 10 apps, `execvp` 7, `waitpid` 9, `popen` 5, `system` 6; Terminal draws blank; [#117](https://github.com/israel2176/win.apk/issues/117) | 10 | shim | feature |
 | 4 | `swprintf` missing: the stub returns 0, which says "wrote nothing" and leaves the buffer as it was | 18 apps (every statically linked libc++: `std::to_wstring`) | 18, rarely called | shim | fix |
 | 5 | `symlink` fails with EPERM | 11 apps | 11 | shim | feature |
@@ -460,9 +460,9 @@ themselves. By Bionic's suite:
 | `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `pathconf`, `brk`, `sysconf(_SC_ARG_MAX)` |
 | Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `glob` and `nftw` (not there), `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
-| `signal` | 34 | `sigqueue`, `sigaltstack`, `sigsuspend`, real-time signals (#391) |
+| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (#391) |
 | `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |
-| `time` | 26 | POSIX timers, which are created and never fire; `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (below) |
+| `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (below) |
 | `stdlib` | 22 | pseudo-terminals, `system`, `realpath` (below) |
 | `netdb` | 19 | `gethostbyaddr`, `gethostent`, the host names of loopback |
 | `math_h` (twice, the second with long double) | 12 | a result one unit in the last place off |

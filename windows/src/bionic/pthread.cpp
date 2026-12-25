@@ -520,6 +520,7 @@ struct Thread {
     char name[16] = {};               // its name, as Linux keeps it: 15 characters
     bool guest_created = false;
     size_t stack_size = 0;  // what pthread_create was asked for
+    uint64_t sigmask = 0;   // the signals its creator blocked, which it starts blocking too
     void* arm64_stack = nullptr;  // an arm64 start routine's guest stack, until the thread takes it
 };
 
@@ -643,6 +644,7 @@ DWORD WINAPI thread_main(void* p) {
     link_thread(t);
     commit_guest_stack_for_current_thread();  // the stack a Linux thread would have mapped
     signal_altstack_for_current_thread();     // and its alternate signal stack, as Bionic's
+    signal_set_mask_of_current_thread(t->sigmask);
     arm64::set_stack_request(t->stack_size, t->arm64_stack);  // an arm64 start routine runs on a guest stack of its own
     finish_thread(t, t->start(t->arg));
 }
@@ -718,6 +720,7 @@ WINAPK_GUEST_ABI int g_create(Thread** out, const GuestAttr* attr, GuestStart st
     t->arg = arg;
     t->guest_created = true;
     t->detached = attr && (attr->flags & kAttrDetached);
+    t->sigmask = signal_mask_of_current_thread();
     std::strcpy(t->name, self_record()->name);  // a thread starts with its creator's name
     const size_t stack = attr && attr->stack_size ? attr->stack_size : kDefaultStack;
     t->stack_size = stack;
@@ -1157,6 +1160,19 @@ uint32_t thread_id_of(const void* pthread) {
 }
 
 ShimTable pthread_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
+
+int start_guest_thread(void* (WINAPK_GUEST_ABI* start)(void*), void* arg, const void* attr, const char* name,
+                       uint32_t* tid) {
+    GuestAttr a;
+    g_attr_init(&a);
+    if (attr) a = *static_cast<const GuestAttr*>(attr);
+    a.flags &= ~kAttrDetached;  // until its record has been read here
+    Thread* t = nullptr;
+    if (const int err = g_create(&t, &a, start, arg)) return err;
+    g_setname_np(t, name);
+    *tid = t->tid;
+    return g_detach(t);
+}
 
 }  // namespace winapk::bionic
 
