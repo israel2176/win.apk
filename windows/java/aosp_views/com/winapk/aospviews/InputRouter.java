@@ -173,6 +173,10 @@ final class InputRouter {
         windowsChanged();
         AospWindows.Win f = focused();
         if (f == null) return false;
+        if (OnScreenKeyboard.shown()) {
+            android.view.View v = focusedView();
+            if (OnScreenKeyboard.back(ev, v != null ? v.getRootView() : null)) return true;
+        }
         deliver(f, ev);
         return true;
     }
