@@ -87,7 +87,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: thirdparty/aosp-hwui/src
-          key: aosp-hwui-src-${{ hashFiles('windows/hwui_build/fetch.sh') }}
+          key: aosp-hwui-src-${{ hashFiles('windows/hwui_build/fetch.sh', 'windows/hwui_build/patch_src.py') }}
       - name: Build the graphics DLL
         run: |
           windows/hwui_build/fetch.sh "$PWD/thirdparty/aosp-hwui"
