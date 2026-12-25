@@ -5,7 +5,9 @@
 // An app's native code calls System V, this DLL is Microsoft x64: the entries below are the boundary. The two
 // functions that read an app's descriptor or asset are the host's (host/ndk_image_decoder.cpp), which has both.
 
-#include "imagedecoder.cpp"  // AOSP's, so that createFromStream is in reach
+// AOSP's, so that createFromStream is in reach; by its directory, as Windows takes HWUI's ImageDecoder.cpp for the
+// same name.
+#include "../graphics_jni/imagedecoder.cpp"
 
 #include <android/graphics/bitmap.h>
 #include <SkData.h>
