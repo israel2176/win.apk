@@ -2242,7 +2242,7 @@ WINAPK_M1(sqrt) WINAPK_M1(cbrt) WINAPK_M1(sin) WINAPK_M1(cos) WINAPK_M1(tan) WIN
 WINAPK_M1(atan) WINAPK_M1(sinh) WINAPK_M1(cosh) WINAPK_M1(tanh) WINAPK_M1(asinh) WINAPK_M1(acosh) WINAPK_M1(atanh)
 WINAPK_M1(exp) WINAPK_M1(exp2) WINAPK_M1(expm1) WINAPK_M1(log) WINAPK_M1(log2) WINAPK_M1(log10) WINAPK_M1(log1p)
 WINAPK_M1(fabs) WINAPK_M1(floor) WINAPK_M1(ceil) WINAPK_M1(round) WINAPK_M1(trunc) WINAPK_M1(rint)
-WINAPK_M1(nearbyint) WINAPK_M1(erf) WINAPK_M1(erfc) WINAPK_M1(tgamma) WINAPK_M1(lgamma) WINAPK_M1(logb)
+WINAPK_M1(nearbyint) WINAPK_M1(erf) WINAPK_M1(erfc) WINAPK_M1(tgamma) WINAPK_M1(logb)
 WINAPK_M2(pow) WINAPK_M2(atan2) WINAPK_M2(fmod) WINAPK_M2(hypot) WINAPK_M2(fmin) WINAPK_M2(fmax) WINAPK_M2(copysign)
 WINAPK_M2(remainder) WINAPK_M2(fdim) WINAPK_M2(nextafter)
 #undef WINAPK_M1
@@ -2477,8 +2477,12 @@ WINAPK_GUEST_ABI double m_lgamma_r(double x, int* sign) {
     return r;
 }
 WINAPK_GUEST_ABI float m_lgammaf_r(float x, int* sign) { return static_cast<float>(m_lgamma_r(x, sign)); }
-WINAPK_GUEST_ABI double m_gamma(double x) { return std::lgamma(x); }
-WINAPK_GUEST_ABI float m_gammaf(float x) { return std::lgamma(x); }
+// The forms without a sign of their own leave it in signgam, a variable of libm's.
+int g_signgam = 0;
+WINAPK_GUEST_ABI double m_lgamma(double x) { return m_lgamma_r(x, &g_signgam); }
+WINAPK_GUEST_ABI float m_lgammaf(float x) { return m_lgammaf_r(x, &g_signgam); }
+WINAPK_GUEST_ABI double m_gamma(double x) { return m_lgamma(x); }
+WINAPK_GUEST_ABI float m_gammaf(float x) { return m_lgammaf(x); }
 WINAPK_GUEST_ABI double m_j0(double x) { return _j0(x); }
 WINAPK_GUEST_ABI double m_j1(double x) { return _j1(x); }
 WINAPK_GUEST_ABI double m_jn(int n, double x) { return _jn(n, x); }
@@ -2711,6 +2715,17 @@ WINAPK_GUEST_ABI GuestQuad c_cargl(Cl z) { return ld_to_quad(std::arg(host_compl
 // span 1..99. ffmpeg and Hermes size thread priorities from these; the stub's
 // 0 for both ends made the range empty.
 WINAPK_GUEST_ABI int g_sched_getscheduler(int) { return 0; }
+// An app may ask for the ordinary policies (SCHED_OTHER, SCHED_BATCH, SCHED_IDLE), at their one
+// priority, 0; the real-time ones are not an app's to have.
+WINAPK_GUEST_ABI int g_sched_setscheduler(int, int policy, const int* priority) {
+    const bool real_time = policy == 1 || policy == 2;
+    const bool ordinary = policy == 0 || policy == 3 || policy == 5;
+    if (!priority || (!ordinary && !real_time) || (real_time ? *priority < 1 || *priority > 99 : *priority != 0)) {
+        return *guest_errno() = kEINVAL, -1;
+    }
+    return real_time ? (*guest_errno() = kEPERM, -1) : 0;
+}
+WINAPK_GUEST_ABI int g_sched_setparam(int pid, const int* priority) { return g_sched_setscheduler(pid, 0, priority); }
 WINAPK_GUEST_ABI int g_sched_get_priority_min(int policy) { return policy == 1 || policy == 2 ? 1 : 0; }
 WINAPK_GUEST_ABI int g_sched_get_priority_max(int policy) { return policy == 1 || policy == 2 ? 99 : 0; }
 
@@ -3934,6 +3949,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("twalk", g_twalk),
     WINAPK_SHIM("tdestroy", g_tdestroy),
     WINAPK_SHIM("sched_getscheduler", g_sched_getscheduler),
+    WINAPK_SHIM("sched_setscheduler", g_sched_setscheduler),
+    WINAPK_SHIM("sched_setparam", g_sched_setparam),
     WINAPK_SHIM("sched_get_priority_min", g_sched_get_priority_min),
     WINAPK_SHIM("sched_get_priority_max", g_sched_get_priority_max),
     WINAPK_SHIM("getpwuid_r", g_getpwuid_r),
@@ -3975,6 +3992,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("gmtime", g_gmtime),
     WINAPK_SHIM("localtime", g_localtime),
     WINAPK_SHIM("mktime", g_mktime),
+    WINAPK_SHIM("timelocal", g_mktime),
     WINAPK_SHIM("timegm", g_timegm),
     WINAPK_SHIM("strftime", g_strftime),
     WINAPK_SHIM("tzset", g_tzset),
@@ -4129,7 +4147,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("_exit", g__exit),
     WINAPK_SHIM("__libc_init", g___libc_init),
     WINAPK_SHIM("_Exit", g__exit),
-    WINAPK_SHIM("quick_exit", g__exit),  // returned to its caller, which the compiler knows it never does
     WINAPK_SHIM("atexit", g_atexit),
     M(sqrt), M(cbrt), M(sin), M(cos), M(tan), M(asin), M(acos), M(atan), M(sinh), M(cosh), M(tanh), M(asinh),
     M(acosh), M(atanh), M(exp), M(exp2), M(expm1), M(log), M(log2), M(log10), M(log1p), M(fabs), M(floor),
@@ -4230,6 +4247,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("isnormall", m_isnormall),
     WINAPK_SHIM("lgamma_r", m_lgamma_r),
     WINAPK_SHIM("lgammaf_r", m_lgammaf_r),
+    {"signgam", &g_signgam},
     WINAPK_SHIM("gamma", m_gamma),
     WINAPK_SHIM("gammaf", m_gammaf),
     WINAPK_SHIM("j0", m_j0),

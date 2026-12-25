@@ -77,6 +77,9 @@ the existing design; "feature" and "structural" start as an issue.
 
 ### The shim in numbers
 
+(As surveyed, before the steps below; what the shim has now is the Symbols number of
+section 3, in every pull request's summary.)
+
 | Library | Public x86_64 symbols (AOSP 14) | In the shim | Imported by the corpus | Of those, missing |
 |---|---:|---:|---:|---:|
 | `libc.so` | 1,424 | 941 (66.1%) | 609 | 33 (94.6% covered) |
@@ -155,7 +158,7 @@ that passed at the PR's base and fails at its head fails the job.
 
 | Number | Definition | How | Where |
 |---|---|---|---|
-| **Symbols** | Public x86_64 symbols of `libc`, `libm`, `libdl` at `android-14.0.0_r1` the shim has; and the share of the corpus's imports it has | The three map files, pinned in the repository, against `winapk-runtime.exe`'s tables. Today: 66.1% / 55.2% / 66.7%; imports 94.6% / 100% / 100% | Ubuntu, after the Windows build, seconds |
+| **Symbols** | Public x86_64 symbols of `libc`, `libm`, `libdl` at `android-14.0.0_r1` the shim has; and the share of the corpus's imports it has | The three map files, which `windows/test/bionictests/build.sh` takes with Bionic's tests, each name asked of the shim and the linker (`winapk-bionic-test --names`, `bionictests/symbols.py`; `missing.txt` beside it is what is known to be missing, and a name missing that is not there fails the step). 88.6% / 100% / 66.7% (December 2026); surveyed at 66.1% / 55.2% / 66.7%, imports 94.6% / 100% / 100% | Windows, before Bionic's tests, seconds; informational |
 | **Bionic** | Tests of `CtsBionicTestCases` that pass, of those that pass on a device | The test program under `winapk-runtime --exec ... --no_isolate --gtest_filter=<suite>.*`, one process per suite so that a crash costs one suite; gtest's JSON output; `expected.txt` in the repository | Windows, with the unit tests |
 | **JNI** | `CtsJniTestCases` tests that pass | The APK run as an app, its tests started by a small activity of the harness, results on the log | Windows, runtime tests |
 | **GLES** | dEQP cases of Android's GLES2 and EGL must-pass lists that pass | dEQP's x86_64 Android build, the `.qpa` log read by its `log_to_csv.py` | Windows, by hand at first (time) |
@@ -176,7 +179,7 @@ Each step is small, has a test, and changes one layer.
 
 | Step | What | Checked by | Kind |
 |---|---|---|---|
-| M0 | The Symbols number: the map files and the comparison in CI, informational | The job's own summary | new CI job: issue |
+| M0 | The Symbols number: the map files and the comparison in CI, informational. Done: `windows/test/bionictests/symbols.py` (#388) | The job's own summary | new CI job: issue |
 | M1 | Fixes with evidence, in the shim's own style: `swprintf`/`vswprintf` (18 apps), `getwc`/`ungetwc`/`fgetwc` (7), `flockfile`/`funlockfile` (2), then gaps 10, 13, 14 | `test/guest/bionic_guest.c` cases written from Bionic's own tests of each function | fix |
 | M2 | The Bionic number: `string_test`, `stdlib_test`, `ctype_test`, `wchar_test`, `stdio_test`, `math_test`, `pthread_test` built with the NDK and run under `--exec`; `expected.txt` | Itself | new harness: issue |
 | M3 | What M2 fails on, most-imported first; Bionic's own files for gaps 15 and 16 (regex, glob, complex and `long double` math) | M2's number rises; no expected pass lost | fix, per function |

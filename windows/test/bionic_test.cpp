@@ -7,6 +7,11 @@
 // libc, so every call is a real System V call into the shim with Bionic's
 // layouts. An import the shim does not provide fails the load and is listed.
 //
+//   winapk-bionic-test --names <file>
+//
+// Prints the names of the file (one a line) that neither the shim nor the
+// linker answers: a guest that imports one gets a stub. For bionictests/symbols.py.
+//
 // Exit code: the number of failed checks.
 
 #include "winapk/guest_abi.h"
@@ -14,6 +19,8 @@
 #include "winapk/mini_bionic.h"
 
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <string>
 
 #include <windows.h>
@@ -55,9 +62,25 @@ std::string windows_root_for_guest() {
     return out;
 }
 
+int print_missing(const char* names) {
+    winapk::LinkerConfig config;
+    config.host = winapk::mini_bionic_resolve;
+    winapk::GuestLinker linker(config);
+    std::string error;
+    void* libdl = linker.open("libdl.so", winapk::GuestLinker::kRtldNow, &error);
+    std::ifstream in(names);
+    for (std::string name; std::getline(in, name);) {
+        if (!name.empty() && name.back() == '\r') name.pop_back();
+        if (name.empty() || winapk::mini_bionic_resolve(name.c_str())) continue;
+        if (!libdl || !linker.lookup(libdl, name.c_str(), nullptr, &error)) std::printf("%s\n", name.c_str());
+    }
+    return in.eof() ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && !std::strcmp(argv[1], "--names")) return print_missing(argv[2]);
     if (argc < 3) {
         std::fprintf(stderr, "usage: winapk-bionic-test <libwinapk_bionic_guest.so> <scratch dir>\n");
         return 2;

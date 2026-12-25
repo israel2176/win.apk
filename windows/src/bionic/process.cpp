@@ -433,8 +433,18 @@ WINAPK_GUEST_ABI int g_attr_setpgroup(void** a, int pgroup) {
     static_cast<SpawnAttr*>(*a)->pgroup = pgroup;
     return 0;
 }
+WINAPK_GUEST_ABI int g_attr_getpgroup(void* const* a, int* pgroup) {
+    if (!a || !*a || !pgroup) return kEINVAL;
+    *pgroup = static_cast<SpawnAttr*>(*a)->pgroup;
+    return 0;
+}
 // Signal masks, defaults, scheduling: a new process starts with them as Windows starts it.
 WINAPK_GUEST_ABI int g_attr_accept(void** a, const void*) { return a && *a ? 0 : kEINVAL; }
+WINAPK_GUEST_ABI int g_attr_get_sched(void* const* a, int* out) {  // SCHED_OTHER, and its only priority
+    if (!a || !*a || !out) return kEINVAL;
+    *out = 0;
+    return 0;
+}
 WINAPK_GUEST_ABI int g_attr_get_empty(void* const* a, void* out) {
     if (!a || !*a || !out) return kEINVAL;
     std::memset(out, 0, 8);
@@ -620,7 +630,12 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("posix_spawnattr_setsigdefault64", g_attr_accept),
     WINAPK_SHIM("posix_spawnattr_setschedparam", g_attr_accept),
     WINAPK_SHIM("posix_spawnattr_setschedpolicy", g_attr_accept),
+    WINAPK_SHIM("posix_spawnattr_getpgroup", g_attr_getpgroup),
+    WINAPK_SHIM("posix_spawnattr_getschedparam", g_attr_get_sched),
+    WINAPK_SHIM("posix_spawnattr_getschedpolicy", g_attr_get_sched),
     WINAPK_SHIM("posix_spawnattr_getsigmask", g_attr_get_empty),
+    WINAPK_SHIM("posix_spawnattr_getsigmask64", g_attr_get_empty),
+    WINAPK_SHIM("posix_spawnattr_getsigdefault64", g_attr_get_empty),
     WINAPK_SHIM("posix_spawnattr_getsigdefault", g_attr_get_empty),
     WINAPK_SHIM("execve", g_execve),
     WINAPK_SHIM("execv", g_execv),
