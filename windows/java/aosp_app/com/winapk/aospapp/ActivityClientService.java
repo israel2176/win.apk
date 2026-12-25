@@ -100,6 +100,23 @@ public final class ActivityClientService {
 
     public int getDisplayId(IBinder token) { return 0; }
 
+    /** ActivityClientController.overridePendingTransition: of the start or finish just made, on the thread
+     *  those are made on. */
+    public void overridePendingTransition(IBinder token, String packageName, int enterAnim, int exitAnim,
+            int backgroundColor) {
+        tasks().handler.post(() -> com.winapk.aospviews.WindowAnimations.overridePending(packageName, enterAnim,
+                exitAnim));
+    }
+
+    public void overrideActivityTransition(IBinder token, boolean open, int enterAnim, int exitAnim,
+            int backgroundColor) {
+        com.winapk.aospviews.WindowAnimations.overrideActivity(token, open, true, enterAnim, exitAnim);
+    }
+
+    public void clearOverrideActivityTransition(IBinder token, boolean open) {
+        com.winapk.aospviews.WindowAnimations.overrideActivity(token, open, false, 0, 0);
+    }
+
     public ComponentName getCallingActivity(IBinder token) {
         return ask(() -> {
             Tasks.Record r = tasks().find(token);

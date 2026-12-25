@@ -18,6 +18,8 @@
 //
 // Prints each callback, then "ALL PASSED" or the first difference, and exits 0 or 1.
 
+package com.winapk.lifecycletest;
+
 import android.app.Activity;
 import android.app.Application;
 import android.content.Intent;
@@ -461,12 +463,12 @@ public class AospAppLifecycleTest {
             "First: getApplication() is App: true",
             "First.onPause",
             "Second.onCreate", "Second.onStart", "Second.onResume",
-            "Second: extra x=7, calling AospAppLifecycleTest$First",
+            "Second: extra x=7, calling .AospAppLifecycleTest$First",
             "First.onStop", "First.onSaveInstanceState",
             // The size change: Second relaunched, First (stopped) left alone.
             "Second.onPause", "Second.onStop", "Second.onSaveInstanceState", "Second.onDestroy",
             "Second.onCreate", "Second.onStart", "Second.onResume",
-            "Second: extra x=7, calling AospAppLifecycleTest$First",
+            "Second: extra x=7, calling .AospAppLifecycleTest$First",
             "Second.onPause",
             // First comes back relaunched at the new size, its result delivered before onResume.
             "First.onDestroy", "First.onCreate", "First.onStart",
@@ -598,13 +600,13 @@ public class AospAppLifecycleTest {
 
     static final String MANIFEST = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\""
             + " package=\"" + PKG + "\">\n"
-            + "  <application android:name=\"AospAppLifecycleTest$App\">\n"
-            + "    <receiver android:name=\"AospAppLifecycleTest$Static\" android:exported=\"false\">\n"
+            + "  <application android:name=\".AospAppLifecycleTest$App\">\n"
+            + "    <receiver android:name=\".AospAppLifecycleTest$Static\" android:exported=\"false\">\n"
             + "      <intent-filter><action android:name=\"" + STATIC + "\"/></intent-filter>\n"
             + "    </receiver>\n"
-            + "    <provider android:name=\"AospAppLifecycleTest$Provider\" android:authorities=\"" + AUTHORITY
+            + "    <provider android:name=\".AospAppLifecycleTest$Provider\" android:authorities=\"" + AUTHORITY
             + "\" android:exported=\"false\"/>\n"
-            + "    <provider android:name=\"AospAppLifecycleTest$Slices\" android:authorities=\"" + SLICES
+            + "    <provider android:name=\".AospAppLifecycleTest$Slices\" android:authorities=\"" + SLICES
             + "\" android:exported=\"true\"/>\n"
             + "  </application>\n"
             + "</manifest>\n";
@@ -677,8 +679,8 @@ public class AospAppLifecycleTest {
             System.out.println("FAILED: the services gave " + svc + ", Android gives " + want);
             System.exit(1);
         }
-        if (!tramp.equals(List.of("calling AospAppLifecycleTest$First", "after forwarding, calling null"))) {
-            System.out.println("FAILED: the trampoline gave " + tramp + ", Android gives [calling AospAppLifecycleTest$First,"
+        if (!tramp.equals(List.of("calling .AospAppLifecycleTest$First", "after forwarding, calling null"))) {
+            System.out.println("FAILED: the trampoline gave " + tramp + ", Android gives [calling .AospAppLifecycleTest$First,"
                     + " after forwarding, calling null]");
             System.exit(1);
         }

@@ -26,7 +26,6 @@ import android.view.MotionEvent;
 import android.view.WindowManager;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 
 final class InputRouter {
@@ -38,12 +37,12 @@ final class InputRouter {
     static List<AospWindows.Win> topFirst() {
         List<AospWindows.Win> order = new ArrayList<>();
         for (AospWindows.Win w : AospWindows.sWindows.values()) {
-            if (w.visible && w.attrs != null && NativeInputEventReceiver.receiverFor(w.inputChannel) != null) {
+            if (w.visible && w.attrs != null && NativeInputEventReceiver.receiverFor(w.inputChannel) != null
+                    && !WindowAnimations.gone(w)) {
                 order.add(w);
             }
         }
-        order.sort(Comparator.comparingInt((AospWindows.Win w) -> Compositor.band(w.attrs.type))
-                .thenComparingLong(w -> w.added).reversed());
+        order.sort(Compositor.order().reversed());
         return order;
     }
 

@@ -20,8 +20,9 @@ bool windowResized(ANativeWindow* window, EGLSurface surface);
 // The window's surface was swapped: a new frame of it is there to compose. vsyncNs: the frame's
 // intended vsync (FrameInfo, systemTime's clock).
 void windowPosted(ANativeWindow* window, EGLSurface surface, long long vsyncNs);
-// The surface is about to be destroyed.
-void windowSurfaceDestroyed(EGLSurface surface);
+// HWUI has done with the surface. True when it is a live window's, which keeps it, with its last frame, as a
+// device's layer keeps its last buffer: not to be destroyed (a window that leaves is still animated).
+bool windowSurfaceReleased(EGLSurface surface);
 // The window's last frame (PixelCopy's source, a device's last queued buffer): RGBA, premultiplied,
 // top row first. Render thread only, with HWUI's GL context current; false when it has none.
 bool readWindow(ANativeWindow* window, std::vector<uint32_t>* rgba, int* width, int* height);

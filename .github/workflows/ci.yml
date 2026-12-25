@@ -1775,6 +1775,12 @@ jobs:
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           windows/test/surfaces/build.sh surfaces
           windows/test/surfaces/run.sh ./stage/bin/winapk-runtime.exe surfaces/surfaces.apk surfaces-run
+      - name: Window animations (windows/test/animations)
+        run: |
+          # An activity opened and closed, a dialog: when the lifecycle calls come, and a frame in the middle.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          windows/test/animations/build.sh animations
+          windows/test/animations/run.sh ./stage/bin/winapk-runtime.exe animations/animations.apk animations-run
       - name: Images in native code (AImageDecoder, AndroidBitmap_compress)
         run: |
           mkdir -p image-decoder
@@ -1828,6 +1834,7 @@ jobs:
             frames-aosp.log
             glthread-run/*.log
             surfaces-run/surfaces.*
+            animations-run/animations.*
             ndklibs-run/*.log
             nogfx.log
             host.log

@@ -124,18 +124,24 @@ JNIEXPORT void JNICALL Java_com_winapk_aospviews_HwuiLayers_nRelease(JNIEnv*, jc
     g_layer_sizes.erase(l);
 }
 JNIEXPORT void JNICALL Java_com_winapk_aospviews_HwuiLayers_nPostBitmap(JNIEnv*, jclass, jlong, jlong) {}
-JNIEXPORT void JNICALL Java_com_winapk_aospviews_HwuiLayers_nSetScene(JNIEnv* env, jclass, jlongArray layers, jintArray xy,
-                                                                     jintArray, jint, jint, jboolean) {
+JNIEXPORT void JNICALL Java_com_winapk_aospviews_HwuiLayers_nSetScene(JNIEnv* env, jclass, jlongArray layers,
+                                                                     jfloatArray at, jint, jfloat, jint, jfloatArray,
+                                                                     jint, jint, jboolean) {
     std::lock_guard<std::mutex> hold(g_layers_lock);
     g_scene_layers.resize(env->GetArrayLength(layers));
-    g_scene_xy.resize(env->GetArrayLength(xy));
+    std::vector<jfloat> f(env->GetArrayLength(at));  // 15 a layer, tx and ty the 5th and 6th
     env->GetLongArrayRegion(layers, 0, static_cast<jsize>(g_scene_layers.size()), g_scene_layers.data());
-    env->GetIntArrayRegion(xy, 0, static_cast<jsize>(g_scene_xy.size()), g_scene_xy.data());
+    env->GetFloatArrayRegion(at, 0, static_cast<jsize>(f.size()), f.data());
+    g_scene_xy.clear();
+    for (size_t i = 0; i + 15 <= f.size(); i += 15) {
+        g_scene_xy.push_back(static_cast<jint>(f[i + 4]));
+        g_scene_xy.push_back(static_cast<jint>(f[i + 5]));
+    }
 }
 
 // MagnifierTest's view of the above: the last scene, as {layer, x, y} triples bottom to top, and a layer's
 // size ({} once released).
-JNIEXPORT jlongArray JNICALL Java_MagnifierTest_scene(JNIEnv* env, jclass) {
+JNIEXPORT jlongArray JNICALL Java_com_winapk_lifecycletest_MagnifierTest_scene(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> hold(g_layers_lock);
     std::vector<jlong> out;
     for (size_t i = 0; i < g_scene_layers.size(); i++) {
@@ -147,7 +153,7 @@ JNIEXPORT jlongArray JNICALL Java_MagnifierTest_scene(JNIEnv* env, jclass) {
     env->SetLongArrayRegion(a, 0, static_cast<jsize>(out.size()), out.data());
     return a;
 }
-JNIEXPORT jintArray JNICALL Java_MagnifierTest_layerSize(JNIEnv* env, jclass, jlong l) {
+JNIEXPORT jintArray JNICALL Java_com_winapk_lifecycletest_MagnifierTest_layerSize(JNIEnv* env, jclass, jlong l) {
     std::lock_guard<std::mutex> hold(g_layers_lock);
     auto it = g_layer_sizes.find(l);
     if (it == g_layer_sizes.end()) return env->NewIntArray(0);
@@ -169,7 +175,7 @@ void JNICALL set_surface_none(JNIEnv*, jclass, jlong, jobject, jboolean) {}
 void JNICALL copy_surface_never(JNIEnv*, jclass, jobject, jint, jint, jint, jint, jobject) {}
 }  // namespace
 
-JNIEXPORT jboolean JNICALL Java_MagnifierTest_bindSurfaceNatives(JNIEnv* env, jclass) {
+JNIEXPORT jboolean JNICALL Java_com_winapk_lifecycletest_MagnifierTest_bindSurfaceNatives(JNIEnv* env, jclass) {
     jclass c = env->FindClass("android/graphics/HardwareRenderer");
     if (!c) return JNI_FALSE;
     const JNINativeMethod m[] = {
@@ -184,12 +190,12 @@ JNIEXPORT jboolean JNICALL Java_MagnifierTest_bindSurfaceNatives(JNIEnv* env, jc
 
 // AospAppLifecycleTest.redirectBegin() / redirectEnd(): around System.load of the native runtime, as
 // host/aosp_gfx.cpp does around its LoadLibrary.
-JNIEXPORT jboolean JNICALL Java_AospAppLifecycleTest_redirectBegin(JNIEnv* env, jclass) {
+JNIEXPORT jboolean JNICALL Java_com_winapk_lifecycletest_AospAppLifecycleTest_redirectBegin(JNIEnv* env, jclass) {
     jvmtiEnv* jvmti = jvmti_of(env);
     return jvmti && winapk::host::aosp_gfx::redirect_begin(jvmti, env) ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT jint JNICALL Java_AospAppLifecycleTest_redirectEnd(JNIEnv* env, jclass) {
+JNIEXPORT jint JNICALL Java_com_winapk_lifecycletest_AospAppLifecycleTest_redirectEnd(JNIEnv* env, jclass) {
     jvmtiEnv* jvmti = jvmti_of(env);
     if (!jvmti || !winapk::host::aosp_gfx::redirect_end(jvmti)) return -1;
     auto c = winapk::host::aosp_gfx::redirect_counts();

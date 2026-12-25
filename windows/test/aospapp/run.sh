@@ -65,12 +65,12 @@ run_test() {
         -cp "$CP:$OUT/classes" "$@"
 }
 if [[ "$TESTS" == *" lifecycle "* ]]; then
-    run_test AospAppLifecycleTest
+    run_test com.winapk.lifecycletest.AospAppLifecycleTest
 fi
 # The text magnifier's popup: child layers of a window, composed over it (MagnifierTest.java).
 if [[ "$TESTS" == *" magnifier "* ]]; then
     echo "== the magnifier"
-    run_test MagnifierTest
+    run_test com.winapk.lifecycletest.MagnifierTest
 fi
 [[ "$TESTS" == *" restore "* ]] || exit 0
 # An app's task across the end of its process (StateRestoreTest.java): each run is one process of the
@@ -85,7 +85,7 @@ restore_runs() {
         mode="${step%%:*}"
         extra=""
         [[ "$step" == *:* ]] && extra="${step#*:}"
-        out="$(run_test StateRestoreTest "$mode" "$STATE" $extra 2>&1)" || { echo "$out" | tail -n 40; echo "FAILED: $step"; exit 1; }
+        out="$(run_test com.winapk.lifecycletest.StateRestoreTest "$mode" "$STATE" $extra 2>&1)" || { echo "$out" | tail -n 40; echo "FAILED: $step"; exit 1; }
         echo "$out" | grep -E '^(==|  )' || true
         echo "$out" | grep -qE '^(ALL PASSED|KILLED)' || { echo "$out" | tail -n 40; echo "FAILED: $step did not finish"; exit 1; }
     done

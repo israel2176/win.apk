@@ -35,6 +35,8 @@
 // Prints each callback, then "ALL PASSED" or "FAILED: ..." and exits 0 or 1 (the killing runs print
 // "KILLED" and exit 0 by halt).
 
+package com.winapk.lifecycletest;
+
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;

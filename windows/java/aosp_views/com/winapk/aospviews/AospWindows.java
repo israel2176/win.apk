@@ -256,12 +256,36 @@ public final class AospWindows {
         long layer;
         Object post;
         boolean drew;
+        /** It has drawn since it became visible (WindowStateAnimator's HAS_DRAWN): it shows, its enter
+         *  animation began; that animation while it runs. */
+        boolean shown;
+        WindowAnimations.Run run;
         /** Its view tree went to the run log (finishDrawing, a popup's or a dialog's first draw). */
         boolean treeLogged;
 
         Win(IWindow window) {
             this.window = window;
             this.added = sAddSeq.incrementAndGet();
+        }
+
+        private Win(Win of) {
+            window = of.window;
+            added = of.added;
+            attrs = new WindowManager.LayoutParams();
+            attrs.copyFrom(of.attrs);
+            frame.set(of.frame);
+            layer = of.layer;
+            post = of.post;
+            visible = shown = true;
+        }
+
+        /** The window as it is seen last, with its layer, which this one has no more. */
+        Win leave() {
+            Win w = new Win(this);
+            layer = 0;
+            post = null;
+            drew = false;
+            return w;
         }
     }
 
@@ -315,8 +339,8 @@ public final class AospWindows {
             Win w = token != null ? sWindows.get(token) : null;
             if (w != null && w.visible && w.attrs != null) shown.add(new Object[] {w, root});
         }
-        shown.sort(java.util.Comparator.comparingInt((Object[] e) -> Compositor.band(((Win) e[0]).attrs.type))
-                .thenComparingLong(e -> ((Win) e[0]).added));
+        java.util.Comparator<Win> order = Compositor.order();
+        shown.sort((a, b) -> order.compare((Win) a[0], (Win) b[0]));
         java.util.List<android.view.View> out = new java.util.ArrayList<>(shown.size());
         for (Object[] e : shown) out.add((android.view.View) e[1]);
         return out;
@@ -333,8 +357,7 @@ public final class AospWindows {
         for (Win w : sWindows.values()) {
             if (w.visible && w.attrs != null) shown.add(w);
         }
-        java.util.Comparator<Win> order = java.util.Comparator.comparingInt((Win w) -> Compositor.band(w.attrs.type))
-                .thenComparingLong(w -> w.added);
+        java.util.Comparator<Win> order = Compositor.order();
         shown.sort(order);
         java.util.List<Win> above = new java.util.ArrayList<>();
         for (Win w : shown) {
@@ -415,7 +438,8 @@ public final class AospWindows {
             Win w = sWindows.remove(window.asBinder());
             if (w == null) return;
             System.err.println(TAG + "window removed: " + w.attrs.getTitle());
-            if (w.surface != null) { Compositor.detach(w); w.surface.release(); }
+            w.visible = false;
+            if (w.surface != null) { Compositor.leave(w); w.surface.release(); }
             secureChanged();
             keepScreenOnChanged();
             // What was under it shows again.
@@ -479,6 +503,8 @@ public final class AospWindows {
             if (outInsetsState != null) outInsetsState.set(state, true);
             int result = 0;
             boolean wasVisible = w.visible;
+            // WindowState.relayoutVisibleWindow: the client reports its next draw finished (finishDrawing).
+            if (viewVisibility == View.VISIBLE && !w.shown) result |= WindowManagerGlobal.RELAYOUT_RES_FIRST_TIME;
             w.visible = viewVisibility == android.view.View.VISIBLE;
             secureChanged();
             keepScreenOnChanged();
@@ -514,7 +540,7 @@ public final class AospWindows {
                 // Its layer, place or size may be new: the compositor's scene follows.
                 if (changed) main().post(Compositor::compose);
             } else if (!w.visible) {
-                if (w.surface != null) { Compositor.detach(w); w.surface.release(); }
+                if (w.surface != null) { Compositor.leave(w); w.surface.release(); }
                 w.surface = null;
                 w.surfaceWidth = w.surfaceHeight = 0;
                 w.drew = false;
@@ -542,7 +568,9 @@ public final class AospWindows {
 
         public void finishDrawing(IWindow window, SurfaceControl.Transaction postDrawTransaction, int seqId) {
             if (postDrawTransaction != null) postDrawTransaction.apply();
-            logTreeOnce(sWindows.get(window.asBinder()));
+            Win w = sWindows.get(window.asBinder());
+            logTreeOnce(w);
+            if (w != null) main().post(() -> WindowAnimations.drawn(w));
         }
 
         public boolean performHapticFeedback(int effectId, boolean always) { return false; }
@@ -736,8 +764,14 @@ public final class AospWindows {
     /** Whether a SurfaceView's GL view is under the windows now. */
     static synchronized boolean surfaceBelow() { return sShownView != 0 && sShownView != sHostView; }
 
-    static synchronized void showSurfaceBelow(long glView) {
+    /** The activity window whose SurfaceView that is (its token), or null. */
+    static synchronized android.os.IBinder surfaceWindow() { return surfaceBelow() ? sSurfaceWindow : null; }
+
+    private static android.os.IBinder sSurfaceWindow;
+
+    static synchronized void showSurfaceBelow(long glView, android.os.IBinder window) {
         if (sHostWindow == 0) return;
+        if (glView != 0) sSurfaceWindow = window;
         long view = glView != 0 ? glView : sHostView;
         if (view == 0 || view == sShownView) return;
         sShownView = view;

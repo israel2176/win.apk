@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Half its width to the right, held: any frame of it is the same. -->
+<translate xmlns:android="http://schemas.android.com/apk/res/android" android:duration="9000"
+    android:fromXDelta="50%" android:toXDelta="50%" />

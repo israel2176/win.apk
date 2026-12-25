@@ -699,7 +699,8 @@ on AOSP's classes. Each window's `SurfaceControl` is a layer in the DLL
 size, and the DLL's compositor, on the render thread, draws the layers bottom
 to top as `Compositor` (`windows/java/aosp_views`) orders them as
 WindowManagerService would, with the dim layer under a `FLAG_DIM_BEHIND`
-window, into the host window's ANGLE surface, placed where the window puts the
+window, each moved and faded as its window's animation or its activity's
+transition has it (`WindowAnimations`), into the host window's ANGLE surface, placed where the window puts the
 phone (`host/hwui_host.cpp`, `window_gpu_layout`); SurfaceFlinger's part. A
 buffer layer an app builds under a window's `SurfaceControl` (the text
 magnifier's popup, a drag shadow) is a layer as well, which Win.apk's

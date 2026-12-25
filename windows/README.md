@@ -1273,6 +1273,11 @@ to the Linux plain-JVM tests (`test/aospgfx`, `test/aospviews`,
   heap bitmap with the pixels (no AHardwareBuffer); a TextureView draws
   through its own layer. `test/surfaces/build.sh` builds the APK that shows
   all four, each logging a `SURFACES` line, and `run.sh` checks them and the frame.
+- Window animations and activity transitions move the layers in the compositor
+  (`WindowAnimations.java`; each layer's matrix, alpha, clip and edge extension
+  in `layers.cpp`'s `Placed`), with AOSP's animation resources: a dialog fades
+  in and out, one activity slides over another (`docs/research/aosp-views.md`,
+  "Window animations"; `test/animations/`).
 - An app's own GL (a `GLSurfaceView`, native EGL, a `NativeActivity`, an
   `EGL14` thread) is on an ANGLE display of its own (`host/gl/gl_surface.cpp`),
   not the DLL's: ANGLE has one Direct3D 11 device and immediate context per
