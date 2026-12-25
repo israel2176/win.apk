@@ -240,6 +240,7 @@ table lists every one (`windows/host`, `windows/src`, `runtime/java`,
 | Variable | Kind | Effect |
 |---|---|---|
 | `WINAPK_PHONE_SIZE=WxH` | Plumbing | The phone's size in dp, from Settings > Screen size and the app's orientation (`launcher_main.cpp` `apply_runtime_env`) |
+| `WINAPK_ON_SCREEN_KEYBOARD=1` | Plumbing | The app's details page has "On-screen keyboard" on (`library\<name>.keyboard`, `launcher_main.cpp` `apply_runtime_env`): the app is given an on-screen keyboard, `windows/java/aosp_views/.../OnScreenKeyboard.java` |
 | `WINAPK_READY_EVENT=<handle>` | Plumbing | An inherited event handle, as a decimal number, that the runtime sets once its window has painted the app's first frame, or its first activity ended without one (the launcher's starting window waits for it) |
 | `WINAPK_VIEW_URL=<url>` | Plumbing | An App Link opened outside the app (Settings' "Open a link", or the browser extension; `launcher/app_links.h`) or a URL of its own scheme (`include/winapk/url_schemes.h`): the start delivers it as the browser's ACTION_VIEW (the root intent, `HostUrlIntake.bootTakeRoot`), or, when the app runs already, leaves it in the running copy's `apps\<name>\host-urls\`, rings it and brings it forward. Not passed on to what the app starts |
 | `WINAPK_APPLINKS_DEV=1` | Test hook | Read by the launcher as it registers the browser extension's native messaging host: the host's manifest also allows the developer build of the extension (`windows/browser-extension/README.md`) |
