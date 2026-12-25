@@ -73,6 +73,9 @@ public class DataClassesTest {
         eq("Os.strerror", "Permission denied", Os.strerror(OsConstants.EACCES));
         eq("Os.strerror of no error", "Unknown error 4000", Os.strerror(4000));
         eq("SO_REUSEADDR", 2, OsConstants.class.getField("SO_REUSEADDR").getInt(null));
+        // Bionic's are calls, not numbers in a header: the first real-time signal it leaves an app, and the last.
+        eq("SIGRTMIN", 41, OsConstants.class.getField("SIGRTMIN").getInt(null));
+        eq("SIGRTMAX", 64, OsConstants.class.getField("SIGRTMAX").getInt(null));
         eq("SIGTERM", 15, OsConstants.class.getField("SIGTERM").getInt(null));
         eq("MAP_SHARED", 1, OsConstants.class.getField("MAP_SHARED").getInt(null));
         eq("gaiName", "EAI_NONAME", OsConstants.gaiName(OsConstants.EAI_NONAME));

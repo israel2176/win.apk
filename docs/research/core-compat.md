@@ -299,7 +299,7 @@ Win.apk's `ErrnoException` had a `Libcore` with no `BlockGuardOs`. In
 got, are inert, so `Libcore.os.open` opens a file; before, it did not link.
 
 `OsConstants` stays Win.apk's file and has every constant of AOSP's now, 400
-more, computed from Bionic's headers. A device sets them at run time, so an
+more, computed from Bionic's headers (`SIGRTMIN` and `SIGRTMAX`, calls there, by hand). A device sets them at run time, so an
 app reads the field, and each missing one was a `NoSuchFieldError`; the 138 it
 had were right.
 
