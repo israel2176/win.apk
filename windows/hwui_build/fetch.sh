@@ -44,5 +44,6 @@ get platform/hardware/libhardware libhardware_include include &
 get platform/external/vulkan-headers vulkan-headers &
 get platform/external/wuffs-mirror-release-c wuffs &
 get platform/frameworks/base androidfw libs/androidfw &
+get platform/frameworks/base graphics_jni native/graphics/jni &
 get platform/external/skia skia14 &
 wait

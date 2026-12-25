@@ -1744,6 +1744,21 @@ jobs:
             exit 0
           fi
           windows/test/glthread/run.sh ./stage/bin/winapk-runtime.exe glthread/glthread.apk glthread-run
+      - name: Images in native code (AImageDecoder, AndroidBitmap_compress)
+        run: |
+          mkdir -p image-decoder
+          ./build/winapk-image-decoder-test.exe "$(cygpath -w "$PWD/stage/bin/aosp-hwui.dll")" \
+            "$(cygpath -w "$PWD/image-decoder")"
+      - name: NDK libraries (windows/test/ndklibs, in a window)
+        run: |
+          # An app's native code on libbinder_ndk, against Java's binders and parcels and a binder of another
+          # process, and on libjnigraphics and libneuralnetworks.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          if ! windows/test/ndklibs/build.sh ndklibs; then
+            echo "::warning::the NDK libraries test was not built (no Android SDK on the runner?)"
+            exit 0
+          fi
+          windows/test/ndklibs/run.sh ./stage/bin/winapk-runtime.exe ndklibs/ndklibs.apk ndklibs-run
       - name: Frame time (the frame bench, in a window)
         id: framebench
         run: |
@@ -1781,6 +1796,7 @@ jobs:
             window.log
             frames-aosp.log
             glthread-run/*.log
+            ndklibs-run/*.log
             nogfx.log
             host.log
             replace.log

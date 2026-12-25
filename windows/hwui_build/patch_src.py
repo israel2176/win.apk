@@ -124,6 +124,19 @@ EDITS = [
     ('hwui/apex/android_bitmap.cpp',
      '    if (buffer) {\n        AHardwareBuffer_acquire(buffer);\n    }\n',
      '    // (no buffer to acquire)\n'),
+    # The NDK's image decoder (glue/ndk_graphics.cpp): an app's descriptors are the Bionic shim's, which the host
+    # reads for it (host/ndk_image_decoder.cpp).
+    ('graphics_jni/imagedecoder.cpp',
+     '    int dupDescriptor = fcntl(fd, F_DUPFD_CLOEXEC, 0);\n    FILE* file = fdopen(dupDescriptor, "r");\n'
+     '    if (!file) {\n        close(dupDescriptor);\n        return ANDROID_IMAGE_DECODER_BAD_PARAMETER;\n    }\n\n'
+     '    auto stream = std::unique_ptr<SkStreamRewindable>(new SkFILEStream(file));\n'
+     '    return createFromStream(std::move(stream), outDecoder);\n',
+     '    return ANDROID_IMAGE_DECODER_INTERNAL_ERROR;  // Win.apk: the host reads the file\n'),
+    # Data that is no image has no codec to ask for its size.
+    ('graphics_jni/imagedecoder.cpp',
+     '    // These may be swapped due to the SkEncodedOrigin, but we\'re just checking\n',
+     '    if (!codec) return ResultToErrorCode(result);\n'
+     '    // These may be swapped due to the SkEncodedOrigin, but we\'re just checking\n'),
     # Bitmap.copy(HARDWARE) and a decode to HARDWARE: no gralloc buffer, so a heap bitmap with the
     # pixels (the host build's branch allocated an empty one: the copy drew nothing).
     ('hwui/hwui/Bitmap.cpp',

@@ -73,12 +73,12 @@ add_custom_target(angle_imports DEPENDS ${ANGLE_IMPORTS})
 # The graphics DLL: HWUI, Skia and the rest, and the glue (hwui_build/glue): JNI_OnLoad, the window
 # layers and their compositor, the choreographer, libutils' Looper on emulated descriptors.
 add_library(aosp_hwui SHARED "${GLUE}/jni_onload.cpp" "${GLUE}/layers.cpp" "${GLUE}/choreographer.cpp"
-            "${GLUE}/fd_emul.cpp" "${GLUE}/stubs.cpp" "${GLUE}/nio_fd.cpp" "${GLUE}/blob_cache.cpp" "${AOSP}/system_core/libutils/Looper.cpp"
+            "${GLUE}/fd_emul.cpp" "${GLUE}/ndk_graphics.cpp" "${GLUE}/stubs.cpp" "${GLUE}/nio_fd.cpp" "${GLUE}/blob_cache.cpp" "${AOSP}/system_core/libutils/Looper.cpp"
             "${AOSP}/icu4c/source/stubdata/stubdata.cpp")
 set_target_properties(aosp_hwui PROPERTIES OUTPUT_NAME "aosp-hwui" PREFIX "" CXX_STANDARD 20)
 get_target_property(HWUI_INCLUDES aosp_libhwui INCLUDE_DIRECTORIES)
 target_include_directories(aosp_hwui BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shim/device" "${GLUE}")
-target_include_directories(aosp_hwui PRIVATE ${HWUI_INCLUDES} "${AOSP}/hwui" "${AOSP}/skia14/include/gpu"
+target_include_directories(aosp_hwui PRIVATE ${HWUI_INCLUDES} "${AOSP}/graphics_jni" "${AOSP}/hwui" "${AOSP}/skia14/include/gpu"
     "${AOSP}/skia14/include/core" "${AOSP}/icu4c/source/common" "${AOSP}/native_libs/ultrahdr/include" "${AOSP}/native_opengl/EGL")
 target_compile_definitions(aosp_hwui PRIVATE HWUI_DEVICE=1 SK_GANESH SK_GL EGL_EGLEXT_PROTOTYPES GL_GLEXT_PROTOTYPES)
 target_compile_options(aosp_hwui PRIVATE "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/shim/winapk_device_compat.h")

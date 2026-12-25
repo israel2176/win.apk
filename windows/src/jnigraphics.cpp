@@ -23,6 +23,9 @@
 //   format              12  int32_t          12  int32_t
 //   flags               16  uint32_t         16  uint32_t
 //   sizeof              20                   20
+//
+// The rest of the library (AImageDecoder, AndroidBitmap_compress, getDataSpace, getHardwareBuffer) is
+// host/ndk_image_decoder.cpp's.
 
 #include "winapk/jnigraphics.h"
 
