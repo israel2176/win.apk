@@ -274,6 +274,31 @@ the SDK (14, 3, 3, 5, 7).
   hidden members, own classes lack 26,403 of the 69,236 public and protected
   members AOSP's versions declare; reflection reaches those.
 
+### Done, 2026-12-25: classes that hold or format data
+
+The first of the drop-in and closure rows to become AOSP's (`aosp_app_take.sh`,
+`DATA_TAKE`): `org.json`, `ExifInterface`, `AudioFormat`, `MediaFormat`,
+`MediaDescription`, `MidiDeviceInfo`, `BluetoothClass`, `ScanRecord`,
+`MacAddress`, `JobWorkItem`, `BidiFormatter` and `ErrnoException`: 372 SDK
+members Win.apk's lacked. Some of what was wrong showed only in the exchange:
+
+- `JobWorkItem.getExtras()` returned a `Bundle`, not a `PersistableBundle`, so
+  no app's call to it linked; `MacAddress` had no `CREATOR`.
+- `ExifInterface.saveAttributes()` saved nothing.
+- `org.json` run beside AOSP's over 1,288 results: a null name was taken, the
+  error texts differed, `names()` of an empty object was an empty array.
+- `ErrnoException`'s message had no error name: `open failed: ENOENT (No such
+  file or directory)` on a phone.
+
+`OsConstants` stays Win.apk's file and has every constant of AOSP's now, 400
+more, computed from Bionic's headers. A device sets them at run time, so an
+app reads the field, and each missing one was a `NoSuchFieldError`; the 138 it
+had were right.
+
+`AutomaticZenRule` was tried and left: Win.apk's has Android 15's members, which
+AOSP 14's lacks. The same holds for any class to come: compare what Win.apk's
+has over AOSP 14's before deleting it.
+
 ## 6. AOSP's manifest parser in place of `Manifest.java`: feasibility
 
 `runtime/java/com/macapk/loader/Manifest.java` (2,813 lines, a DOM reader with

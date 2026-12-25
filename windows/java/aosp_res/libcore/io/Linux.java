@@ -544,7 +544,7 @@ public final class Linux implements Os {
     }
 
     @Override public java.lang.String strerror(int a0) {
-        return "errno " + a0;
+        return android.system.Os.strerror(a0);
     }
 
     @Override public java.lang.String strsignal(int a0) {

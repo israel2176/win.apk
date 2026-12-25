@@ -231,7 +231,7 @@ final class MacApkJobScheduler extends JobScheduler {
                     // AOSP JobServiceContext bumps the delivery count as the
                     // item is handed to the job, so getDeliveryCount() reports 1
                     // on the first delivery and more on a redelivery.
-                    w.deliveryCount++;
+                    w.bumpDeliveryCount();
                     dequeuedWork.add(w);
                 }
                 return w;

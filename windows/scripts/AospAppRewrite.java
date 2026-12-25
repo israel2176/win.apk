@@ -59,6 +59,7 @@ public class AospAppRewrite {
             "android/app/Instrumentation.callApplicationOnCreate(Landroid/app/Application;)V",
             "android/app/ActivityThread.installContentProviders(Landroid/content/Context;Ljava/util/List;)V",
             "android/app/compat/CompatChanges.isChangeEnabled(J)Z",
+            "android/compat/Compatibility.isChangeEnabled(J)Z",
             "android/graphics/Compatibility.setTargetSdkVersion(I)V",
             "android/app/ActivityManager.isStartResultFatalError(I)Z",
             "android/text/TextUtils.formatSimple(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",

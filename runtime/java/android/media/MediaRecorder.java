@@ -271,7 +271,7 @@ public class MediaRecorder implements AudioRecordingMonitor, AudioRouting, Micro
             }
             if (video) {
                 MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, mVideoWidth, mVideoHeight);
-                f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaFormat.COLOR_FormatSurface);
+                f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
                 f.setInteger(MediaFormat.KEY_BIT_RATE, mVideoBitRate > 0 ? mVideoBitRate : mVideoWidth * mVideoHeight * 4);
                 f.setInteger(MediaFormat.KEY_FRAME_RATE, mVideoFrameRate > 0 ? mVideoFrameRate : 30);
                 f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);

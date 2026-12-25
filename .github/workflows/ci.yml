@@ -856,7 +856,7 @@ jobs:
           # is a zip of classes.dex named libsgmain.so, which PathClassLoader takes by its content, in a
           # dex path list whose host path keeps its drive colon.
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
-          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$cp" -d build/aliexpress-compat-test \
             windows/test/java/android/webkit/AliExpressCompatTest.java
           "$JAVA_HOME/bin/java" -cp "$(cygpath -w build/aliexpress-compat-test);$cp" android.webkit.AliExpressCompatTest 2>&1 | tee aliexpress-compat-test.log
@@ -1180,6 +1180,20 @@ jobs:
             --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/bitmap-parcel-test)" \
             BitmapParcelTest | tee bitmap-parcel-test.log
           grep -q "ALL PASSED" bitmap-parcel-test.log
+      - name: Run the data classes test
+        run: |
+          # The classes that hold or format data and are AOSP's (aosp_app_take.sh, DATA_TAKE), as an app
+          # calls them: org.json, ErrnoException's message, JobWorkItem, MediaFormat, MacAddress,
+          # AudioFormat, ScanRecord, ExifInterface reading and saving a JPEG, OsConstants' fields; and a
+          # file whose descriptor native code was given deletes once its stream is closed. In
+          # winapk-runtime (--java-test): Os's natives.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/data-classes-test windows/test/java/com/macapk/loader/DataClassesTest.java
+          MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
+            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/data-classes-test)" \
+            com.macapk.loader.DataClassesTest "$(cygpath -w "$RUNNER_TEMP/data-classes")" | tee data-classes-test.log
+          grep -q "ALL PASSED" data-classes-test.log
       - name: Run the PBE providers test
         run: |
           # The password-based crypto Android answers from BC (PBEWithMD5AndDES with any salt, the
@@ -1204,7 +1218,7 @@ jobs:
             https://repo1.maven.org/maven2/net/lingala/zip4j/zip4j/2.11.5/zip4j-2.11.5.jar
           echo "fee9a941f286166d4a19719d818f20e9f3addb3cbd7291c08b67f0e0ce75a9fd  build/zip4j/zip4j-2.11.5.jar" \
             | sha256sum -c -
-          "$JAVA_HOME/bin/javac" -cp "$(cygpath -w build/java/android-framework.jar)" -d build/posix-attrs-test \
+          "$JAVA_HOME/bin/javac" -cp "$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-app.jar)" -d build/posix-attrs-test \
             windows/test/java/PosixFileAttributesTest.java
           ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
             --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/posix-attrs-test);$(cygpath -w build/zip4j/zip4j-2.11.5.jar)" \

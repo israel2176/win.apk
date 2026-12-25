@@ -1497,7 +1497,7 @@ Package job runs it on the stage and `Win.apk-Setup.exe` it just built
 | Part | Today | Budget |
 |---|---:|---:|
 | AOSP graphics files (`bin\aosp\`, the DLL, the jar), with ICU | 60.5 MB, about 70 MB with AOSP's ICU4J and its data | 78 MB |
-| AOSP app layer (`lib\aosp-app.jar`; 1.6 MB before the platform classes apps extend, `PLATFORM_TAKE`) | 2.1 MB | 3 MB |
+| AOSP app layer (`lib\aosp-app.jar`; 1.6 MB before the platform classes apps extend, `PLATFORM_TAKE`) | 3.1 MB | 4 MB |
 | Java runtime (`jre\`) | 127.3 MB | 140 MB |
 | The arm64 translation's compiler (`clang\`) | 232.9 MB | 250 MB |
 | Win.apk itself (the rest, `bin\tools\` included) | 105.2 MB, about 81 MB without the API-36 table and the shadowed classes, about 74 MB without Java2D's graphics, 92 MB in December 2026 | 93 MB |
@@ -4734,6 +4734,19 @@ every such change is listed here:
   - `android/net/ConnectivityManager.java`: `requestNetwork` and `registerNetworkCallback` with a `PendingIntent` send
     it when a network is there, with `EXTRA_NETWORK` and `EXTRA_NETWORK_REQUEST`; `NetworkRequest.java` is Parcelable.
   - `android/hardware/SensorManager.java`: `requestTriggerSensor` refuses what is no one-shot sensor, as AOSP's does.
+- Data classes that are AOSP's (`lib/aosp-app.jar`: `aosp_app_take.sh`, `DATA_TAKE`; docs/research/core-compat.md,
+  section 5; `windows/test/java/com/macapk/loader/DataClassesTest.java`, CI). Deleted: `org/json/`,
+  `android/media/ExifInterface.java` (it never saved), `AudioFormat.java`, `MediaFormat.java`,
+  `MediaDescription.java`, `midi/MidiDeviceInfo.java`, `android/bluetooth/BluetoothClass.java`, `le/ScanRecord.java`,
+  `android/net/MacAddress.java`, `android/app/job/JobWorkItem.java`, `android/text/BidiFormatter.java`,
+  `android/system/ErrnoException.java`. For them:
+  - `android/system/OsConstants.java`: every constant AOSP 14 has (400 more), with Bionic's values, the `W...` and
+    `CAP_...` macros and `gaiName`; `Os.java`: `strerror`, in Bionic's words.
+  - `android/media/AudioSystem.java` (new): the sample rates `AudioFormat` takes; `MediaCodec.java`,
+    `MediaCodecInfo.java`, `MediaCodecList.java`, `MediaRecorder.java` and `app/job/MacApkJobScheduler.java` use
+    AOSP's names; `android/os/FileUtils.java`: `convertToModernFd`.
+  - `com/macapk/loader/NativeOs.java`: the descriptor number made for a stream's file closes with the stream (left
+    open, it kept Windows from deleting the file); `android/os/ParcelFileDescriptor.java`: `detachFd` keeps its number.
 
 ## License
 
