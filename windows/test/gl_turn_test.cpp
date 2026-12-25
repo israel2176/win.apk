@@ -150,6 +150,19 @@ int main() {
         check("but the next GL call does", draw_call() && gl_turn_rebinds() == before + 1);
     });
 
+    // eglMakeCurrent of what the thread has current already, after another thread took the display:
+    // nothing happens in ANGLE, so the renderer still holds the other's state (Shader Editor's crash).
+    on_thread([] {
+        make_current(30);
+        on_thread([] { make_current(31); });
+        make_current(30);
+        check("made current again after another thread's context, a draw runs with its own state", draw_call());
+        unsigned long before = gl_turn_rebinds();
+        make_current(30);
+        check("  ... and once more, with nobody in between, re-binds nothing",
+              draw_call() && gl_turn_rebinds() == before);
+    });
+
     // A context or surface gone while released: the thread has nothing current afterwards.
     on_thread([] {
         make_current(5);
