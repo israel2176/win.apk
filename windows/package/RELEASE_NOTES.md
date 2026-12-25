@@ -5,7 +5,7 @@
 ## What's new in 1.2
 
 ### App fixes
-Fixed problems that kept apps from starting or working, among them soundcore, Yango and Govee Home, apps on Unity 6 and .NET, voice and video calls in apps on WebRTC, and AOSP's Files and Gallery. Several hundred system functions that apps' native code calls were added or corrected, checked with Google's own Android tests.
+Fixed problems that kept apps from starting or working, among them Chrome, soundcore, Yango and Govee Home, apps on Unity 6 and .NET, voice and video calls in apps on WebRTC, and AOSP's Files and Gallery. Several hundred system functions that apps' native code calls were added or corrected, checked with Google's own Android tests.
 
 ### New
 - **Clear storage and Clear cache** in App details, with the size of each.
@@ -32,7 +32,7 @@ Fixed problems that kept apps from starting or working, among them soundcore, Ya
 ## מה חדש ב-1.2
 
 ### תיקונים באפליקציות
-תוקנו בעיות שמנעו מאפליקציות לעלות או לעבוד, בין השאר ב-soundcore, ‏Yango ו-Govee Home, באפליקציות שבנויות על Unity 6 ועל ‎.NET, בשיחות קול ווידאו באפליקציות שמשתמשות ב-WebRTC, ובאפליקציות הקבצים והגלריה של אנדרואיד. נוספו ותוקנו כמה מאות פונקציות מערכת שאפליקציות משתמשות בהן, והן נבדקו עם המבחנים של Google עצמה לאנדרואיד.
+תוקנו בעיות שמנעו מאפליקציות לעלות או לעבוד, בין השאר ב-Chrome, ב-soundcore, ‏Yango ו-Govee Home, באפליקציות שבנויות על Unity 6 ועל ‎.NET, בשיחות קול ווידאו באפליקציות שמשתמשות ב-WebRTC, ובאפליקציות הקבצים והגלריה של אנדרואיד. נוספו ותוקנו כמה מאות פונקציות מערכת שאפליקציות משתמשות בהן, והן נבדקו עם המבחנים של Google עצמה לאנדרואיד.
 
 ### חדש
 - **ניקוי אחסון וניקוי מטמון** בפרטי האפליקציה, עם הגודל של כל אחד.
