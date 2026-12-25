@@ -222,6 +222,13 @@ void aot_set_loaded_hook(void (*hook)());
 // The translated function at guest address `pc`, if any (and AOT is on).
 AotFn aot_lookup(uint64_t pc);
 
+// The guest function [*lo, *hi) whose translated code the host address `rip` is in, if any.
+bool aot_function_at(uint64_t rip, uint64_t* lo, uint64_t* hi);
+
+// A fault in translated code that the app's handler took: reported, and the translation marked bad, as one
+// that ends the process is. `exception` is Windows' EXCEPTION_POINTERS.
+void aot_report_fault(void* exception);
+
 // Runs a translated function on c (c->pc is its entry). kAotDone when the
 // guest function returned; kAotBail to continue from c->pc.
 uint32_t aot_run(AotFn fn, Cpu* c);

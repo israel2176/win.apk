@@ -13,7 +13,7 @@
 // lose. Bionic's x86_64 jmp_buf is 11 longs; the slots used are the
 // runtime's own, since only these functions read them. sigsetjmp(buf, 1)
 // also saves the thread's signal mask and siglongjmp restores it, as on
-// Linux: a handler that longjmps out of a fault would otherwise leave the
+// Linux, and so do Bionic's setjmp and longjmp (_setjmp does not): a handler that longjmps out of a fault would otherwise leave the
 // signal blocked for good (signal.cpp).
 
 #include "bionic_internal.h"
@@ -83,6 +83,13 @@ extern "C" __attribute__((naked, sysv_abi)) int g_sigsetjmp(int64_t*, int) {
         "ret\n" ::: "memory");
 }
 
+// setjmp(buf) is sigsetjmp(buf, 1) in Bionic.
+extern "C" __attribute__((naked, sysv_abi)) int g_setjmp_mask(int64_t*) {
+    __asm__ volatile(
+        "movl $1, %%esi\n"
+        "jmp g_sigsetjmp\n" ::: "memory");
+}
+
 void longjmp_bad(int64_t* buf) {
     std::fprintf(stderr, "[win.apk] guest called longjmp on a jmp_buf (%p) that setjmp did not fill\n",
                  static_cast<void*>(buf));
@@ -132,7 +139,7 @@ extern "C" __attribute__((naked, sysv_abi)) void g_longjmp(int64_t*, int) {
 }
 
 const ShimSymbol kSymbols[] = {
-    WINAPK_SHIM("setjmp", g_setjmp),       WINAPK_SHIM("_setjmp", g_setjmp),
+    WINAPK_SHIM("setjmp", g_setjmp_mask),  WINAPK_SHIM("_setjmp", g_setjmp),
     WINAPK_SHIM("sigsetjmp", g_sigsetjmp), WINAPK_SHIM("longjmp", g_longjmp),
     WINAPK_SHIM("_longjmp", g_longjmp),    WINAPK_SHIM("siglongjmp", g_longjmp),
     WINAPK_SHIM("__longjmp_chk", g_longjmp),

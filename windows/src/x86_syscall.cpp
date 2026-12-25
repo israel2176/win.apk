@@ -97,7 +97,8 @@ constexpr LibcCall kLibcCalls[] = {
 };
 
 // The numbers the shim's own syscall() answers before it asks other_syscall (misc.cpp).
-constexpr uint16_t kShimSyscalls[] = {9, 10, 11, 13, 14, 24, 28, 39, 186, 200, 202, 204, 218, 228, 234, 318, 324};
+constexpr uint16_t kShimSyscalls[] = {9,   10,  11,  13,  14,  24,  28,  39,  129, 186,
+                                      200, 202, 204, 218, 228, 234, 297, 318, 324};
 
 template <typename F>
 F shim(const char* name) {

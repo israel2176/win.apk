@@ -29,6 +29,10 @@
 //     translated. The expected values are
 //     an arm64 CPU's, worked out here, not the host compiler's.
 //
+//   * Faults, with test/guest/arm64_fault_guest.c: an app's signal handlers
+//     for a bad load or store, a null call, BRK and a stack overflow in arm64
+//     code, which jump out, fix the page or set the registers.
+//
 //   * Speed, with test/guest/arm64_bench.c (built into this program too):
 //     each benchmark natively and on each engine, the JIT's translation cost,
 //     and where its time goes (arm64_guest.h, Stats).
@@ -167,6 +171,36 @@ WINAPK_GUEST_ABI int64_t host_va_sum(int64_t n, winapk::SysVVaList* va) {
 // exe's .text and a string in its .rdata, like the one gai_strerror returns.
 __attribute__((noinline)) int host_code_probe(int x) { return 3 * x + 1; }
 const char kHostString[] = "a string in the host's .rdata, as gai_strerror returns";
+
+// Faults in arm64 code, for the app's own handlers (arm64_fault_guest.c, #391).
+void run_faults(winapk::GuestLinker& linker, const char* file) {
+    std::printf("%s\n", file);
+    std::string error;
+    void* lib = linker.open(file, winapk::GuestLinker::kRtldNow, &error);
+    check("open", lib != nullptr, error);
+    if (!lib) return;
+    const auto run = [&](const char* name) {
+        void* fn = sym(linker, lib, name);
+        std::fflush(stdout);
+        return fn ? static_cast<int>(winapk::arm64::call(fn, nullptr, 0)) : -1;
+    };
+    int r = run("fault_siglongjmp");
+    check("a SIGSEGV handler leaves by siglongjmp: a load, the mask after it, a store, memcpy, a null call, raise",
+          r == 63, std::to_string(r));
+    r = run("fault_in_callback");
+    check("... from a callback of qsort to before the call", r == 3, std::to_string(r));
+    r = run("fault_mprotect");
+    check("a handler that makes the page writable: the store is made again", r == 1, std::to_string(r));
+    r = run("fault_stack_overflow");
+    check("a stack overflow runs the handler on the alternate stack", r == 1, std::to_string(r));
+    if (winapk::arm64::engine() == winapk::arm64::Engine::kAot &&
+        winapk::arm64::aot_lookup(reinterpret_cast<uint64_t>(sym(linker, lib, "fault_registers")))) {
+        return;  // translated code's registers are in the host's (arm64_guest.h, FaultPlace)
+    }
+    r = run("fault_registers");
+    check("a handler reads the registers at a load, a BRK and an undefined instruction, changes them and goes on "
+          "after it", r == 1, std::to_string(r));
+}
 
 void run_bridge(winapk::GuestLinker& linker, const char* file) {
     std::printf("%s\n", file);
@@ -1089,6 +1123,7 @@ int main(int argc, char** argv) {
         run_isa(linker, "libwinapk_arm64_isa_O3.so");
         run_isa(linker, "libwinapk_arm64_isa_lse.so");
         run_bridge(linker, "libwinapk_arm64_bridge.so");
+        run_faults(linker, "libwinapk_arm64_fault.so");
         run_flow(linker, "libwinapk_arm64_flow.so");
         run_tls(linker, "libwinapk_arm64_tls.so");
         run_eh(linker, std::filesystem::u8path(argv[1]));

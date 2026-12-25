@@ -424,7 +424,7 @@ const LibcCall* libc_call(uint64_t nr) {
 bool known_syscall(uint64_t nr) {
     switch (nr) {
         case 98: case 178: case 172: case 124: case 278: case 113: case 233: case 283:   // via the shim's syscall()
-        case 123:
+        case 123: case 138: case 240:
         case 56: case 57: case 62: case 63: case 64: case 79: case 80: case 93: case 94:  // via libc functions
         case 96: case 134: case 135:  // set_tid_address, rt_sigaction, rt_sigprocmask
         case 17: case 115: case 141: case 168:  // getcwd, clock_nanosleep, getpriority, getcpu
@@ -566,6 +566,8 @@ int64_t do_syscall(uint64_t nr, const uint64_t a[6]) {
         case 113: return via(228);  // clock_gettime
         case 233: return via(28);   // madvise
         case 283: return via(324);  // membarrier
+        case 138: return via(129);  // rt_sigqueueinfo
+        case 240: return via(297);  // rt_tgsigqueueinfo
         case 96: return set_tid_address(reinterpret_cast<uint32_t*>(a[0]));  // cleared and woken at thread end
         case 134:  // rt_sigaction(sig, act, old, sigsetsize): the kernel's struct sigaction
             return raw_rt_sigaction(static_cast<int>(a[0]), reinterpret_cast<const void*>(a[1]),
