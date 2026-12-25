@@ -323,6 +323,7 @@ functions, every one declared with the System V calling convention
 | `setjmp.cpp` | `setjmp` and `longjmp` for guest code |
 | `cpuinfo.cpp` | `/proc/cpuinfo` (a block per logical processor, the flags under Linux's names for what CPUID reports, the topology Windows reports) and `/sys/devices/system/cpu/{possible,present,online}`, as an x86_64 device's kernel shows them: files under the Android root, written when a path names one |
 | `cacerts.cpp` | Android's `/system/etc/security/cacerts` built from the roots Windows trusts plus the JDK's |
+| `resolver.cpp` | `<resolv.h>`, `<arpa/nameser.h>` and the NDK's `android_res_*`: names and messages built and read as Bionic does, queries sent raw (UDP, TCP for a cut answer) to the name servers of the default network, the adapter with a gateway Windows prefers; `getaddrinfo` stays Windows' (`socket.cpp`) |
 | `zlib.cpp` | `libz.so` on a statically linked zlib, with the guest's `z_stream` layout converted on every call |
 | `icu.cpp` | the NDK's `libicu.so` (299 of its 306 functions, `icu_ndk.inc` by `tools/gen_icu_ndk.py`; not the seven that take a callback), and `libicuuc.so` and `libicui18n.so` with what .NET looks up besides, on Windows' own `icu.dll` (Windows 10 1903 and later), loaded when an app first asks |
 

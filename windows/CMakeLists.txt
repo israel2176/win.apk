@@ -45,6 +45,7 @@ add_library(winapk_loader STATIC
   src/bionic/fd.cpp
   src/bionic/inotify.cpp
   src/bionic/socket.cpp
+  src/bionic/resolver.cpp
   src/bionic/fd_transfer.cpp
   src/bionic/looper.cpp
   src/bionic/zlib.cpp
@@ -138,6 +139,10 @@ target_link_libraries(winapk-art-stand-in-test PRIVATE winapk_loader)
 
 add_executable(winapk-bionic-test test/bionic_test.cpp)
 target_link_libraries(winapk-bionic-test PRIVATE winapk_loader)
+
+# <resolv.h> and android_res_* against a name server of the test's own (src/bionic/resolver.cpp).
+add_executable(winapk-resolver-test test/resolver_test.cpp)
+target_link_libraries(winapk-resolver-test PRIVATE winapk_loader)
 
 # ICU for native code on Windows' icu.dll (src/bionic/icu.cpp).
 add_executable(winapk-icu-test test/icu_test.cpp)
@@ -300,6 +305,7 @@ if(MINGW)
   target_link_options(winapk-thunk-test PRIVATE -static)
   target_link_options(winapk-linker-test PRIVATE -static)
   target_link_options(winapk-bionic-test PRIVATE -static)
+  target_link_options(winapk-resolver-test PRIVATE -static)
   target_link_options(winapk-syscall-test PRIVATE -static)
   target_link_options(winapk-crash-test PRIVATE -static -municode)
   target_link_options(winapk-arm64-test PRIVATE -static)

@@ -58,6 +58,7 @@ ShimTable timer_symbols();    // timers.cpp: alarm, setitimer, POSIX timers
 ShimTable signal_symbols();   // signal.cpp: sigaction, sigaltstack, masks, delivery of faults and self-sent signals
 ShimTable fd_symbols();       // fd.cpp: pipe, eventfd, poll, select, epoll
 ShimTable socket_symbols();   // socket.cpp: BSD sockets on Winsock, getaddrinfo, inet_*
+ShimTable resolver_symbols();  // resolver.cpp: <resolv.h>, <arpa/nameser.h>, android_res_*
 ShimTable looper_symbols();   // looper.cpp: the NDK's ALooper
 ShimTable process_symbols();  // process.cpp: posix_spawn, the exec family, waitpid on child processes
 ShimTable locale_symbols();   // locale.cpp: <locale.h>, UTF-8 conversion, <wctype.h>, more <wchar.h>
@@ -70,6 +71,14 @@ void* icu_resolve(const char* name);  // icu.cpp: libicuuc.so and libicui18n.so,
 
 // The guest's errno (`*__errno()`), per thread, in Linux numbering.
 int* guest_errno();
+
+// misc.cpp: what android_get_application_target_sdk_version answers from now on.
+void set_application_target_sdk(int version);
+
+// resolver.cpp: ns_msg_getflag of an arm64 guest, whose ns_msg comes by pointer; and a test's own name servers
+// (sockaddr_storage each) in place of the network's.
+int resolver_message_flag(const void* msg, int flag);
+void resolver_set_test_servers(const void* sockaddrs, size_t count);
 
 // Sets the guest's errno from a UCRT errno value, translated to Linux's.
 void set_errno_from_crt(int crt_errno);

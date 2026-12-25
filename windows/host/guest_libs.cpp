@@ -16,6 +16,7 @@
 
 #include <windows.h>
 
+#include "../src/bionic/bionic_internal.h"
 #include "winapk/abi_thunk.h"
 #include "winapk/arm64_guest.h"
 #include "winapk/guest_jni.h"
@@ -529,6 +530,10 @@ jboolean JNICALL load_class_hook(JNIEnv* env, jclass, jobject buffer, jint index
                                                                                                     : JNI_FALSE;
 }
 
+void JNICALL set_target_sdk_version(JNIEnv*, jclass, jint version) {
+    winapk::bionic::set_application_target_sdk(version);
+}
+
 // com.macapk.loader.NativeLinker.isReadable(ByteBuffer): every page of a direct buffer committed and readable.
 jboolean JNICALL is_readable(JNIEnv* env, jclass, jobject buffer) {
     if (!buffer) return JNI_FALSE;
@@ -554,6 +559,7 @@ const winapk::host::HostMethod kLinkerMethods[] = {
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "loadClassHook", "(Ljava/nio/ByteBuffer;I)Z",
                        load_class_hook),
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "isReadable", "(Ljava/nio/ByteBuffer;)Z", is_readable),
+    WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "setTargetSdkVersion", "(I)V", set_target_sdk_version),
 };
 
 // com.macapk.loader.CriticalNatives.isCritical, for jni_bind: whether ART

@@ -533,7 +533,7 @@ const std::unordered_map<std::string, void*>& all_symbols() {
         for (ShimTable t : {bionic::string_symbols(), bionic::printf_symbols(), bionic::pthread_symbols(),
                             bionic::stdio_symbols(), bionic::misc_symbols(), bionic::signal_symbols(),
                             bionic::timer_symbols(), bionic::locale_symbols(), bionic::fd_symbols(),
-                            bionic::socket_symbols(), bionic::looper_symbols(),
+                            bionic::socket_symbols(), bionic::resolver_symbols(), bionic::looper_symbols(),
                             bionic::zlib_symbols(), bionic::setjmp_symbols(), bionic::process_symbols(),
                             bionic::derived_symbols(), bionic::inotify_symbols()}) {
             add(t.symbols, t.count);
