@@ -25,6 +25,8 @@ struct SysVVaList;   // abi_thunk.h
 struct FdTransfer;   // fd_transfer.h
 }  // namespace winapk
 
+extern "C" char* tz_tzname[2];  // tzcode's `tzname` (time_zone.cpp)
+
 namespace winapk::bionic {
 
 // Guest C types whose size differs on Windows: Android's `long` is 64 bits
@@ -56,6 +58,7 @@ ShimTable scanf_symbols();    // scanf.cpp
 ShimTable execinfo_symbols(); // execinfo.cpp
 ShimTable stdio_symbols();    // stdio.cpp: FILE, file descriptors, directories, stat
 ShimTable setjmp_symbols();   // setjmp.cpp: setjmp and longjmp for x86_64 guests
+ShimTable time_zone_symbols();  // time_zone.cpp: localtime, mktime, strftime, on Bionic's tzcode
 ShimTable misc_symbols();     // misc.cpp: time, sysconf, system properties, environment, math
 ShimTable timer_symbols();    // timers.cpp: alarm, setitimer, POSIX timers
 ShimTable signal_symbols();   // signal.cpp: sigaction, sigaltstack, masks, delivery of faults and self-sent signals
@@ -74,6 +77,21 @@ void* icu_resolve(const char* name);  // icu.cpp: libicuuc.so and libicui18n.so,
 
 // The guest's errno (`*__errno()`), per thread, in Linux numbering.
 int* guest_errno();
+
+// time_zone.cpp. Bionic's struct tm: the C library's 9 ints, then two members of its own.
+struct GuestTm {
+    int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
+    int64_t tm_gmtoff;
+    const char* tm_zone;
+};
+WINAPK_GUEST_ABI GuestTm* g_localtime_r(const int64_t* t, GuestTm* out);
+WINAPK_GUEST_ABI size_t g_strftime(char* s, size_t n, const char* format, const GuestTm* t);
+WINAPK_GUEST_ABI void g_tzset();
+extern glong g_timezone;  // seconds west of UTC
+const std::string& device_time_zone();  // Windows' zone as persist.sys.timezone has it, "Asia/Jerusalem"
+std::wstring tzdata_dir();              // the folder of Android's zone file
+// misc.cpp: a system property's value, "" when unset.
+std::string property_value(const char* name);
 
 // misc.cpp: what android_get_application_target_sdk_version answers from now on.
 void set_application_target_sdk(int version);

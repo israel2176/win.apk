@@ -536,7 +536,7 @@ const std::unordered_map<std::string, void*>& all_symbols() {
                             bionic::socket_symbols(), bionic::resolver_symbols(), bionic::looper_symbols(),
                             bionic::zlib_symbols(), bionic::setjmp_symbols(), bionic::process_symbols(),
                             bionic::derived_symbols(), bionic::inotify_symbols(),
-                            bionic::execinfo_symbols()}) {
+                            bionic::execinfo_symbols(), bionic::time_zone_symbols()}) {
             add(t.symbols, t.count);
         }
         return m;

@@ -196,7 +196,24 @@ void emit_not_finite(Sink& out, std::string flags, const std::string& width, cha
     emit_text(out, flags, width, text);
 }
 
-// %La: the quad's own 112 bits, which nothing here has a type for.
+// A finite double as the quad of the same value.
+GuestQuad quad_of(double v) {
+    int exponent = 0;
+    const double fraction = std::frexp(std::fabs(v), &exponent);  // 0.5 to 1, or 0
+    unsigned __int128 bits = 0;
+    if (fraction != 0) {
+        const auto mantissa = static_cast<uint64_t>(std::ldexp(fraction, 53));  // its top bit is the quad's hidden one
+        bits = static_cast<unsigned __int128>(exponent - 1 + 16383) << 112 |
+               static_cast<unsigned __int128>(mantissa & ((1ull << 52) - 1)) << 60;
+    }
+    if (std::signbit(v)) bits |= static_cast<unsigned __int128>(1) << 127;
+    GuestQuad q;
+    std::memcpy(&q, &bits, sizeof q);
+    return q;
+}
+
+// %La: the quad's own 112 bits, which nothing here has a type for. %a goes the same way (quad_of): the C
+// runtime writes a 0 as "0x0.0000000000000p+0".
 void emit_quad_hex(Sink& out, const std::string& flags, const std::string& width, int precision, char conv,
                    GuestQuad q) {
     unsigned __int128 bits;
@@ -445,8 +462,14 @@ int format_with(Sink& out, const char* fmt, Args& args) {
                     break;
                 }
                 const double v = args.fp(number);
-                if (std::isfinite(v)) emit(out, head + conv, v);
-                else emit_not_finite(out, flags, width, conv, std::signbit(v), std::isnan(v));
+                if (!std::isfinite(v)) {
+                    emit_not_finite(out, flags, width, conv, std::signbit(v), std::isnan(v));
+                } else if (conv == 'a' || conv == 'A') {
+                    const int digits = has_precision ? std::atoi(precision.c_str()) : -1;
+                    emit_quad_hex(out, flags, width, digits, conv, quad_of(v));
+                } else {
+                    emit(out, head + conv, v);
+                }
                 break;
             }
             case 'n': {

@@ -259,78 +259,6 @@ WINAPK_GUEST_ABI unsigned g_sleep(unsigned s) {
     return static_cast<unsigned>((left + 999999999) / 1000000000LL);  // the seconds not slept
 }
 
-// struct tm is the same 9 ints on both sides, then Bionic adds tm_gmtoff (long)
-// and tm_zone (const char*).
-struct GuestTm {
-    int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
-    int64_t tm_gmtoff;
-    const char* tm_zone;
-};
-void to_guest_tm(const std::tm& t, GuestTm* g, int64_t gmtoff, const char* zone) {
-    g->tm_sec = t.tm_sec;
-    g->tm_min = t.tm_min;
-    g->tm_hour = t.tm_hour;
-    g->tm_mday = t.tm_mday;
-    g->tm_mon = t.tm_mon;
-    g->tm_year = t.tm_year;
-    g->tm_wday = t.tm_wday;
-    g->tm_yday = t.tm_yday;
-    g->tm_isdst = t.tm_isdst;
-    g->tm_gmtoff = gmtoff;
-    g->tm_zone = zone;
-}
-std::tm from_guest_tm(const GuestTm* g) {
-    std::tm t{};
-    t.tm_sec = g->tm_sec;
-    t.tm_min = g->tm_min;
-    t.tm_hour = g->tm_hour;
-    t.tm_mday = g->tm_mday;
-    t.tm_mon = g->tm_mon;
-    t.tm_year = g->tm_year;
-    t.tm_wday = g->tm_wday;
-    t.tm_yday = g->tm_yday;
-    t.tm_isdst = g->tm_isdst;
-    return t;
-}
-WINAPK_GUEST_ABI GuestTm* g_gmtime_r(const int64_t* t, GuestTm* out) {
-    std::tm tm;
-    const __time64_t v = *t;
-    if (_gmtime64_s(&tm, &v)) return nullptr;
-    to_guest_tm(tm, out, 0, "UTC");
-    return out;
-}
-WINAPK_GUEST_ABI GuestTm* g_localtime_r(const int64_t* t, GuestTm* out) {
-    std::tm tm;
-    const __time64_t v = *t;
-    if (_localtime64_s(&tm, &v)) return nullptr;
-    // The UTC offset in effect: the local broken-down time read back as UTC.
-    std::tm copy = tm;
-    const int64_t gmtoff = _mkgmtime64(&copy) - v;
-    to_guest_tm(tm, out, gmtoff, tm.tm_isdst > 0 ? "DST" : "STD");
-    return out;
-}
-WINAPK_GUEST_ABI GuestTm* g_gmtime(const int64_t* t) {
-    static thread_local GuestTm tm;
-    return g_gmtime_r(t, &tm);
-}
-WINAPK_GUEST_ABI GuestTm* g_localtime(const int64_t* t) {
-    static thread_local GuestTm tm;
-    return g_localtime_r(t, &tm);
-}
-WINAPK_GUEST_ABI int64_t g_mktime(GuestTm* g) {
-    std::tm t = from_guest_tm(g);
-    const int64_t r = _mktime64(&t);
-    if (r != -1) to_guest_tm(t, g, g->tm_gmtoff, g->tm_zone);
-    return r;
-}
-WINAPK_GUEST_ABI int64_t g_timegm(GuestTm* g) {
-    std::tm t = from_guest_tm(g);
-    return _mkgmtime64(&t);
-}
-WINAPK_GUEST_ABI size_t g_strftime(char* s, size_t n, const char* fmt, const GuestTm* g) {
-    const std::tm t = from_guest_tm(g);
-    return std::strftime(s, n, fmt, &t);
-}
 // wcsftime: strftime with the format and the result carried through UTF-8 (a wchar_t is 32 bits).
 // 0 when the result with its terminator does not fit in `n` wide characters, as strftime's.
 WINAPK_GUEST_ABI size_t g_wcsftime(char32_t* out, size_t n, const char32_t* fmt, const GuestTm* g) {
@@ -365,28 +293,6 @@ WINAPK_GUEST_ABI size_t g_wcsftime(char32_t* out, size_t n, const char32_t* fmt,
     out[count] = 0;
     return count;
 }
-// tzset fills Bionic's timezone (seconds west of UTC, a 64-bit long), daylight
-// and tzname from the host's zone. Guest code may read them without calling
-// tzset, so they are filled once at startup too.
-glong g_timezone = 0;
-int g_daylight = 0;
-char g_tzname_std[64] = "GMT", g_tzname_dst[64] = "GMT";
-char* g_tzname[2] = {g_tzname_std, g_tzname_dst};
-WINAPK_GUEST_ABI void g_tzset() {
-    _tzset();
-    // From Win32 rather than the CRT's _get_timezone family, which not every
-    // CRT this builds against exports. Bias is in minutes, UTC = local + Bias.
-    TIME_ZONE_INFORMATION tzi;
-    if (GetTimeZoneInformation(&tzi) == TIME_ZONE_ID_INVALID) return;
-    g_timezone = static_cast<glong>(tzi.Bias) * 60;
-    g_daylight = tzi.DaylightDate.wMonth != 0;
-    WideCharToMultiByte(CP_UTF8, 0, tzi.StandardName, -1, g_tzname_std, sizeof(g_tzname_std), nullptr, nullptr);
-    WideCharToMultiByte(CP_UTF8, 0, tzi.DaylightName, -1, g_tzname_dst, sizeof(g_tzname_dst), nullptr, nullptr);
-}
-const bool g_tz_ready = [] {
-    g_tzset();
-    return true;
-}();
 // strptime: Bionic's (libc/tzcode/strptime.c, OpenBSD's with Android's %v
 // and %P), in the C locale, which is the only one Bionic's strptime knows.
 // After parsing it fills tm_yday, tm_wday, tm_mon and tm_mday from what was
@@ -621,11 +527,11 @@ const unsigned char* strptime_in(const unsigned char* bp, const char* fmt, Guest
                     tm->tm_zone = bp[0] == 'G' ? kGmt : kUtc;
                     bp += 3;
                 } else {
-                    const unsigned char* ep = find_string(bp, &i, g_tzname, 2);
+                    const unsigned char* ep = find_string(bp, &i, tz_tzname, 2);
                     if (!ep) return nullptr;
                     tm->tm_isdst = i;
                     tm->tm_gmtoff = -g_timezone;
-                    tm->tm_zone = g_tzname[i];
+                    tm->tm_zone = tz_tzname[i];
                     bp = ep;
                 }
                 break;
@@ -1352,8 +1258,19 @@ uint32_t prop_serial(const std::pair<const std::string, std::string>& e) {
            ((changes == prop_changes().end() ? 0 : changes->second) << 1 & 0xffffff);
 }
 
+// The device's time zone is looked up when it is first asked for: naming it loads Windows' ICU.
+void name_time_zone() {
+    const std::string& zone = device_time_zone();
+    std::lock_guard<std::mutex> hold(g_props_lock);
+    props().emplace("persist.sys.timezone", zone);
+}
+void name_time_zone(const char* asked) {
+    if (asked && std::strcmp(asked, "persist.sys.timezone") == 0) name_time_zone();
+}
+
 // __system_property_get: the value's length, 0 (and "") when unset.
 WINAPK_GUEST_ABI int g_property_get(const char* name, char* value) {
+    name_time_zone(name);
     std::lock_guard<std::mutex> hold(g_props_lock);
     auto it = props().find(name ? name : "");
     if (it == props().end()) {
@@ -1365,8 +1282,16 @@ WINAPK_GUEST_ABI int g_property_get(const char* name, char* value) {
     value[n] = '\0';
     return static_cast<int>(n);
 }
+}  // namespace
+std::string property_value(const char* name) {
+    char v[kPropValueMax];
+    g_property_get(name, v);
+    return v;
+}
+namespace {
 // __system_property_find hands out an opaque prop_info: here the map entry.
 WINAPK_GUEST_ABI const void* g_property_find(const char* name) {
+    name_time_zone(name);
     std::lock_guard<std::mutex> hold(g_props_lock);
     auto it = props().find(name ? name : "");
     return it == props().end() ? nullptr : &*it;
@@ -3625,30 +3550,6 @@ WINAPK_GUEST_ABI GuestDiv g_div(int a, int b) { return {a / b, a % b}; }
 WINAPK_GUEST_ABI GuestLDiv g_ldiv(int64_t a, int64_t b) { return {a / b, a % b}; }
 WINAPK_GUEST_ABI int m_ilogbf(float x) { return ilogb_of(x); }
 
-// asctime's fixed form, "Thu Jan  1 00:00:00 1970\n" (26 bytes with the NUL).
-WINAPK_GUEST_ABI char* g_asctime_r(const GuestTm* g, char* buf) {
-    static const char kDays[] = "SunMonTueWedThuFriSat", kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    if (!g || !buf || g->tm_wday < 0 || g->tm_wday > 6 || g->tm_mon < 0 || g->tm_mon > 11) {
-        *guest_errno() = kEINVAL;
-        return nullptr;
-    }
-    std::snprintf(buf, 26, "%.3s %.3s%3d %.2d:%.2d:%.2d %d\n", kDays + 3 * g->tm_wday, kMonths + 3 * g->tm_mon,
-                  g->tm_mday, g->tm_hour, g->tm_min, g->tm_sec, 1900 + g->tm_year);
-    return buf;
-}
-WINAPK_GUEST_ABI char* g_asctime(const GuestTm* g) {
-    static thread_local char buf[26];
-    return g_asctime_r(g, buf);
-}
-WINAPK_GUEST_ABI char* g_ctime_r(const int64_t* t, char* buf) {
-    GuestTm tm;
-    return g_localtime_r(t, &tm) ? g_asctime_r(&tm, buf) : nullptr;
-}
-WINAPK_GUEST_ABI char* g_ctime(const int64_t* t) {
-    static thread_local char buf[26];
-    return g_ctime_r(t, buf);
-}
-
 // getrusage and times: the process's (or the thread's) processor time, the peak working set
 // as ru_maxrss (kilobytes) and the page faults; what Windows does not count stays 0.
 struct GuestRusage {
@@ -3775,6 +3676,7 @@ WINAPK_GUEST_ABI char* g_strsignal(int sig) {
 // The entries are copied out first: a callback may read or set properties, which takes the lock.
 using PropForeach = void(WINAPK_GUEST_ABI*)(const void*, void*);
 WINAPK_GUEST_ABI int g_property_foreach(PropForeach cb, void* cookie) {
+    name_time_zone();
     std::vector<const void*> all;
     {
         std::lock_guard<std::mutex> hold(g_props_lock);
@@ -4011,10 +3913,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("ldiv", g_ldiv),
     WINAPK_SHIM("lldiv", g_ldiv),
     WINAPK_SHIM("ilogbf", m_ilogbf),
-    WINAPK_SHIM("asctime", g_asctime),
-    WINAPK_SHIM("asctime_r", g_asctime_r),
-    WINAPK_SHIM("ctime", g_ctime),
-    WINAPK_SHIM("ctime_r", g_ctime_r),
     WINAPK_SHIM("getrusage", g_getrusage),
     WINAPK_SHIM("times", g_times),
     WINAPK_SHIM("mallinfo", g_mallinfo),
@@ -4132,15 +4030,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("clock_nanosleep", g_clock_nanosleep),
     WINAPK_SHIM("usleep", g_usleep),
     WINAPK_SHIM("sleep", g_sleep),
-    WINAPK_SHIM("gmtime_r", g_gmtime_r),
-    WINAPK_SHIM("localtime_r", g_localtime_r),
-    WINAPK_SHIM("gmtime", g_gmtime),
-    WINAPK_SHIM("localtime", g_localtime),
-    WINAPK_SHIM("mktime", g_mktime),
-    WINAPK_SHIM("timelocal", g_mktime),
-    WINAPK_SHIM("timegm", g_timegm),
-    WINAPK_SHIM("strftime", g_strftime),
-    WINAPK_SHIM("tzset", g_tzset),
     WINAPK_SHIM("mmap", g_mmap),
     WINAPK_SHIM("mmap64", g_mmap),
     WINAPK_SHIM("munmap", g_munmap),
@@ -4164,14 +4053,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("android_get_device_api_level", g_get_device_api_level),
     WINAPK_SHIM("android_get_application_target_sdk_version", g_get_application_target_sdk_version),
     WINAPK_SHIM("syscall", g_syscall),
-    WINAPK_SHIM("strftime_l", g_strftime),
     WINAPK_SHIM("wcsftime", g_wcsftime),
     WINAPK_SHIM("wcsftime_l", g_wcsftime),
     WINAPK_SHIM("strptime", g_strptime),
     WINAPK_SHIM("strptime_l", g_strptime),
-    {"timezone", &g_timezone},
-    {"daylight", &g_daylight},
-    {"tzname", g_tzname},
     {"in6addr_any", g_in6addr_any},
     {"in6addr_loopback", g_in6addr_loopback},
     WINAPK_SHIM("getenv", g_getenv),

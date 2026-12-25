@@ -555,7 +555,7 @@ themselves. By Bionic's suite:
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
 | `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (#391) |
 | `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |
-| `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (below) |
+| `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (since Bionic's own, below; two are left: `fork`, a parent process's clock) |
 | `stdlib` | 22 | pseudo-terminals, `system`, `realpath` (below) |
 | `netdb` | 19 | `gethostbyaddr`, `gethostent`, the host names of loopback (since added) |
 | `math_h` (twice, the second with long double) | 12 | a result one unit in the last place off |
@@ -576,7 +576,7 @@ Three findings the numbers do not show:
   the function under test. An app on Android 10 and later cannot read most
   of it either.
 
-Three of these are not point fixes: `stdio`, `math_h` and `time`. The first
+Three of these were not point fixes: `stdio`, `math_h` and `time`. The first
 two are answered by the host's C runtime, whose formatting and last digits are
 Microsoft's, and each difference is patched in the shim after the fact; time
 zones are Windows' (a zone is "STD" or "DST", `TZ` is not read, `%Z` prints
@@ -588,8 +588,11 @@ give Android's answers by construction and close most of 286 tests' worth at
 once. That replaces a layer, so it
 is an issue (#388), not a change made here. (Since: `stdio` is Win.apk's own,
 `streams.cpp`, `scanf.cpp` and the rest of `printf.cpp`, written to Bionic's
-behaviour over the shim's descriptors. `libm` stays the host's: six tests differ,
-each in the last digit.)
+behaviour over the shim's descriptors. `time` is Bionic's `tzcode` as it is,
+`third_party/tzcode`, over the zone file a device has, `bin\aosp\tz\tzdata`,
+made from IANA's release by `scripts/update_tzdata.sh`; guest code that reads the
+file itself, as Go and cctz do, finds it at `/apex/com.android.tzdata/etc/tz/tzdata`.
+`libm` stays the host's: six tests differ, each in the last digit.)
 
 ## 9. CtsJniTestCases in Win.apk
 

@@ -1475,6 +1475,45 @@ static void test_bionic_names(void) {
           iswlower(0x3b4) && iswupper(0x394) && towupper(0x44f) == 0x42f && !iswupper(0x5d0) && !iswlower(0x5d0), 0);
 }
 
+// The calendar on Bionic's tzcode and Android's zone file.
+struct tm_g { int sec, min, hour, mday, mon, year, wday, yday, isdst; long gmtoff; const char* zone; };
+struct tm_g* localtime_r(const long*, struct tm_g*);
+struct tm_g* gmtime_r(const long*, struct tm_g*);
+long mktime(void*);
+unsigned long strftime(char*, unsigned long, const char*, const void*);
+int unsetenv(const char*);
+void tzset(void);
+extern char* tzname[2];
+extern long timezone;
+static void test_time_zones(void) {
+    struct tm_g t;
+    const long before = -86400;
+    check("gmtime_r before 1970", gmtime_r(&before, &t) && t.year == 69 && t.mon == 11 && t.mday == 31, 0);
+    setenv("TZ", "Asia/Jerusalem", 1);
+    const long summer = 1719835200, winter = 1704110400;  // 1 July and 1 January 2024, 12:00 UTC
+    check("TZ=Asia/Jerusalem in summer is IDT, +3", localtime_r(&summer, &t) && t.hour == 15 && t.isdst == 1 &&
+                                                         t.gmtoff == 10800 && !strcmp(t.zone, "IDT"), t.zone);
+    check("and in winter IST, +2", localtime_r(&winter, &t) && t.hour == 14 && t.isdst == 0 && t.gmtoff == 7200 &&
+                                       !strcmp(t.zone, "IST"), t.zone);
+    check("mktime reads it back", mktime(&t) == winter, 0);
+    char text[64];
+    strftime(text, sizeof text, "%F %T %Z %z %s", &t);
+    check("strftime %Z, %z and %s", !strcmp(text, "2024-01-01 14:00:00 IST +0200 1704110400"), text);
+    tzset();
+    check("tzname and timezone",
+          !strcmp(tzname[0], "IST") && !strcmp(tzname[1], "IDT") && timezone == -7200, tzname[0]);
+    unsetenv("TZ");
+    char zone[92];
+    check("persist.sys.timezone names the device's zone",
+          __system_property_get("persist.sys.timezone", zone) > 2, zone);
+    check("with no TZ, localtime has a zone", localtime_r(&summer, &t) && t.zone && *t.zone, t.zone);
+    char head[7] = "";
+    const int fd = open("/apex/com.android.tzdata/etc/tz/tzdata", 0);
+    check("the zone file opens by its Android path",
+          fd >= 0 && read(fd, head, 6) == 6 && !strcmp(head, "tzdata"), head);
+    close(fd);
+}
+
 static void test_net_databases_and_mounts(const char* dir) {
     struct servent* sv = getservbyname("ssh", "tcp");
     check("getservbyname(ssh, tcp) is port 22, in network order",
@@ -3615,8 +3654,6 @@ ldiv_t ldiv(long, long);
 ldiv_t lldiv(long, long);
 int ilogbf(float);
 char* strcasestr(const char*, const char*);
-struct tm_g { int sec, min, hour, mday, mon, year, wday, yday, isdst; long gmtoff; const char* zone; };
-struct tm_g* gmtime_r(const long*, struct tm_g*);
 char* asctime_r(const struct tm_g*, char*);
 char* ctime(const long*);
 struct rusage_g { long utime[2], stime[2], maxrss, rest[13]; };
@@ -4099,6 +4136,7 @@ EXPORT int bionic_test(const char* dir) {
     test_search_and_small_libc(dir);
     test_users_and_groups();
     test_bionic_names();
+    test_time_zones();
     test_net_databases_and_mounts(dir);
     test_at_and_cacerts(dir);
     test_zlib(dir);
