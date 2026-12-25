@@ -15,6 +15,8 @@
 
 #include "winapk/arm64_guest.h"
 
+#include "../bionic/bionic_internal.h"
+
 #include "winapk/guest_abi.h"
 #include "winapk/host_code.h"
 #include "winapk/linker.h"
@@ -662,6 +664,9 @@ int64_t do_syscall(uint64_t nr, const uint64_t a[6]) {
     }
 }
 
+// A structure of over 16 bytes by value is a pointer to a copy of it (AAPCS64), and words on the stack in System V.
+WINAPK_GUEST_ABI int a64_ns_msg_getflag(const void* msg, int flag) { return bionic::resolver_message_flag(msg, flag); }
+
 // a5 (mmap's offset) is the guest's x6, which the bridge passes on as the first stack argument; a caller
 // with fewer arguments leaves whatever x6 held, which only the calls that take six read.
 WINAPK_GUEST_ABI int64_t a64_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4,
@@ -723,6 +728,7 @@ void* abi_override(const char* name) {
         {"fopen64", reinterpret_cast<void*>(&a64_fopen)},
         {"getauxval", reinterpret_cast<void*>(&a64_getauxval)},
         {"uname", reinterpret_cast<void*>(&a64_uname)},
+        {"ns_msg_getflag", reinterpret_cast<void*>(&a64_ns_msg_getflag)},
         {"__fe_dfl_env", const_cast<void*>(static_cast<const void*>(&a64_fe_dfl_env))},
     };
     for (const auto& o : kOverrides) {

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.winapk.ndklibs" android:versionCode="1" android:versionName="1">
-    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="33" />
     <application android:label="NDK libraries" android:extractNativeLibs="true">
         <activity android:name=".ProbeActivity" android:exported="true">
             <intent-filter>

@@ -53,7 +53,7 @@ public final class VMRuntime {
     // docs/legacy-compat-audit_2026-08-24.md 5.2.
     //
     // Two sources now feed it, in AOSP's own order of authority: an explicit
-    // setTargetSdkVersion (Application.macapkInitVersion makes that call the
+    // setTargetSdkVersion (AospApp.start makes that call the
     // moment the loader hands over the parsed manifest, which is our
     // handleBindApplication), and failing that a LAZY read of the app's own
     // ApplicationInfo, so a guest that asks before the loader has pushed still
@@ -102,6 +102,11 @@ public final class VMRuntime {
     public synchronized void setTargetSdkVersion(int targetSdkVersion) {
         this.targetSdkVersion = targetSdkVersion;
         this.targetSdkVersionSet = true;
+        try {
+            com.macapk.loader.NativeLinker.setTargetSdkVersion(targetSdkVersion);
+        } catch (UnsatisfiedLinkError e) {
+            // a JVM without the runtime's natives (the tests on a plain one)
+        }
     }
 
     /** Some forks expose a static getSdkVersion mirroring Build.VERSION.SDK_INT. */

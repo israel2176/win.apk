@@ -1369,6 +1369,10 @@ WINAPK_GUEST_ABI int g_get_device_api_level() {
     return g_property_get("ro.build.version.sdk", v) ? std::atoi(v) : -1;
 }
 
+// The app's targetSdkVersion: Bionic's own default, the API level it is of, until the app is bound (NativeLinker).
+std::atomic<int> g_target_sdk{34};
+WINAPK_GUEST_ABI int g_get_application_target_sdk_version() { return g_target_sdk; }
+
 // ---- environment -------------------------------------------------------------------------
 std::mutex g_env_lock;
 std::map<std::string, std::string>& env() {
@@ -3996,6 +4000,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__system_property_read_callback", g_property_read_callback),
     WINAPK_SHIM("__system_property_set", g_property_set),
     WINAPK_SHIM("android_get_device_api_level", g_get_device_api_level),
+    WINAPK_SHIM("android_get_application_target_sdk_version", g_get_application_target_sdk_version),
     WINAPK_SHIM("syscall", g_syscall),
     WINAPK_SHIM("strftime_l", g_strftime),
     WINAPK_SHIM("wcsftime", g_wcsftime),
@@ -4380,6 +4385,8 @@ void mini_bionic_program_mode(const std::vector<std::string>& env) {
 }  // namespace winapk
 
 namespace winapk::bionic {
+void set_application_target_sdk(int version) { g_target_sdk = version; }
+
 ShimTable misc_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 
 char** guest_environ() {

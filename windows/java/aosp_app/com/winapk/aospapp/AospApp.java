@@ -179,6 +179,8 @@ public final class AospApp {
             throw new IllegalStateException("AospApp.start runs on the main looper's thread");
         }
         sInstance = app;
+        // As RuntimeInit.applicationInit does, before any of the app's code.
+        dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(app.info.targetSdkVersion);
         System.err.println("[win.apk] AOSP app layer: AOSP 14's ActivityThread, Instrumentation and Activity,"
                 + " over the in-process activity manager");
         try {

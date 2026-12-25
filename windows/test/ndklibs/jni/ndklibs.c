@@ -113,6 +113,7 @@ long read(int, void*, size_t);
 long write(int, const void*, size_t);
 int close(int);
 int getpid(void);
+int android_get_application_target_sdk_version(void);
 void _exit(int);
 
 #define JNI(name) __attribute__((visibility("default"))) Java_dev_winapk_ndklibs_ProbeActivity_##name
@@ -427,6 +428,7 @@ void JNI(images)(JNIEnv* env, jobject cls, jobject bitmap) {
 
 void JNI(networks)(JNIEnv* env, jobject cls) {
     (void)env, (void)cls;
+    CHECK("the app's targetSdkVersion is the manifest's", android_get_application_target_sdk_version() == 33);
     uint32_t count = 0;
     void *device = NULL, *model = NULL, *compilation = NULL;
     const char* name = "";
