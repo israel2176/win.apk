@@ -18,12 +18,24 @@
 // differs from a phone, which would not have installed such a package.
 package com.macapk.loader;
 
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageItemInfo;
+import android.content.pm.ProviderInfo;
+import android.content.pm.ServiceInfo;
 import android.content.pm.parsing.result.ParseResult;
 import android.content.pm.parsing.result.ParseTypeImpl;
 
+import com.android.server.pm.parsing.PackageInfoUtils;
+import com.android.server.pm.parsing.pkg.AndroidPackageUtils;
 import com.android.server.pm.parsing.pkg.ParsedPackage;
+import com.android.server.pm.pkg.AndroidPackage;
+import com.android.server.pm.pkg.PackageUserStateInternal;
+import com.android.server.pm.pkg.component.ParsedActivity;
 import com.android.server.pm.pkg.component.ParsedComponent;
 import com.android.server.pm.pkg.component.ParsedMainComponent;
+import com.android.server.pm.pkg.component.ParsedProvider;
+import com.android.server.pm.pkg.component.ParsedService;
 import com.android.server.pm.pkg.parsing.ParsingPackageUtils;
 
 import java.io.File;
@@ -56,9 +68,23 @@ final class AospManifest {
     private final List<com.android.server.pm.pkg.component.ParsedPermission> permissions;
     private final List<com.android.server.pm.pkg.component.ParsedPermissionGroup> permissionGroups;
     private final String packageName;
+    /** The package, and its components by class name: what the infos below are made of. */
+    private final AndroidPackage pkg;
+    private final Map<String, ParsedActivity> activities = new HashMap<>();
+    private final Map<String, ParsedActivity> receivers = new HashMap<>();
+    private final Map<String, ParsedService> services = new HashMap<>();
+    private final Map<String, ParsedProvider> providers = new HashMap<>();
+    /** A package installed for the user with nothing changed since: whether it, or a component, is
+     *  enabled is MacApkPackageManager's to say. */
+    private static final PackageUserStateInternal INSTALLED = PackageUserStateInternal.DEFAULT;
 
     private AospManifest(ParsedPackage p) {
         packageName = p.getPackageName();
+        pkg = (AndroidPackage) p;
+        for (ParsedActivity c : p.getActivities()) activities.put(c.getName(), c);
+        for (ParsedActivity c : p.getReceivers()) receivers.put(c.getName(), c);
+        for (ParsedService c : p.getServices()) services.put(c.getName(), c);
+        for (ParsedProvider c : p.getProviders()) providers.put(c.getName(), c);
         applicationEnabled = p.isEnabled();
         note(p.getActivities());
         for (com.android.server.pm.pkg.component.ParsedActivity act : p.getActivities()) {
@@ -148,6 +174,48 @@ final class AospManifest {
             out.add(com.android.server.pm.parsing.PackageInfoUtils.generatePermissionGroupInfo(g, flags));
         }
         return out;
+    }
+
+    /** What PackageManager answers for an activity (or alias) or a receiver of this class name with
+     *  these flags, as the system server makes it (PackageInfoUtils), its applicationInfo `app`; null
+     *  when the parse has none of that name. The next two: a service's, a provider's. */
+    ActivityInfo activityInfo(String className, long flags, ApplicationInfo app) {
+        ParsedActivity a = activities.get(className);
+        if (a == null) a = receivers.get(className);
+        return own(PackageInfoUtils.generateActivityInfo(pkg, a, flags, INSTALLED, app, 0, null));
+    }
+
+    ServiceInfo serviceInfo(String className, long flags, ApplicationInfo app) {
+        return own(PackageInfoUtils.generateServiceInfo(pkg, services.get(className), flags, INSTALLED, app, 0, null));
+    }
+
+    ProviderInfo providerInfo(String className, long flags, ApplicationInfo app) {
+        return own(PackageInfoUtils.generateProviderInfo(pkg, providers.get(className), flags, INSTALLED, app, 0, null));
+    }
+
+    /** The package's ApplicationInfo as its manifest alone gives it, for these flags: what the
+     *  installation adds (paths, uid, native library directory, installed) is the caller's. */
+    ApplicationInfo applicationInfo(long flags) {
+        ApplicationInfo info = AndroidPackageUtils.generateAppInfoWithoutState(pkg);
+        info.flags = PackageInfoUtils.appInfoFlags(pkg, null);
+        info.privateFlags = PackageInfoUtils.appInfoPrivateFlags(pkg, null);
+        // PackageInfoUtils.appInfoPrivateFlagsExt without the system server's list of the platform's
+        // apps that may use hidden API, which no app here is on.
+        info.privateFlagsExt = (pkg.isProfileable() ? ApplicationInfo.PRIVATE_FLAG_EXT_PROFILEABLE : 0)
+                | (pkg.hasRequestForegroundServiceExemption()
+                        ? ApplicationInfo.PRIVATE_FLAG_EXT_REQUEST_FOREGROUND_SERVICE_EXEMPTION : 0)
+                | (pkg.isAttributionsUserVisible() ? ApplicationInfo.PRIVATE_FLAG_EXT_ATTRIBUTIONS_ARE_USER_VISIBLE : 0)
+                | (pkg.isOnBackInvokedCallbackEnabled()
+                        ? ApplicationInfo.PRIVATE_FLAG_EXT_ENABLE_ON_BACK_INVOKED_CALLBACK : 0);
+        if ((flags & android.content.pm.PackageManager.GET_META_DATA) == 0) info.metaData = null;
+        return own(info);
+    }
+
+    /** The parse is kept and on a device the info crosses to the app in a parcel: the app gets a
+     *  Bundle of its own, so that what it puts there stays its own. */
+    private static <T extends PackageItemInfo> T own(T info) {
+        if (info != null && info.metaData != null) info.metaData = new android.os.Bundle(info.metaData);
+        return info;
     }
 
     // path -> { length, modified, AospManifest or NONE }
