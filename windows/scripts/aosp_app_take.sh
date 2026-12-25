@@ -40,11 +40,13 @@
 # module its builders call (jarjar's Preconditions and SdkLevel); its manager is handed out over an
 # in-process ISafetyCenterManager with Safety Center off (windows/java/aosp_app SafetyCenterService).
 # android.content.om: the whole package, with no manager handed out (AOSP's DocumentsUI names it).
+# android.speech.tts: the whole package, TextToSpeech with the engine's side of it (TextToSpeechService);
+# Windows' voices are the engine (com.macapk.loader.HostSpeechService).
 # MimeIconUtils: ContentResolver.getTypeInfo's icons and labels, from framework-res.
 # Rational, SpannableString, SpannedString, MimeTypeMap and libcore's MimeMap with the factory of the
 # platform's types: no apps extend them, but AOSP's need nothing of Win.apk's (build_aosp_app.sh adds the
 # lists the factory reads, res/*.mime.types).
-PLATFORM_TAKE='android/app/slice/.*|android/app/appsearch/.*|android/net/wifi/(aware|rtt)/.*|android/safetycenter/.*|android/content/om/.*'
+PLATFORM_TAKE='android/app/slice/.*|android/app/appsearch/.*|android/net/wifi/(aware|rtt)/.*|android/safetycenter/.*|android/content/om/.*|android/speech/tts/.*'
 PLATFORM_TAKE+='|com/android/internal/util/MimeIconUtils|android/util/Rational|android/text/(SpannableString|SpannableStringInternal|SpannedString)|android/webkit/MimeTypeMap'
 PLATFORM_TAKE+='|android/content/type/DefaultMimeMapFactory|libcore/content/type/MimeMap([$].*)?'
 PLATFORM_TAKE+='|android/permission/jarjar/com/android/(internal/util/Preconditions|modules/utils/build/SdkLevel)'

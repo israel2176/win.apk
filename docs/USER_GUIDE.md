@@ -826,6 +826,11 @@ cancels the print. There is no print preview, and pages go to the printer as
 pictures of up to 600 dpi. A printer that writes a file, such as Microsoft
 Print to PDF, asks where to save it.
 
+Apps that **read aloud** (a book reader, a translator, directions) speak with
+Windows' voices. An app offers the languages Windows has a voice for: add more,
+Hebrew for example, in **Windows Settings > Time & language > Speech >
+Manage voices**, then start the app again.
+
 Apps use Windows' proxy, as a phone's apps use the one its Wi-Fi settings
 name: whatever **Windows Settings > Network & internet > Proxy** says (a
 proxy server and its exceptions, a setup script, or automatic detection)

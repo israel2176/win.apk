@@ -502,6 +502,8 @@ jobs:
         run: ./build/winapk-aot-stamp-test.exe
       - name: Run the user verification test (Windows Hello's answers as BiometricManager and BiometricPrompt give them)
         run: ./build/winapk-user-verification-test.exe
+      - name: Run the speech test (text spoken by Windows' voices, the words' places in the sound)
+        run: ./build/winapk-speech-test.exe
       - name: Run the host code test (which pages of a PE image an arm64 library may not mprotect)
         run: ./build/winapk-host-code-test.exe
       - name: Run the App Link sign-in window test (which navigation returns to the app)

@@ -83,6 +83,7 @@ HostMethods native_binder_methods();    // binder_win.cpp (MacApkBinderTransport
 HostMethods native_accessibility_methods(); // native_accessibility.cpp (HostAccessibility: screen readers)
 HostMethods native_text_input_methods();    // native_text_input.cpp (WindowsTextInput: input methods, touch keyboard)
 HostMethods native_data_protection_methods(); // native_data_protection.cpp (DataProtection: DPAPI, secrets at rest)
+HostMethods native_speech_methods();             // native_speech.cpp (HostSpeech: text to speech with Windows' voices)
 HostMethods native_user_verification_methods(); // native_user_verification.cpp (UserVerificationBridge: Windows Hello)
 
 // The app's directory under the data directory, where Boot renders the

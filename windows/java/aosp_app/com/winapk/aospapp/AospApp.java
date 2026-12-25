@@ -96,6 +96,8 @@ public final class AospApp {
                 new SliceService(this, new Handler(system.getLooper())));
         Services.register(Context.SAFETY_CENTER_SERVICE, android.safetycenter.ISafetyCenterManager.class,
                 new SafetyCenterService());
+        Services.register(Context.TEXT_TO_SPEECH_MANAGER_SERVICE, android.speech.tts.ITextToSpeechManager.class,
+                new TextToSpeechManagerService());
     }
 
     /** PackageManager.resolveActivity, as ActivityTaskManagerService resolves a start through

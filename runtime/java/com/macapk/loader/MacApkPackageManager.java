@@ -5908,6 +5908,7 @@ public final class MacApkPackageManager extends PackageManager {
         if (ri == null && macapkStandInsActive()) ri = macapkResolveGmsLegacySignInService(intent);
         if (ri == null && macapkStandInsActive()) ri = macapkResolveGmsLocationService(intent);
         if (ri == null) ri = macapkResolveCustomTabsService(intent);
+        if (ri == null) ri = macapkResolveSpeechService(intent);
         if (ri != null) out.add(ri);
         if (intent == null) return out;
 
@@ -6027,6 +6028,7 @@ public final class MacApkPackageManager extends PackageManager {
         if (ri == null && macapkStandInsActive()) ri = macapkResolveGmsLegacySignInService(intent);
         if (ri == null && macapkStandInsActive()) ri = macapkResolveGmsLocationService(intent);
         if (ri == null) ri = macapkResolveCustomTabsService(intent);
+        if (ri == null) ri = macapkResolveSpeechService(intent);
         if (ri != null) return ri;
         // Fall through to the hosted package's own services (v1.0.1177). This
         // is the call firebase-messaging's ServiceStarter makes to locate the
@@ -6062,6 +6064,37 @@ public final class MacApkPackageManager extends PackageManager {
         si.applicationInfo = app;
         android.content.IntentFilter f = new android.content.IntentFilter();
         f.addAction(HostCustomTabsService.ACTION);
+        ResolveInfo ri = new ResolveInfo();
+        ri.serviceInfo = si;
+        ri.filter = f;
+        ri.resolvePackageName = MACAPK_HOST_PACKAGE;
+        ri.isDefault = true;
+        ri.match = android.content.IntentFilter.MATCH_CATEGORY_EMPTY;
+        return ri;
+    }
+
+    /** The host's text to speech engine (HostSpeechService): a system app's
+     *  service, which TtsEngines ranks and names. */
+    private ResolveInfo macapkResolveSpeechService(Intent intent) {
+        if (intent == null || !android.speech.tts.TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE
+                .equals(intent.getAction())) return null;
+        String want = intent.getPackage();
+        if (want != null && !MACAPK_HOST_PACKAGE.equals(want)) return null;
+        ComponentName explicit = intent.getComponent();
+        if (explicit != null && !MACAPK_HOST_PACKAGE.equals(explicit.getPackageName())) return null;
+        android.content.pm.ServiceInfo si = new android.content.pm.ServiceInfo();
+        si.packageName = MACAPK_HOST_PACKAGE;
+        si.name = HostSpeechService.class.getName();
+        si.nonLocalizedLabel = "Windows";
+        si.exported = true;
+        si.enabled = true;
+        android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.packageName = MACAPK_HOST_PACKAGE;
+        app.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM;
+        app.enabled = true;
+        si.applicationInfo = app;
+        android.content.IntentFilter f = new android.content.IntentFilter();
+        f.addAction(intent.getAction());
         ResolveInfo ri = new ResolveInfo();
         ri.serviceInfo = si;
         ri.filter = f;

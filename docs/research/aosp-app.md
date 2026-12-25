@@ -243,6 +243,9 @@ closure of what they name that Win.apk lacks, bounded to AOSP's plumbing
   provider's `onSlicePinned`), grants, `hasSliceAccess` false. The
   `android.app.slice` package is AOSP's, taken with the other platform classes
   apps extend that Win.apk had none of (`aosp_app_take.sh`, `PLATFORM_TAKE`).
+- `TextToSpeechManagerService` (`ITextToSpeechManager`, "texttospeech"): binds the
+  engine an app's `TextToSpeech` asks for; Windows' voices are one
+  (`com.macapk.loader.HostSpeechService`).
 - `SafetyCenterService` (`ISafetyCenterManager`, "safety_center"): what AOSP's
   `SafetyCenterManager` asks, answered as a phone whose config disables Safety
   Center: `isSafetyCenterEnabled` false, a source's data dropped, nothing to
