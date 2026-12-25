@@ -285,6 +285,12 @@ final class SettingsStore {
         // The true value here is this MAC's boot count, counted from the first
         // time Mac.apk saw it (hostBootCount).
         if (NS_GLOBAL.equals(ns) && "boot_count".equals(name)) return hostBootCount();
+        // Settings.Global.DEVICE_NAME: AOSP's SettingsProvider writes it on first
+        // boot as def_device_name_simple ("%1$s") of Build.MODEL, so a device
+        // never answers null. Provision Home passes it straight to a Kotlin
+        // non-null parameter in Application.onCreate and died on null (#410).
+        // Answered at read time, not stored, so it follows Build.MODEL.
+        if (NS_GLOBAL.equals(ns) && "device_name".equals(name)) return android.os.Build.MODEL;
         // Settings.Global.ADB_ENABLED: 1 only on a GMS host the owner opted into
         // accepting debug-signed Google apps (the broker sets MACAPK_DEBUG_CERTS=1).
         // GMS's GoogleCertificates gate (m5.cg.b) reads this as the first of two

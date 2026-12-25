@@ -726,12 +726,25 @@ final class InitRepointPlan {
          * a {@code <clinit>} that throws NoClassDefFoundError and nothing else.
          * The real class comes from the platform at run time, so its absent
          * constructors prove nothing. A class with NO class data is not a stub:
-         * it is a class R8 emptied, constructor included.
+         * it is a class R8 emptied, constructor included; nor is one whose
+         * {@code <clinit>} returns, a class of the app's own R8 left nothing
+         * else of (kotlinx.coroutines.ExecutorCoroutineDispatcher in AOSP 14's
+         * EasterEgg, whose Key field is gone).
          */
         boolean looksLikeMissingClassStub(DexClass c) {
             if (!c.hasClassData() || !c.fields().isEmpty()) return false;
             List<DexMethod> ms = c.methods();
-            return ms.size() == 1 && "<clinit>".equals(ms.get(0).name());
+            if (ms.size() != 1 || !"<clinit>".equals(ms.get(0).name())) return false;
+            DexCode code = transientCode(ms.get(0));
+            if (code == null) return true;
+            try {
+                for (Instruction in : InstructionDecoder.decode(code.insns())) {
+                    if (!in.isPayload() && in.opcode() == 0x0e) return false;   // return-void
+                }
+            } catch (RuntimeException e) {
+                return true;
+            }
+            return true;
         }
 
         /**

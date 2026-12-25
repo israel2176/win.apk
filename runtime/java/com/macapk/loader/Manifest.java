@@ -372,6 +372,14 @@ public final class Manifest {
                     writePermission, forceUriPermissions, multiprocess, syncable,
                     flags, uriPermissionPatterns, pathPermissions);
         }
+        /** This entry with the authorities no earlier provider has. */
+        ProviderEntry withAuthorities(String auth) {
+            if (auth.equals(authorities)) return this;
+            return new ProviderEntry(name, auth, initOrder, enabled, exported,
+                    grantUriPermissions, metaData, metaDataTypes, readPermission,
+                    writePermission, forceUriPermissions, multiprocess, syncable,
+                    flags, uriPermissionPatterns, pathPermissions);
+        }
     }
     /** Every <provider> declared under <application>, in MANIFEST
      *  ORDER. Boot.java sorts by initOrder before instantiating. */
@@ -2017,6 +2025,20 @@ public final class Manifest {
         }
         if (target < 17 /* JELLY_BEAN_MR1 */) {
             for (int i : provExportedUnset) providers.set(i, providers.get(i).withExported(true));
+        }
+        // An authority belongs to the first <provider> that declares it: a later one keeps only the
+        // names still free, and with none it is no provider (AOSP ComponentResolver.addProvidersLocked,
+        // "Skipping provider name ..."). AOSP's Gallery2 gives a FileProvider and its GalleryProvider
+        // the same one.
+        java.util.Set<String> claimed = new java.util.HashSet<>();
+        for (int i = 0; i < providers.size(); i++) {
+            java.util.List<String> kept = new java.util.ArrayList<>();
+            for (String a : providers.get(i).authorities.split(";")) {
+                if (claimed.add(a)) kept.add(a);
+                else NativeLog.w(TAG, "skipping provider name " + a + " (in " + providers.get(i).name
+                        + "): already used");
+            }
+            providers.set(i, providers.get(i).withAuthorities(String.join(";", kept)));
         }
 
         // <uses-permission> / <uses-permission-sdk-23> / <permission> /

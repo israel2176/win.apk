@@ -96,6 +96,10 @@ public final class AospApp {
                 new SliceService(this, new Handler(system.getLooper())));
         Services.register(Context.SAFETY_CENTER_SERVICE, android.safetycenter.ISafetyCenterManager.class,
                 new SafetyCenterService());
+        Services.register(Context.TEXT_TO_SPEECH_MANAGER_SERVICE, android.speech.tts.ITextToSpeechManager.class,
+                new TextToSpeechManagerService());
+        Services.register(Context.SHORTCUT_SERVICE, android.content.pm.IShortcutService.class,
+                new ShortcutService(this, new Handler(system.getLooper())));
     }
 
     /** PackageManager.resolveActivity, as ActivityTaskManagerService resolves a start through
@@ -175,6 +179,8 @@ public final class AospApp {
             throw new IllegalStateException("AospApp.start runs on the main looper's thread");
         }
         sInstance = app;
+        // As RuntimeInit.applicationInit does, before any of the app's code.
+        dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(app.info.targetSdkVersion);
         System.err.println("[win.apk] AOSP app layer: AOSP 14's ActivityThread, Instrumentation and Activity,"
                 + " over the in-process activity manager");
         try {

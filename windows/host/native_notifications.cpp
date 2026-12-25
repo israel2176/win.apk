@@ -715,6 +715,11 @@ void set_app_user_model_id(const std::wstring& app_name) {
     if (FAILED(hr)) log("SetCurrentProcessExplicitAppUserModelID failed", hr);
 }
 
+std::wstring process_app_user_model_id() {
+    std::lock_guard<std::mutex> hold(g_lock);
+    return g_aumid;
+}
+
 HostMethods native_notifications_methods() { return {kMethods, sizeof(kMethods) / sizeof(kMethods[0])}; }
 
 }  // namespace winapk::host

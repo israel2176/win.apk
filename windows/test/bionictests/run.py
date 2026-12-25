@@ -68,6 +68,11 @@ os.makedirs(os.path.join(out, "logs"), exist_ok=True)
 # directory is made through the host's own tools when this runs elsewhere (Wine: Z:\\...).
 tmp = os.path.join(root[2:].replace("\\", "/") if os.name != "nt" and root[1:2] == ":" else root, "data", "local", "tmp")
 os.makedirs(tmp, exist_ok=True)
+# The file many tests read. An app may not on a device (SELinux), so Win.apk makes none.
+proc = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(tmp))), "proc")
+os.makedirs(proc, exist_ok=True)
+with open(os.path.join(proc, "version"), "w", encoding="utf-8") as f:
+    f.write("Linux version 5.15.0 (winapk) #1 SMP PREEMPT\n")
 tests = {s: n for s, n in list_tests().items() if "DeathTest" not in s}
 if os.environ.get("BIONIC_TEST_SUITES"):  # a regular expression: only these suites (no pass.txt check)
     tests = {s: n for s, n in tests.items() if re.fullmatch(os.environ["BIONIC_TEST_SUITES"], s)}

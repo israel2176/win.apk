@@ -136,6 +136,23 @@ public:
             if (!wait_restartable(seen, INFINITE)) return -1;
         }
     }
+    // A read that takes nothing (tee; splice, which takes what it could write).
+    int64_t peek(void* buf, size_t n, bool wait) {
+        for (;;) {
+            const uint32_t seen = g_generation.load();
+            {
+                std::lock_guard<std::mutex> hold(b_->lock);
+                if (!b_->data.empty()) {
+                    const size_t k = std::min(n, b_->data.size());
+                    std::copy_n(b_->data.begin(), k, static_cast<char*>(buf));
+                    return static_cast<int64_t>(k);
+                }
+                if (!b_->writer_open) return 0;  // end of file
+            }
+            if (nonblocking || !wait) return *guest_errno() = kEAGAIN, -1;
+            if (!wait_restartable(seen, INFINITE)) return -1;
+        }
+    }
     short ready(short events) override {
         std::lock_guard<std::mutex> hold(b_->lock);
         short r = 0;
@@ -296,6 +313,23 @@ public:
             }
         }
         return static_cast<int64_t>(done);
+    }
+    bool can_read() const { return can_read_; }
+    int64_t peek(void* buf, size_t n, bool wait) {
+        for (;;) {
+            const uint32_t seen = g_generation.load();
+            {
+                std::lock_guard<std::mutex> hold(b_->lock);
+                if (!b_->data.empty()) {
+                    const size_t k = std::min(n, b_->data.size());
+                    std::copy_n(b_->data.begin(), k, static_cast<char*>(buf));
+                    return static_cast<int64_t>(k);
+                }
+                if (b_->writers == 0) return 0;  // end of file
+            }
+            if (nonblocking || !wait) return *guest_errno() = kEAGAIN, -1;
+            if (!wait_restartable(seen, INFINITE)) return -1;
+        }
     }
     short ready(short events) override {
         std::lock_guard<std::mutex> hold(b_->lock);
@@ -558,6 +592,7 @@ struct GuestItimerspec {
     int64_t interval_sec, interval_nsec, value_sec, value_nsec;
 };
 
+}  // namespace
 int64_t clock_now_ns(int clock) {
     if (clock == 0 || clock == 5 || clock == 8) {  // REALTIME, REALTIME_COARSE, REALTIME_ALARM
         FILETIME ft;
@@ -574,6 +609,7 @@ int64_t clock_now_ns(int clock) {
     QueryPerformanceCounter(&c);
     return static_cast<int64_t>(c.QuadPart / freq * 1000000000LL + (c.QuadPart % freq) * 1000000000LL / freq);
 }
+namespace {
 
 class TimerFd final : public FdObject {
 public:
@@ -1058,7 +1094,10 @@ short epoll_peek(FdObject* o, short events, WaitPlan* plan, bool* is_epoll) {
     return ep ? ep->peek(events, plan) : 0;
 }
 
-WINAPK_GUEST_ABI int g_epoll_create1(int) { return fd_install(std::make_shared<Epoll>()); }
+WINAPK_GUEST_ABI int g_epoll_create1(int flags) {
+    if (flags & ~02000000) return *guest_errno() = kEINVAL, -1;
+    return fd_close_on_exec(fd_install(std::make_shared<Epoll>()), flags != 0);
+}
 WINAPK_GUEST_ABI int g_epoll_create(int size) {
     if (size <= 0) {
         *guest_errno() = kEINVAL;
@@ -1162,8 +1201,8 @@ WINAPK_GUEST_ABI int g_pipe2(int fds[2], int flags) {
         fd_close(rfd);
         return -1;
     }
-    fds[0] = rfd;
-    fds[1] = wfd;
+    fds[0] = fd_close_on_exec(rfd, flags & 02000000);
+    fds[1] = fd_close_on_exec(wfd, flags & 02000000);
     return 0;
 }
 WINAPK_GUEST_ABI int g_pipe(int fds[2]) { return g_pipe2(fds, 0); }
@@ -1178,7 +1217,7 @@ WINAPK_GUEST_ABI int g_eventfd(unsigned initial, int flags) {
     }
     auto e = std::make_shared<EventFd>(initial, (flags & 1) != 0);  // EFD_SEMAPHORE
     e->nonblocking = (flags & kONonblock) != 0;
-    return fd_install(e);
+    return fd_close_on_exec(fd_install(e), flags & 02000000);
 }
 WINAPK_GUEST_ABI int g_eventfd_read(int fd, uint64_t* value) {
     auto o = fd_object(fd);
@@ -1196,7 +1235,7 @@ WINAPK_GUEST_ABI int g_timerfd_create(int clock, int flags) {
     }
     auto t = std::make_shared<TimerFd>(clock);
     t->nonblocking = (flags & kONonblock) != 0;
-    return fd_install(t);
+    return fd_close_on_exec(fd_install(t), flags & 02000000);
 }
 WINAPK_GUEST_ABI int g_timerfd_settime(int fd, int flags, const GuestItimerspec* v, GuestItimerspec* old) {
     auto t = std::dynamic_pointer_cast<TimerFd>(fd_object(fd));
@@ -1240,21 +1279,75 @@ WINAPK_GUEST_ABI int g_ppoll_chk(GuestPollFd* fds, uint64_t nfds, const GuestTim
     return g_ppoll(fds, nfds, ts, mask);
 }
 
-// inotify and signalfd have no object here yet. The fallback's 0 was "descriptor 0": the caller
-// then read the runtime's standard input for its events.
-// TODO(inotify): an FdObject over ReadDirectoryChangesW; android.os.FileObserver is the Java side.
-WINAPK_GUEST_ABI int g_inotify() {
-    static std::atomic<bool> said{false};
-    say_once(said, "inotify_init()",
-             "the app's native code asked to watch files for changes, which is not supported yet; the call "
-             "fails with ENOSYS");
-    return *guest_errno() = kENOSYS, -1;
+// signalfd: its events are the signals of its mask that wait, blocked, for the reading thread or the
+// process; a read takes them as sigwait does (signal.cpp).
+struct GuestSignalfdSiginfo {  // struct signalfd_siginfo
+    uint32_t signo;
+    int32_t err, code;
+    uint32_t pid, uid;
+    int32_t fd;
+    uint32_t tid, band, overrun, trapno;
+    int32_t status, value_int;
+    uint64_t value_ptr, utime, stime, addr;
+    uint16_t addr_lsb;
+    uint8_t pad[46];
+};
+static_assert(sizeof(GuestSignalfdSiginfo) == 128, "Linux's struct signalfd_siginfo");
+class SignalFd final : public FdObject {
+public:
+    explicit SignalFd(uint64_t set) : set_(set) {}
+    void set_mask(uint64_t set) { set_ = set; }
+    int64_t read(void* buf, size_t n) override {
+        if (n < sizeof(GuestSignalfdSiginfo)) return *guest_errno() = kEINVAL, -1;
+        auto* out = static_cast<GuestSignalfdSiginfo*>(buf);
+        for (;;) {
+            const uint32_t seen = g_generation.load();
+            size_t got = 0;
+            for (TakenSignal t; got < n / sizeof(*out) && signal_take(set_, &t); ++got) {
+                GuestSignalfdSiginfo s{};
+                s.signo = static_cast<uint32_t>(t.sig);
+                s.code = t.code;
+                s.pid = static_cast<uint32_t>(t.pid);
+                s.uid = static_cast<uint32_t>(t.uid);
+                s.tid = static_cast<uint32_t>(t.timer);
+                s.overrun = static_cast<uint32_t>(t.overrun);
+                s.value_int = static_cast<int32_t>(t.value);
+                s.value_ptr = t.value;
+                out[got] = s;
+            }
+            if (got) return static_cast<int64_t>(got * sizeof(*out));
+            if (nonblocking) return *guest_errno() = kEAGAIN, -1;
+            if (!wait_restartable(seen, INFINITE)) return -1;
+        }
+    }
+    short ready(short events) override { return (events & kPollIn) && signals_pending(set_) ? kPollIn : 0; }
+    unsigned mode() const override { return 0600; }  // an anonymous inode: no file type
+
+private:
+    std::atomic<uint64_t> set_;
+};
+int make_signalfd(int fd, uint64_t set, int flags) {
+    if (flags & ~(kONonblock | 02000000)) return *guest_errno() = kEINVAL, -1;
+    set &= ~(uint64_t{1} << 8 | uint64_t{1} << 18);  // SIGKILL and SIGSTOP are left out, silently
+    if (fd != -1) {  // an existing one's new mask
+        const auto o = fd_object(fd);
+        const auto s = std::dynamic_pointer_cast<SignalFd>(o);
+        if (!s) return *guest_errno() = o ? kEINVAL : kEBADF, -1;
+        s->set_mask(set);
+        fd_notify();
+        return fd;
+    }
+    signal_fds_exist();
+    auto s = std::make_shared<SignalFd>(set);
+    s->nonblocking = (flags & kONonblock) != 0;
+    return fd_close_on_exec(fd_install(s), flags & 02000000);
 }
-// TODO(signalfd): an FdObject that signal.cpp's delivery writes to for the signals in its mask.
-WINAPK_GUEST_ABI int g_signalfd() {
-    static std::atomic<bool> said{false};
-    say_once(said, "signalfd()", "not supported yet; the call fails with ENOSYS");
-    return *guest_errno() = kENOSYS, -1;
+WINAPK_GUEST_ABI int g_signalfd(int fd, const uint64_t* set, int flags) {
+    return set ? make_signalfd(fd, *set, flags) : (*guest_errno() = kEFAULT, -1);
+}
+// The raw call: the kernel's sigset and its size.
+WINAPK_GUEST_ABI int g_signalfd4(int fd, const uint64_t* set, size_t size, int flags) {
+    return size == sizeof(*set) ? g_signalfd(fd, set, flags) : (*guest_errno() = kEINVAL, -1);
 }
 
 const ShimSymbol kSymbols[] = {
@@ -1286,12 +1379,9 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__poll_chk", g_poll_chk),
     WINAPK_SHIM("__ppoll_chk", g_ppoll_chk),
     WINAPK_SHIM("__ppoll64_chk", g_ppoll_chk),
-    WINAPK_SHIM("inotify_init", g_inotify),
-    WINAPK_SHIM("inotify_init1", g_inotify),
-    WINAPK_SHIM("inotify_add_watch", g_inotify),
-    WINAPK_SHIM("inotify_rm_watch", g_inotify),
     WINAPK_SHIM("signalfd", g_signalfd),
-    WINAPK_SHIM("signalfd4", g_signalfd),
+    WINAPK_SHIM("signalfd64", g_signalfd),
+    WINAPK_SHIM("signalfd4", g_signalfd4),
 };
 
 }  // namespace
@@ -1383,6 +1473,20 @@ void fd_notify() {
     g_generation.fetch_add(1);
     WakeByAddressAll(&g_generation);
     if (g_sleepers.load() > 0) wake_sleepers();  // the waits asleep in WSAPoll
+}
+
+uint32_t fd_generation() { return g_generation.load(); }
+bool fd_wait(uint32_t seen) { return wait_restartable(seen, INFINITE); }
+
+bool fd_is_pipe(int fd) {
+    const auto o = fd_object(fd);
+    return dynamic_cast<PipeReader*>(o.get()) || dynamic_cast<PipeWriter*>(o.get()) || dynamic_cast<FifoEnd*>(o.get());
+}
+int64_t fd_pipe_peek(int fd, void* buf, size_t n, bool wait) {
+    const auto o = fd_object(fd);
+    if (auto* p = dynamic_cast<PipeReader*>(o.get())) return p->peek(buf, n, wait);
+    if (auto* f = dynamic_cast<FifoEnd*>(o.get()); f && f->can_read()) return f->peek(buf, n, wait);
+    return *guest_errno() = kEBADF, -1;  // a pipe's writing end
 }
 
 // An eventfd another process sent (fd_transfer.h): its counter's section, now ours.

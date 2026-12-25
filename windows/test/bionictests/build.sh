@@ -76,6 +76,9 @@ for _ in 1 2 3 4 5 6 7 8; do
     done < "$WORK/log/drop.txt"
 done
 [ -x "$WORK/bionic-tests" ] || { cat "$WORK/log/link.log"; exit 1; }
+# What symbols.py reads: the names each library gives an app.
+mkdir -p "$WORK/maps"
+cp "$WORK"/bionic/{libc/libc,libm/libm,libdl/libdl}.map.txt "$WORK/maps/"
 echo "[bionictests] $WORK/bionic-tests: $(ls "$WORK"/obj/*_test.o | wc -l) test files"
 echo "[bionictests] not compiled: $(sort "$WORK/not-compiled.txt" | tr '\n' ' ')"
 echo "[bionictests] not linked: $(sort -u "$WORK/not-linked.txt" | tr '\n' ' ')"

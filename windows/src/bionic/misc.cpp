@@ -152,6 +152,16 @@ WINAPK_GUEST_ABI int g_gettimeofday(GuestTimeval* tv, void*) {
     }
     return 0;
 }
+// A loop that watches the clock is in guest code for a sliver of its time, where a signal could stop
+// it: it takes what was posted to it here.
+WINAPK_GUEST_ABI int g_clock_gettime_call(int clock, GuestTimespec* ts) {
+    signal_take_posted();
+    return g_clock_gettime(clock, ts);
+}
+WINAPK_GUEST_ABI int g_gettimeofday_call(GuestTimeval* tv, void* tz) {
+    signal_take_posted();
+    return g_gettimeofday(tv, tz);
+}
 WINAPK_GUEST_ABI int64_t g_time(int64_t* t) {
     const int64_t s = realtime_ns() / 1000000000LL;
     if (t) *t = s;
@@ -1010,7 +1020,7 @@ WINAPK_GUEST_ABI void* g_mmap(void* addr, size_t len, int prot, int flags, int f
     // the guest writing to the address it asked for.
     const bool fixed = flags & 0x10;
     void* want = fixed ? addr : nullptr;
-    const bool anonymous = (flags & 0x20) || fd < 0;
+    const bool anonymous = (flags & 0x20) || fd < 0 || fd_is_zero_device(fd);
     // MAP_SHARED, and MAP_PRIVATE read-only: on Linux a private page reads the
     // file's current bytes until the process writes it, so a read-only private
     // mapping sees later writes to the file too. Realm reads each commit
@@ -1303,6 +1313,14 @@ std::map<std::string, std::string>& props() {
         {"ro.debuggable", "0"},
         {"ro.secure", "1"},
     };
+    // An app shown an arm64 device (arm64_device) is shown one with a radio, as phones are: Virbox
+    // Protector stops an app whose baseband is empty, which only an emulator's is. "unknown" is what
+    // Build.RADIO says, and is enough.
+    static const bool radio = [] {
+        if (arm64_device()) m.emplace("gsm.version.baseband", "unknown");
+        return true;
+    }();
+    (void)radio;
     return m;
 }
 
@@ -1350,6 +1368,10 @@ WINAPK_GUEST_ABI int g_get_device_api_level() {
     char v[kPropValueMax];
     return g_property_get("ro.build.version.sdk", v) ? std::atoi(v) : -1;
 }
+
+// The app's targetSdkVersion: Bionic's own default, the API level it is of, until the app is bound (NativeLinker).
+std::atomic<int> g_target_sdk{34};
+WINAPK_GUEST_ABI int g_get_application_target_sdk_version() { return g_target_sdk; }
 
 // ---- environment -------------------------------------------------------------------------
 std::mutex g_env_lock;
@@ -1444,13 +1466,13 @@ WINAPK_GUEST_ABI int g_getppid() { return 1; }
 // An app's uid: android.os.Process.myUid(), which Boot gives the shim (set_app_uid); the same
 // for every id here, and the owner of the app's files (stat).
 WINAPK_GUEST_ABI uint32_t g_getuid() { return app_uid(); }
-// kill(getpid()) and the process-group forms land on the calling thread, as
-// a process-directed signal lands on whichever thread does not block it.
+// kill(getpid()) and the process-group forms go to the process: the calling
+// thread runs the handler unless it blocks the signal (signal_send_process).
 // Other processes are not the app's to signal here.
 WINAPK_GUEST_ABI int g_kill(int pid, int sig) {
     if (int r = 0; pid > 0 && child_kill(pid, sig, &r)) return r;
     if (pid != g_getpid() && pid != 0 && pid != -1) return *guest_errno() = kESRCH, -1;
-    const int err = signal_send(0, sig);
+    const int err = signal_send_process(sig, nullptr, GetCurrentThreadId());
     if (err) return *guest_errno() = err, -1;
     return 0;
 }
@@ -1599,57 +1621,98 @@ WINAPK_GUEST_ABI int g_prlimit(int, int resource, const GuestRlimit*, GuestRlimi
     return 0;
 }
 
-// sysconf: the values Bionic answers on an x86_64 device (libc/bionic/sysconf.cpp). The constant
-// ones are sysconf_values.inc's; an unknown name is EINVAL.
-struct SysconfValue {
-    int name;
-    int64_t value;
-};
-constexpr SysconfValue kSysconfValues[] = {
-#include "sysconf_values.inc"
-};
-int64_t physical_pages(bool available) {
-    MEMORYSTATUSEX ms{};
-    ms.dwLength = sizeof(ms);
-    GlobalMemoryStatusEx(&ms);
-    return static_cast<int64_t>((available ? ms.ullAvailPhys : ms.ullTotalPhys) / 4096);
-}
-int processor_count() {
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    return static_cast<int>(si.dwNumberOfProcessors);
-}
-// A resource limit as sysconf reports it: "no limit" is LONG_MAX.
-int64_t sysconf_rlimit(int resource) {
-    GuestRlimit r{};
-    g_getrlimit(resource, &r);
-    return r.cur > static_cast<uint64_t>(INT64_MAX) ? INT64_MAX : static_cast<int64_t>(r.cur);
-}
+// sysconf: Android 14's (bionic's sysconf.cpp; names in bits/sysconf.h). _SC_PAGESIZE and
+// _SC_PAGE_SIZE are two names with one answer: KittyMemory rounds what it patches down to a page
+// with the second, and with -1 for it asked mprotect for no page at all.
 WINAPK_GUEST_ABI glong g_sysconf(int name) {
+    constexpr glong kYes = 200809;    // _POSIX_VERSION, a feature bionic has
+    constexpr glong kNo = -1;         // one it lacks, or no limit: errno unchanged
+    auto limit = [](int resource) -> glong {
+        GuestRlimit r;
+        g_getrlimit(resource, &r);
+        return static_cast<glong>(r.cur);  // RLIM_INFINITY is -1
+    };
     switch (name) {
-        case 0: {  // _SC_ARG_MAX: a quarter of the stack limit, at most three quarters of 8 MB, at least ARG_MAX
-            const int64_t quarter = sysconf_rlimit(3) / 4, cap = 3 * (8 * 1024 * 1024) / 4;
-            const int64_t v = quarter < cap ? quarter : cap;
-            return v > 131072 ? v : 131072;
+        case 0x00: return 2 * 1024 * 1024;                     // _SC_ARG_MAX: a quarter of the 8 MB stack
+        case 0x05: return limit(6);                            // _SC_CHILD_MAX: RLIMIT_NPROC
+        case 0x06: return 100;                                 // _SC_CLK_TCK
+        case 0x0b: return limit(7);                            // _SC_OPEN_MAX: RLIMIT_NOFILE
+        case 0x27: case 0x28: return 4096;                     // _SC_PAGESIZE, _SC_PAGE_SIZE
+        case 0x60: case 0x61: {                                // _SC_NPROCESSORS_CONF/ONLN
+            SYSTEM_INFO si;
+            GetSystemInfo(&si);
+            return si.dwNumberOfProcessors;
         }
-        case 5: return sysconf_rlimit(6);          // _SC_CHILD_MAX: RLIMIT_NPROC
-        case 6: return 100;                        // _SC_CLK_TCK
-        case 11: return sysconf_rlimit(7);         // _SC_OPEN_MAX: RLIMIT_NOFILE
-        case 39: case 40: return 4096;             // _SC_PAGESIZE, _SC_PAGE_SIZE
-        case 96: case 97: return processor_count();  // _SC_NPROCESSORS_CONF, _SC_NPROCESSORS_ONLN
-        case 98: return physical_pages(false);     // _SC_PHYS_PAGES
-        case 99: return physical_pages(true);      // _SC_AVPHYS_PAGES
-        default: break;
-    }
-    for (const SysconfValue& v : kSysconfValues) {
-        if (v.name == name) return v.value;
+        case 0x62: case 0x63: {                                // _SC_PHYS_PAGES, _SC_AVPHYS_PAGES
+            MEMORYSTATUSEX ms{};
+            ms.dwLength = sizeof(ms);
+            GlobalMemoryStatusEx(&ms);
+            return static_cast<glong>((name == 0x62 ? ms.ullTotalPhys : ms.ullAvailPhys) / 4096);
+        }
+
+        case 0x01: case 0x03: return 99;                       // _SC_BC_BASE_MAX, _SC_BC_SCALE_MAX
+        case 0x02: case 0x09: return 2048;                     // _SC_BC_DIM_MAX, _SC_LINE_MAX
+        case 0x04: return 1000;                                // _SC_BC_STRING_MAX
+        case 0x07: return 2;                                   // _SC_COLL_WEIGHTS_MAX
+        case 0x08: return 32;                                  // _SC_EXPR_NEST_MAX
+        case 0x0a: return 65536;                               // _SC_NGROUPS_MAX
+        case 0x0c: return 128;                                 // _SC_PASS_MAX
+        case 0x18: return 1;                                   // _SC_SAVED_IDS
+        case 0x1a: return 255;                                 // _SC_RE_DUP_MAX
+        case 0x1b: return 20;                                  // _SC_STREAM_MAX: FOPEN_MAX
+        case 0x1c: return 6;                                   // _SC_TZNAME_MAX
+        case 0x1e: case 0x1f: return 1;                        // _SC_XOPEN_ENH_I18N, _SC_XOPEN_SHM
+        case 0x20: return 700;                                 // _SC_XOPEN_VERSION
+        case 0x22: case 0x23: case 0x29: return 1;             // _SC_XOPEN_REALTIME, _REALTIME_THREADS, _UNIX
+        case 0x25: return INT64_MAX;                           // _SC_ATEXIT_MAX
+        case 0x26: return 1024;                                // _SC_IOV_MAX
+        case 0x2e: return 2;                                   // _SC_AIO_LISTIO_MAX
+        case 0x2f: return 1;                                   // _SC_AIO_MAX
+        case 0x30: return 0;                                   // _SC_AIO_PRIO_DELTA_MAX
+        case 0x31: return INT32_MAX;                           // _SC_DELAYTIMER_MAX
+        case 0x32: return 8;                                   // _SC_MQ_OPEN_MAX
+        case 0x33: case 0x34: return 32;                       // _SC_MQ_PRIO_MAX, _SC_RTSIG_MAX
+        case 0x35: return 256;                                 // _SC_SEM_NSEMS_MAX
+        case 0x36: return 0x3fffffff;                          // _SC_SEM_VALUE_MAX
+        case 0x37: case 0x38: return 32;                       // _SC_SIGQUEUE_MAX, _SC_TIMER_MAX
+        case 0x47: case 0x48: return 1024;                     // _SC_GETGR_R_SIZE_MAX, _SC_GETPW_R_SIZE_MAX
+        case 0x49: return 256;                                 // _SC_LOGIN_NAME_MAX
+        case 0x4a: return 4;                                   // _SC_THREAD_DESTRUCTOR_ITERATIONS
+        case 0x4b: return 128;                                 // _SC_THREAD_KEYS_MAX
+        case 0x4c: return 4 * 4096;                            // _SC_THREAD_STACK_MIN
+        case 0x4e: return 32;                                  // _SC_TTY_NAME_MAX
+        case 0x6f: return 255;                                 // _SC_HOST_NAME_MAX
+        case 0x73: case 0x74: return 1;                        // _SC_REGEXP, _SC_SHELL
+        case 0x79: return 8;                                   // _SC_SYMLOOP_MAX
+        case 0x8b: case 0x8c: return 1;                        // _SC_V7_LP64_OFF64, _SC_V7_LPBIG_OFFBIG
+
+        case 0x0d: case 0x10: case 0x16: case 0x17:            // _SC_2_C_BIND, _CHAR_TERM, _VERSION, _SC_JOB_CONTROL
+        case 0x19: case 0x3a: case 0x3b: case 0x3c:            // _SC_VERSION, _FSYNC, _MAPPED_FILES, _MEMLOCK
+        case 0x3d: case 0x3e: case 0x41: case 0x42:            // _MEMLOCK_RANGE, _MEMORY_PROTECTION,
+                                                               // _PRIORITY_SCHEDULING, _REALTIME_SIGNALS
+        case 0x43: case 0x45: case 0x46: case 0x4f:            // _SEMAPHORES, _SYNCHRONIZED_IO, _TIMERS, _THREADS
+        case 0x50: case 0x51: case 0x52: case 0x55:            // _THREAD_ATTR_STACKADDR, _ATTR_STACKSIZE,
+                                                               // _PRIORITY_SCHEDULING, _SAFE_FUNCTIONS
+        case 0x64: case 0x6b: case 0x6c: case 0x6d:            // _MONOTONIC_CLOCK, _ADVISORY_INFO, _BARRIERS,
+                                                               // _CLOCK_SELECTION
+        case 0x6e: case 0x70: case 0x71: case 0x72:            // _CPUTIME, _IPV6, _RAW_SOCKETS, _READER_WRITER_LOCKS
+        case 0x75: case 0x76: case 0x7a: case 0x7b:            // _SPAWN, _SPIN_LOCKS, _THREAD_CPUTIME,
+                                                               // _THREAD_PROCESS_SHARED
+        case 0x7f: return kYes;                                // _TIMEOUTS
+
+        case 0x0f: case 0x21: case 0x2a: case 0x2b: case 0x2c:  // no case of its own in bionic: _SC_2_C_VERSION,
+        case 0x2d: break;                                      // _SC_XOPEN_XCU_VERSION, _SC_XBS5_*
+        default:
+            if (name >= 0x8f && name <= 0x9d) return 0;        // _SC_LEVEL1_ICACHE_SIZE...: unknown
+            if ((name >= 0 && name <= 0x55) || (name >= 0x65 && name <= 0x8e)) return kNo;
+            break;
     }
     *guest_errno() = kEINVAL;
     return -1;
 }
-WINAPK_GUEST_ABI int g_get_nprocs() { return processor_count(); }
-WINAPK_GUEST_ABI glong g_get_phys_pages() { return physical_pages(false); }
-WINAPK_GUEST_ABI glong g_get_avphys_pages() { return physical_pages(true); }
+WINAPK_GUEST_ABI int g_get_nprocs() { return static_cast<int>(g_sysconf(0x61)); }
+WINAPK_GUEST_ABI glong g_get_phys_pages() { return g_sysconf(0x62); }
+WINAPK_GUEST_ABI glong g_get_avphys_pages() { return g_sysconf(0x63); }
 WINAPK_GUEST_ABI int g_getpagesize() { return 4096; }
 
 // uname: what an x86_64 Android device reports (upstream reports the same
@@ -2143,6 +2206,7 @@ std::atomic<bool> g_program_mode{false};
     }
     std::fflush(stderr);
     mini_bionic_run_atexit();
+    flush_streams_at_exit();
     std::fflush(nullptr);
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
     std::abort();
@@ -2183,7 +2247,7 @@ WINAPK_M1(sqrt) WINAPK_M1(cbrt) WINAPK_M1(sin) WINAPK_M1(cos) WINAPK_M1(tan) WIN
 WINAPK_M1(atan) WINAPK_M1(sinh) WINAPK_M1(cosh) WINAPK_M1(tanh) WINAPK_M1(asinh) WINAPK_M1(acosh) WINAPK_M1(atanh)
 WINAPK_M1(exp) WINAPK_M1(exp2) WINAPK_M1(expm1) WINAPK_M1(log) WINAPK_M1(log2) WINAPK_M1(log10) WINAPK_M1(log1p)
 WINAPK_M1(fabs) WINAPK_M1(floor) WINAPK_M1(ceil) WINAPK_M1(round) WINAPK_M1(trunc) WINAPK_M1(rint)
-WINAPK_M1(nearbyint) WINAPK_M1(erf) WINAPK_M1(erfc) WINAPK_M1(tgamma) WINAPK_M1(lgamma) WINAPK_M1(logb)
+WINAPK_M1(nearbyint) WINAPK_M1(erf) WINAPK_M1(erfc) WINAPK_M1(tgamma) WINAPK_M1(logb)
 WINAPK_M2(pow) WINAPK_M2(atan2) WINAPK_M2(fmod) WINAPK_M2(hypot) WINAPK_M2(fmin) WINAPK_M2(fmax) WINAPK_M2(copysign)
 WINAPK_M2(remainder) WINAPK_M2(fdim) WINAPK_M2(nextafter)
 #undef WINAPK_M1
@@ -2418,8 +2482,12 @@ WINAPK_GUEST_ABI double m_lgamma_r(double x, int* sign) {
     return r;
 }
 WINAPK_GUEST_ABI float m_lgammaf_r(float x, int* sign) { return static_cast<float>(m_lgamma_r(x, sign)); }
-WINAPK_GUEST_ABI double m_gamma(double x) { return std::lgamma(x); }
-WINAPK_GUEST_ABI float m_gammaf(float x) { return std::lgamma(x); }
+// The forms without a sign of their own leave it in signgam, a variable of libm's.
+int g_signgam = 0;
+WINAPK_GUEST_ABI double m_lgamma(double x) { return m_lgamma_r(x, &g_signgam); }
+WINAPK_GUEST_ABI float m_lgammaf(float x) { return m_lgammaf_r(x, &g_signgam); }
+WINAPK_GUEST_ABI double m_gamma(double x) { return m_lgamma(x); }
+WINAPK_GUEST_ABI float m_gammaf(float x) { return m_lgammaf(x); }
 WINAPK_GUEST_ABI double m_j0(double x) { return _j0(x); }
 WINAPK_GUEST_ABI double m_j1(double x) { return _j1(x); }
 WINAPK_GUEST_ABI double m_jn(int n, double x) { return _jn(n, x); }
@@ -2652,6 +2720,17 @@ WINAPK_GUEST_ABI GuestQuad c_cargl(Cl z) { return ld_to_quad(std::arg(host_compl
 // span 1..99. ffmpeg and Hermes size thread priorities from these; the stub's
 // 0 for both ends made the range empty.
 WINAPK_GUEST_ABI int g_sched_getscheduler(int) { return 0; }
+// An app may ask for the ordinary policies (SCHED_OTHER, SCHED_BATCH, SCHED_IDLE), at their one
+// priority, 0; the real-time ones are not an app's to have.
+WINAPK_GUEST_ABI int g_sched_setscheduler(int, int policy, const int* priority) {
+    const bool real_time = policy == 1 || policy == 2;
+    const bool ordinary = policy == 0 || policy == 3 || policy == 5;
+    if (!priority || (!ordinary && !real_time) || (real_time ? *priority < 1 || *priority > 99 : *priority != 0)) {
+        return *guest_errno() = kEINVAL, -1;
+    }
+    return real_time ? (*guest_errno() = kEPERM, -1) : 0;
+}
+WINAPK_GUEST_ABI int g_sched_setparam(int pid, const int* priority) { return g_sched_setscheduler(pid, 0, priority); }
 WINAPK_GUEST_ABI int g_sched_get_priority_min(int policy) { return policy == 1 || policy == 2 ? 1 : 0; }
 WINAPK_GUEST_ABI int g_sched_get_priority_max(int policy) { return policy == 1 || policy == 2 ? 99 : 0; }
 
@@ -3683,23 +3762,11 @@ WINAPK_GUEST_ABI char* g_ctermid(char* buf) {
 // CPU_ALLOC and CPU_FREE: a set of `count` CPUs, in 64-bit words.
 WINAPK_GUEST_ABI void* g_sched_cpualloc(size_t count) { return std::malloc(((count + 63) / 64) * 8); }
 WINAPK_GUEST_ABI void g_sched_cpufree(void* set) { std::free(set); }
-// syslog(3): not written anywhere (Bionic's goes to logcat; an app's own lines reach the log through liblog).
 WINAPK_GUEST_ABI void g_void0() {}
-// vsyslog is its own function, not g_void0: the arm64 bridge converts the va_list of a function it knows by
-// address, and with vsyslog on g_void0 it read every no-op call's third argument as one (openlog("libc++abi",
-// 0, 0) in libc++abi's abort path: a read of 0x18, a crash in the host instead of the abort).
-WINAPK_GUEST_ABI void g_vsyslog(int, const char*, void*) {}
-// setlogmask, as Bionic keeps it: the mask of priorities syslog logs, 0xff at first; 0 only asks.
-// (syslog itself writes nothing here yet.)
-WINAPK_GUEST_ABI int g_setlogmask(int new_mask) {
-    static std::atomic<int> mask{0xff};
-    const int old = mask.load();
-    if (new_mask != 0) mask.store(new_mask);
-    return old;
-}
 WINAPK_GUEST_ABI void g_android_set_abort_message(const char* message) { set_abort_message(message); }
-// The real-time signals an app may use: Bionic keeps the first four for itself (32..35).
-WINAPK_GUEST_ABI int g_sigrtmin() { return 36; }
+// The real-time signals an app may use: Bionic keeps the first nine for itself (32 to 40, AOSP 14's
+// reserved_signals.h; signal.cpp's apply_libc_mask).
+WINAPK_GUEST_ABI int g_sigrtmin() { return 41; }
 WINAPK_GUEST_ABI int g_sigrtmax() { return 64; }
 // mincore: whether each page of the range is in memory. Linux answers from the page tables: a page is
 // resident when it is in RAM, whether or not the process touched it lately. Windows' nearest answer is
@@ -3857,11 +3924,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("mincore", g_mincore),
     WINAPK_SHIM("__libc_current_sigrtmin", g_sigrtmin),
     WINAPK_SHIM("__libc_current_sigrtmax", g_sigrtmax),
-    WINAPK_SHIM("openlog", g_void0),
-    WINAPK_SHIM("closelog", g_void0),
-    WINAPK_SHIM("syslog", g_void0),
-    WINAPK_SHIM("vsyslog", g_vsyslog),
-    WINAPK_SHIM("setlogmask", g_setlogmask),
     WINAPK_SHIM("android_set_abort_message", g_android_set_abort_message),
     WINAPK_SHIM("tsearch", g_tsearch),
     WINAPK_SHIM("hcreate", g_hcreate),
@@ -3875,6 +3937,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("twalk", g_twalk),
     WINAPK_SHIM("tdestroy", g_tdestroy),
     WINAPK_SHIM("sched_getscheduler", g_sched_getscheduler),
+    WINAPK_SHIM("sched_setscheduler", g_sched_setscheduler),
+    WINAPK_SHIM("sched_setparam", g_sched_setparam),
     WINAPK_SHIM("sched_get_priority_min", g_sched_get_priority_min),
     WINAPK_SHIM("sched_get_priority_max", g_sched_get_priority_max),
     WINAPK_SHIM("getpwuid_r", g_getpwuid_r),
@@ -3899,10 +3963,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("cfsetospeed", g_cfsetspeed),
     WINAPK_SHIM("cfsetspeed", g_cfsetspeed),
     WINAPK_SHIM("cfmakeraw", g_cfmakeraw),
-    WINAPK_SHIM("clock_gettime", g_clock_gettime),
+    WINAPK_SHIM("clock_gettime", g_clock_gettime_call),
     WINAPK_SHIM("timespec_get", g_timespec_get),
     WINAPK_SHIM("clock_getres", g_clock_getres),
-    WINAPK_SHIM("gettimeofday", g_gettimeofday),
+    WINAPK_SHIM("gettimeofday", g_gettimeofday_call),
     WINAPK_SHIM("time", g_time),
     WINAPK_SHIM("difftime", g_difftime),
     WINAPK_SHIM("clock", g_clock),
@@ -3916,6 +3980,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("gmtime", g_gmtime),
     WINAPK_SHIM("localtime", g_localtime),
     WINAPK_SHIM("mktime", g_mktime),
+    WINAPK_SHIM("timelocal", g_mktime),
     WINAPK_SHIM("timegm", g_timegm),
     WINAPK_SHIM("strftime", g_strftime),
     WINAPK_SHIM("tzset", g_tzset),
@@ -3936,6 +4001,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__system_property_read_callback", g_property_read_callback),
     WINAPK_SHIM("__system_property_set", g_property_set),
     WINAPK_SHIM("android_get_device_api_level", g_get_device_api_level),
+    WINAPK_SHIM("android_get_application_target_sdk_version", g_get_application_target_sdk_version),
     WINAPK_SHIM("syscall", g_syscall),
     WINAPK_SHIM("strftime_l", g_strftime),
     WINAPK_SHIM("wcsftime", g_wcsftime),
@@ -4070,7 +4136,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("_exit", g__exit),
     WINAPK_SHIM("__libc_init", g___libc_init),
     WINAPK_SHIM("_Exit", g__exit),
-    WINAPK_SHIM("quick_exit", g__exit),  // returned to its caller, which the compiler knows it never does
     WINAPK_SHIM("atexit", g_atexit),
     M(sqrt), M(cbrt), M(sin), M(cos), M(tan), M(asin), M(acos), M(atan), M(sinh), M(cosh), M(tanh), M(asinh),
     M(acosh), M(atanh), M(exp), M(exp2), M(expm1), M(log), M(log2), M(log10), M(log1p), M(fabs), M(floor),
@@ -4171,6 +4236,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("isnormall", m_isnormall),
     WINAPK_SHIM("lgamma_r", m_lgamma_r),
     WINAPK_SHIM("lgammaf_r", m_lgammaf_r),
+    {"signgam", &g_signgam},
     WINAPK_SHIM("gamma", m_gamma),
     WINAPK_SHIM("gammaf", m_gammaf),
     WINAPK_SHIM("j0", m_j0),
@@ -4320,12 +4386,17 @@ void mini_bionic_program_mode(const std::vector<std::string>& env) {
 }  // namespace winapk
 
 namespace winapk::bionic {
+long double guest_quad_to_ld(GuestQuad q) { return quad_to_ld(q); }
+void set_application_target_sdk(int version) { g_target_sdk = version; }
+
 ShimTable misc_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 
 char** guest_environ() {
     std::lock_guard<std::mutex> hold(g_env_lock);
     return g_environ;
 }
+
+const char* program_name() { return g_progname_var; }
 
 void say_once(std::atomic<bool>& said, const char* call, const char* what) {
     if (said.exchange(true)) return;

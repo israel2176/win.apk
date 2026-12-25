@@ -113,6 +113,17 @@ int main() {
     // ---- input (pointer_input.h) ----
     using namespace winapk::host;
 
+    std::printf("the app's pointer icon as a Windows cursor\n");
+    {
+        check("TYPE_NULL hides it", windows_cursor(0) == 0);
+        check("arrow, hand and text", windows_cursor(1000) == 32512 && windows_cursor(1002) == 32649 &&
+                                          windows_cursor(1008) == 32513);
+        check("the resize handles", windows_cursor(1014) == 32644 && windows_cursor(1015) == 32645 &&
+                                        windows_cursor(1016) == 32643 && windows_cursor(1017) == 32642);
+        check("a type Windows has no cursor for: the arrow",
+              windows_cursor(1018) == 32512 && windows_cursor(1) == 32512 && windows_cursor(12345) == 32512);
+    }
+
     std::printf("a client position in the app's box\n");
     {
         // A 1000x600 client area with the app in a 300x600 column at x 350.

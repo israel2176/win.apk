@@ -1,5 +1,5 @@
 // arm64_abi.cpp -- the Bionic shim's functions whose structs arm64 lays out
-// differently from x86_64 (arm64_guest.h, abi_override).
+// differently from x86_64 (arm64_guest.h, abi_override), and FE_DFL_ENV.
 //
 // The shim is written against Android's x86_64 headers, which is what the
 // x86_64 path needs. Most of bionic's LP64 structs are the same on arm64, but
@@ -14,6 +14,8 @@
 // built for arm64 and has no such gap.)
 
 #include "winapk/arm64_guest.h"
+
+#include "../bionic/bionic_internal.h"
 
 #include "winapk/guest_abi.h"
 #include "winapk/host_code.h"
@@ -137,6 +139,32 @@ void fill_arm64_stat(const void* x86, void* out) {
 }
 WINAPK_GUEST_ABI void* a64_fts_open(char* const* argv, int options, void* compar) {
     return fts_open_with_stat(argv, options, compar ? host_callable(compar) : nullptr, &fill_arm64_stat);
+}
+
+void* callable(void* fn) { return fn ? host_callable(fn) : nullptr; }
+WINAPK_GUEST_ABI int a64_ftw(const char* path, void* fn, int nfds) {
+    return ftw_with_stat(path, callable(fn), nullptr, nfds, 0, &fill_arm64_stat);
+}
+WINAPK_GUEST_ABI int a64_nftw(const char* path, void* fn, int nfds, int flags) {
+    return ftw_with_stat(path, nullptr, callable(fn), nfds, flags, &fill_arm64_stat);
+}
+// glob_t: its functions (GLOB_ALTDIRFUNC) are the guest's, called through host_callable while glob runs.
+struct GlobT {
+    size_t pathc, matchc, offs;
+    int flags;
+    char** pathv;
+    void* errfunc;
+    void* functions[5];
+};
+WINAPK_GUEST_ABI int a64_glob(const char* pattern, int flags, void* errfunc, GlobT* g) {
+    GlobT mine = *g;
+    if (flags & 0x40) {  // GLOB_ALTDIRFUNC
+        for (void*& fn : mine.functions) fn = callable(fn);
+    }
+    const int r = glob_with_stat(pattern, flags, callable(errfunc), &mine, offsetof(Arm64Stat, st_mode));
+    std::memcpy(g, &mine, offsetof(GlobT, errfunc));
+    g->errfunc = errfunc;
+    return r;
 }
 
 using EpollCtl = int(WINAPK_GUEST_ABI*)(int, int, int, X86EpollEvent*);
@@ -371,7 +399,8 @@ constexpr LibcCall kLibcCalls[] = {
     {32, "flock", false},          {34, "mkdirat", false},         {35, "unlinkat", false},
     {38, "renameat", false},       {46, "ftruncate", false},       {59, "pipe2", false},
     {65, "readv", true},           {66, "writev", true},           {67, "pread64", true},
-    {68, "pwrite64", true},        {78, "readlinkat", true},       {82, "fsync", false},
+    {68, "pwrite64", true},        {74, "signalfd4", false},      {75, "vmsplice", true},
+    {76, "splice", true},          {77, "tee", true},             {78, "readlinkat", true},       {82, "fsync", false},
     {83, "fdatasync", false},      {85, "timerfd_create", false},  {86, "timerfd_settime", false},
     {87, "timerfd_gettime", false}, {101, "nanosleep", false},     {114, "clock_getres", false},
     {117, "ptrace", true},         {132, "sigaltstack", false},    {140, "setpriority", false},
@@ -382,7 +411,7 @@ constexpr LibcCall kLibcCalls[] = {
     {203, "connect", false},       {227, "msync", false},          {228, "mlock", false},
     {229, "munlock", false},       {230, "mlockall", false},       {231, "munlockall", false},
     {232, "mincore", false},       {261, "prlimit64", false},      {279, "memfd_create", false},
-    {284, "mlock2", false},
+    {284, "mlock2", false},        {285, "copy_file_range", true},
 };
 
 const LibcCall* libc_call(uint64_t nr) {
@@ -475,6 +504,12 @@ WINAPK_GUEST_ABI int a64_uname(A64Utsname* u) {
     return r;
 }
 WINAPK_GUEST_ABI int a64_openat_2(int dirfd, const char* path, int flags) { return a64_openat(dirfd, path, flags, 0); }
+
+// FE_DFL_ENV is &__fe_dfl_env, a variable: arm64's fenv_t, {FPCR, FPSR}, both 0 (round to nearest, no
+// flags), as bionic's libm/arm64/fenv.c has it. The <fenv.h> functions are the bridge's (guest_intrinsic).
+const struct {
+    uint32_t control, status;
+} a64_fe_dfl_env = {0, 0};
 
 // mremap: the shim's, and an executable range the bridge runs as guest code follows it to where it moved.
 using Mremap = void*(WINAPK_GUEST_ABI*)(void*, size_t, size_t, int, void*);
@@ -629,6 +664,9 @@ int64_t do_syscall(uint64_t nr, const uint64_t a[6]) {
     }
 }
 
+// A structure of over 16 bytes by value is a pointer to a copy of it (AAPCS64), and words on the stack in System V.
+WINAPK_GUEST_ABI int a64_ns_msg_getflag(const void* msg, int flag) { return bionic::resolver_message_flag(msg, flag); }
+
 // a5 (mmap's offset) is the guest's x6, which the bridge passes on as the first stack argument; a caller
 // with fewer arguments leaves whatever x6 held, which only the calls that take six read.
 WINAPK_GUEST_ABI int64_t a64_syscall(int64_t nr, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4,
@@ -666,6 +704,11 @@ void* abi_override(const char* name) {
         {"fstatat", reinterpret_cast<void*>(&a64_fstatat)},
         {"fstatat64", reinterpret_cast<void*>(&a64_fstatat)},
         {"fts_open", reinterpret_cast<void*>(&a64_fts_open)},
+        {"ftw", reinterpret_cast<void*>(&a64_ftw)},
+        {"ftw64", reinterpret_cast<void*>(&a64_ftw)},
+        {"nftw", reinterpret_cast<void*>(&a64_nftw)},
+        {"nftw64", reinterpret_cast<void*>(&a64_nftw)},
+        {"glob", reinterpret_cast<void*>(&a64_glob)},
         {"epoll_ctl", reinterpret_cast<void*>(&a64_epoll_ctl)},
         {"epoll_wait", reinterpret_cast<void*>(&a64_epoll_wait)},
         {"epoll_pwait", reinterpret_cast<void*>(&a64_epoll_pwait)},
@@ -685,6 +728,8 @@ void* abi_override(const char* name) {
         {"fopen64", reinterpret_cast<void*>(&a64_fopen)},
         {"getauxval", reinterpret_cast<void*>(&a64_getauxval)},
         {"uname", reinterpret_cast<void*>(&a64_uname)},
+        {"ns_msg_getflag", reinterpret_cast<void*>(&a64_ns_msg_getflag)},
+        {"__fe_dfl_env", const_cast<void*>(static_cast<const void*>(&a64_fe_dfl_env))},
     };
     for (const auto& o : kOverrides) {
         if (std::strcmp(o.name, name) == 0) return mini_bionic_resolve(name) ? o.fn : nullptr;

@@ -1,7 +1,8 @@
 // native_user_verification.cpp -- com.macapk.loader.UserVerificationBridge on Windows: Android's
 // BiometricManager, BiometricPrompt, KeyguardManager's confirm-credential screen and the Keystore's
-// keys that need the user (setUserAuthenticationRequired) on Windows Hello. user_verification.h says
-// what each answer means; this file asks Windows.
+// keys that need the user (setUserAuthenticationRequired). A biometric is a finger on the PC's reader
+// (fingerprint.h), asked for by Win.apk.exe fingerprint, the prompt over the app's window; the screen lock is
+// Windows Hello's dialog. user_verification.h says what each answer means; this file asks.
 //
 // WinRT is used through its ABI, declared here (MinGW's headers lack Windows.Security.Credentials.UI),
 // with combase loaded at run time. Each question runs on a thread of its own in the multithreaded
@@ -12,6 +13,7 @@
 // or SignatureSpi behind the prompt's CryptoObject) a prompt was given, and when the user was last
 // verified, for keys with a validity time.
 
+#include "fingerprint.h"
 #include "host_natives.h"
 #include "user_verification.h"
 #include "win32_window.h"
@@ -73,7 +75,7 @@ constexpr GUID kIidAsyncInfo = {0x00000036, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0
 // "pinterface({9fc2b0bb-...};enum(Windows.Security.Credentials.UI.UserConsentVerificationResult;i4))").
 constexpr GUID kIidAsyncResult = {0xfd596ffd, 0x2318, 0x558f, {0x9d, 0xbe, 0xd2, 0x1d, 0xf4, 0x37, 0x64, 0xa5}};
 
-// ---- combase and winbio, loaded at run time ------------------------------------------
+// ---- combase, loaded at run time ------------------------------------------
 
 template <typename F>
 F proc(HMODULE m, const char* name) {
@@ -101,25 +103,6 @@ const Combase& combase() {
         return c;
     }();
     return api;
-}
-
-// The number of fingerprint readers, face cameras and iris scanners Windows Biometric Framework lists.
-int biometric_sensors() {
-    using Enum = HRESULT(WINAPI*)(ULONG factor, void** units, SIZE_T* count);
-    using Free = HRESULT(WINAPI*)(void* address);
-    static HMODULE m = LoadLibraryW(L"winbio.dll");
-    static const Enum enumerate = proc<Enum>(m, "WinBioEnumBiometricUnits");
-    static const Free release = proc<Free>(m, "WinBioFree");
-    if (!enumerate || !release) return 0;
-    constexpr ULONG kFace = 0x02, kFingerprint = 0x08, kIris = 0x10;  // WINBIO_TYPE_*
-    int total = 0;
-    for (ULONG factor : {kFingerprint, kFace, kIris}) {
-        void* units = nullptr;
-        SIZE_T count = 0;
-        if (SUCCEEDED(enumerate(factor, &units, &count))) total += static_cast<int>(count);
-        if (units) release(units);
-    }
-    return total;
 }
 
 // One thread's WinRT: the MTA for as long as it lives.
@@ -191,7 +174,9 @@ uv::Host ask_host() {
         }
         s->Release();
     }
-    h.sensors = biometric_sensors();
+    const std::vector<ULONG> readers = fingerprint::readers();
+    h.readers = static_cast<int>(readers.size());
+    if (h.readers > 0) h.enrolled = fingerprint::Session().enrolled(readers);
     return h;
 }
 
@@ -205,8 +190,8 @@ uv::Host host_now() {
         std::thread([&h] { h = ask_host(); }).join();
         g_host = h;
         g_host_at = now;
-        std::fprintf(stderr, "[win.apk] user verification: Windows Hello %d, %d biometric sensor(s)\n",
-                     static_cast<int>(h.hello), h.sensors);
+        std::fprintf(stderr, "[win.apk] user verification: Windows Hello %d, %d fingerprint reader(s), %s\n",
+                     static_cast<int>(h.hello), h.readers, h.enrolled ? "a finger enrolled" : "no finger enrolled");
     }
     return g_host;
 }
@@ -216,12 +201,13 @@ uv::Host host_now() {
 JavaVM* g_vm = nullptr;
 jclass g_bridge = nullptr;  // global
 jmethodID g_on_completed = nullptr;
+jmethodID g_on_failed = nullptr;
 
 struct Request {
     jlong id = 0;
     int mask = 0;
     std::wstring reason;
-    bool negative_button = false;
+    std::wstring negative;  // the negative button's text; empty for none
     jweak operation = nullptr;  // the Keystore SPI behind the CryptoObject, or null
     std::atomic<bool> cancel{false};
 };
@@ -234,6 +220,7 @@ struct Grant {
     int bits;
 };
 std::vector<Grant> g_grants;            // per-use authorizations, until the operation begins again
+uv::Lockout g_lockout;
 ULONGLONG g_last_biometric = 0, g_last_credential = 0;  // GetTickCount64 of the last success, 0 never
 
 std::wstring wide(JNIEnv* env, jstring s) {
@@ -321,14 +308,154 @@ uv::Verification verify(Request* r) {
     return v >= 0 && v <= 6 ? static_cast<uv::Verification>(v) : uv::Verification::kFailed;
 }
 
+// Win.apk.exe, the launcher above bin\. Found from this program alone, not from the environment the app shares:
+// its answer opens the app's keys.
+std::wstring launcher_path() {
+    wchar_t self[MAX_PATH * 4];
+    std::wstring dir(self, GetModuleFileNameW(nullptr, self, MAX_PATH * 4));
+    for (int up = 0; up < 2; ++up) {
+        const size_t slash = dir.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) break;
+        dir.resize(slash);
+        const std::wstring exe = dir + L"\\Win.apk.exe";
+        if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) return exe;
+    }
+    return {};
+}
+
+// UTF-8 in hex: an app's text on a command line.
+std::wstring hex(const std::wstring& s) {
+    std::string utf8(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr,
+                                                             0, nullptr, nullptr)), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), utf8.data(), static_cast<int>(utf8.size()),
+                        nullptr, nullptr);
+    std::wstring out;
+    for (unsigned char c : utf8) {
+        out.push_back(L"0123456789abcdef"[c >> 4]);
+        out.push_back(L"0123456789abcdef"[c & 15]);
+    }
+    return out;
+}
+
+// `cmd` started with its output on a pipe, `*out` this side of it; only that handle inherited, never the run's log.
+HANDLE start_piped(std::wstring cmd, HANDLE* out) {
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE write = nullptr;
+    if (!CreatePipe(out, &write, &sa, 0)) return nullptr;
+    SetHandleInformation(*out, HANDLE_FLAG_INHERIT, 0);
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    std::vector<unsigned char> attrs(size);
+    auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrs.data());
+    HANDLE process = nullptr;
+    if (InitializeProcThreadAttributeList(list, 1, 0, &size)) {
+        STARTUPINFOEXW si{};
+        si.StartupInfo.cb = sizeof si;
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = write;
+        si.lpAttributeList = list;
+        PROCESS_INFORMATION pi{};
+        if (UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &write, sizeof write, nullptr,
+                                      nullptr) &&
+            CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                           nullptr, nullptr, &si.StartupInfo, &pi)) {
+            CloseHandle(pi.hThread);
+            process = pi.hProcess;
+        }
+        DeleteProcThreadAttributeList(list);
+    }
+    CloseHandle(write);
+    if (!process) {
+        CloseHandle(*out);
+        *out = nullptr;
+    }
+    return process;
+}
+
+// Asks for a finger. Each line of the prompt's output is a finger that did not match ("failed"), told to the app
+// as it comes, or a note for the log.
+uv::Fingerprint verify_finger(Request* r, bool credential, JNIEnv* env) {
+    int left;
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        left = g_lockout.left(GetTickCount64());
+    }
+    if (left == 0) return uv::Fingerprint::kLockout;
+    const std::wstring exe = launcher_path();
+    std::wstring cmd = L"\"" + exe + L"\" fingerprint --attempts " + std::to_wstring(left) + L" --title-hex " +
+                       hex(r->reason);
+    if (credential) cmd += L" --credential";
+    else if (!r->negative.empty()) cmd += L" --negative-hex " + hex(r->negative);
+    cmd += L" --source android --json";
+    HANDLE out = nullptr;
+    HANDLE process = exe.empty() ? nullptr : start_piped(cmd, &out);
+    if (!process) {
+        std::fprintf(stderr, "[win.apk] user verification: the fingerprint prompt did not start\n");
+        return uv::Fingerprint::kUnavailable;
+    }
+    std::string text;
+    auto take = [&] {
+        DWORD n = 0;
+        char buf[256];
+        while (PeekNamedPipe(out, nullptr, 0, nullptr, &n, nullptr) && n > 0 &&
+               ReadFile(out, buf, sizeof buf, &n, nullptr) && n > 0)
+            text.append(buf, n);
+        for (size_t end; (end = text.find('\n')) != std::string::npos; text.erase(0, end + 1)) {
+            const std::string line = text.substr(0, text.find_last_not_of("\r\n", end) + 1);
+            if (line != "failed") {
+                std::fprintf(stderr, "[win.apk] user verification: %s\n", line.c_str());
+                continue;
+            }
+            {
+                std::lock_guard<std::mutex> l(g_lock);
+                g_lockout.failed(GetTickCount64());
+            }
+            if (env && g_on_failed && !r->cancel.load()) {
+                env->CallStaticVoidMethod(g_bridge, g_on_failed, r->id);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionDescribe();
+                    env->ExceptionClear();
+                }
+            }
+        }
+    };
+    while (WaitForSingleObject(process, 50) == WAIT_TIMEOUT) {
+        take();
+        if (r->cancel.load()) TerminateProcess(process, static_cast<UINT>(uv::Fingerprint::kCanceled));
+    }
+    take();
+    DWORD code = 0;
+    GetExitCodeProcess(process, &code);
+    CloseHandle(process);
+    CloseHandle(out);
+    const auto result = static_cast<uv::Fingerprint>(code);
+    if (result == uv::Fingerprint::kVerified) {
+        std::lock_guard<std::mutex> l(g_lock);
+        g_lockout.verified();
+    }
+    return result;
+}
+
 void run_prompt(std::shared_ptr<Request> r) {
-    const uv::Verification answer = verify(r.get());
-    const uv::Host host = host_now();
-    const uv::Outcome o = uv::outcome(answer, r->mask, host, r->negative_button);
-    std::fprintf(stderr, "[win.apk] user verification: Windows Hello answered %d -> error %d type %d%s\n",
-                 static_cast<int>(answer), o.error, o.type, r->cancel.load() ? " (canceled by the app)" : "");
     JNIEnv* env = nullptr;
     const bool attached = g_vm && g_vm->AttachCurrentThreadAsDaemon(reinterpret_cast<void**>(&env), nullptr) == JNI_OK;
+    const uv::Host host = host_now();
+    const int usable = uv::usable(r->mask, host);
+    uv::Outcome o;
+    bool credential = (usable & uv::kStrong) == 0;
+    if (!credential) {
+        const uv::Fingerprint answer = verify_finger(r.get(), (usable & uv::kCredential) != 0, env);
+        o = uv::outcome(answer);
+        credential = !r->cancel.load() && uv::use_credential(answer, r->mask, host);
+        std::fprintf(stderr, "[win.apk] user verification: the fingerprint prompt answered %d -> error %d type %d%s\n",
+                     static_cast<int>(answer), o.error, o.type, r->cancel.load() ? " (canceled by the app)" : "");
+    }
+    if (credential && (usable & uv::kCredential) != 0) {
+        const uv::Verification answer = verify(r.get());
+        o = uv::outcome(answer);
+        std::fprintf(stderr, "[win.apk] user verification: Windows Hello answered %d -> error %d type %d%s\n",
+                     static_cast<int>(answer), o.error, o.type, r->cancel.load() ? " (canceled by the app)" : "");
+    }
     {
         std::lock_guard<std::mutex> l(g_lock);
         g_requests.erase(r->id);
@@ -372,6 +499,8 @@ jboolean JNICALL Bridge_begin(JNIEnv* env, jclass cls, jlong id, jint mask, jstr
             g_bridge = static_cast<jclass>(env->NewGlobalRef(cls));
             g_on_completed = env->GetStaticMethodID(cls, "onNativeCompleted", "(J)V");
             if (env->ExceptionCheck()) env->ExceptionClear();
+            g_on_failed = env->GetStaticMethodID(cls, "onNativeFailed", "(J)V");
+            if (env->ExceptionCheck()) env->ExceptionClear();
         }
         if (!g_on_completed) return JNI_FALSE;
     }
@@ -379,7 +508,7 @@ jboolean JNICALL Bridge_begin(JNIEnv* env, jclass cls, jlong id, jint mask, jstr
     r->id = id;
     r->mask = mask;
     r->reason = wide(env, reason);
-    r->negative_button = negative != nullptr && env->GetStringLength(negative) > 0;
+    r->negative = wide(env, negative);
     if (crypto) {
         jobject op = operation_of(env, crypto);
         if (op) {

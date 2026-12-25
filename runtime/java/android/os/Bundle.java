@@ -313,7 +313,7 @@ public final class Bundle extends BaseBundle implements Parcelable, Cloneable {
         return (android.util.SparseArray<T>) getSparseParcelableArray(key);
     }
 
-    public Bundle(android.os.PersistableBundle b) { this(); }
+    public Bundle(android.os.PersistableBundle b) { this(); super.putAll(b); }
 }
 
 

@@ -274,8 +274,16 @@ public class ContentResolver {
             String path = uri.getPath();
             return path != null ? new java.io.FileInputStream(path) : null;
         }
+        if (uri != null && SCHEME_ANDROID_RESOURCE.equals(uri.getScheme())) {
+            OpenResourceIdResult r = getResourceId(uri);
+            try {
+                return r.r.openRawResource(r.id);
+            } catch (android.content.res.Resources.NotFoundException e) {
+                throw new java.io.FileNotFoundException("Resource does not exist: " + uri);
+            }
+        }
         ContentProvider p = providerFor(uri);
-        if (p == null) return null;
+        if (p == null) throw new java.io.FileNotFoundException("No content provider: " + uri);
         p.macapkEnforceFile(uri, "r");   // Transport.openAssetFile -> enforceFilePermission
         // v1.0.2244: the 3-arg entry point, as AOSP's Transport.openAssetFile calls
         // `mInterface.openAssetFile(uri, mode, CancellationSignal.fromTransport(..))`
@@ -301,7 +309,7 @@ public class ContentResolver {
             return path != null ? new java.io.FileOutputStream(path, mode != null && mode.contains("a")) : null;
         }
         ContentProvider p = providerFor(uri);
-        if (p == null) return null;
+        if (p == null) throw new java.io.FileNotFoundException("No content provider: " + uri);
         p.macapkEnforceFile(uri, mode != null ? mode : "w");
         android.content.res.AssetFileDescriptor afd =
             p.openAssetFile(uri, mode != null ? mode : "w", null);   // Transport's 3-arg call
@@ -373,16 +381,21 @@ public class ContentResolver {
     // references Fossify. openInputStream()/openOutputStream() above already
     // carried this same special case for the Stream-returning overloads; this
     // brings the descriptor-returning ones in line with them and with AOSP.
-    // (AOSP also special-cases SCHEME_ANDROID_RESOURCE here, through
-    // getResourceId(uri) -> Resources.openRawResourceFd. The latter is real now;
-    // the branch is not mirrored yet because this ContentResolver holds no
-    // Context to resolve the authority's Resources with.)
     public final android.content.res.AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode)
             throws java.io.FileNotFoundException {
         return openAssetFileDescriptor(uri, mode, null);
     }
     public final android.content.res.AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode, CancellationSignal sig)
             throws java.io.FileNotFoundException {
+        if (uri != null && SCHEME_ANDROID_RESOURCE.equals(uri.getScheme())) {
+            if (!"r".equals(mode)) throw new java.io.FileNotFoundException("Can't write resources: " + uri);
+            OpenResourceIdResult r = getResourceId(uri);
+            try {
+                return r.r.openRawResourceFd(r.id);
+            } catch (android.content.res.Resources.NotFoundException e) {
+                throw new java.io.FileNotFoundException("Resource does not exist: " + uri);
+            }
+        }
         if (uri != null && SCHEME_FILE.equals(uri.getScheme())) {
             String path = uri.getPath();
             if (path == null) throw new java.io.FileNotFoundException("no path in " + uri);
@@ -392,7 +405,7 @@ public class ContentResolver {
                 android.content.res.AssetFileDescriptor.UNKNOWN_LENGTH);
         }
         ContentProvider p = providerFor(uri);
-        if (p == null) return null;
+        if (p == null) throw new java.io.FileNotFoundException("No content provider: " + uri);
         p.macapkEnforceFile(uri, mode);
         return p.openAssetFile(uri, mode, sig);   // Transport.openAssetFile's 3-arg call
     }
@@ -403,7 +416,7 @@ public class ContentResolver {
     public final android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(Uri uri, String mimeType, Bundle opts, CancellationSignal sig)
             throws java.io.FileNotFoundException {
         ContentProvider p = providerFor(uri);
-        if (p == null) return null;
+        if (p == null) throw new java.io.FileNotFoundException("No content provider: " + uri);
         p.macapkEnforceFile(uri, "r");   // Transport.openTypedAssetFile
         // The 4-arg call Transport makes (android14 ContentProvider.java:667).
         return p.openTypedAssetFile(uri, mimeType, opts, sig);
@@ -692,6 +705,11 @@ public class ContentResolver {
     // answer, but the RETURN TYPE has to be boolean or no SDK-compiled call links.
     // frameworks/base/core/java/android/content/ContentResolver.java
     public final boolean refresh(Uri uri, Bundle args, CancellationSignal sig) { return false; }
+
+    /** AOSP (@SystemApi): what system_server keeps for a Uri until it changes. Nothing keeps it here,
+     *  so the answer is AOSP's for a Uri with nothing kept. */
+    public Bundle getCache(Uri key) { return null; }
+    public void putCache(Uri key, Bundle value) { }
     // AOSP returns android.content.ContentProviderClient (not Object). The
     // APK's invokevirtual carries that exact descriptor, so an Object return
     // throws NoSuchMethodError. We return null (no provider host); callers
@@ -1031,21 +1049,9 @@ public class ContentResolver {
 
     // ==== MIME type info =====================================================
 
-    /** AOSP :3991 -- `MimeIconUtils.getTypeInfo(mimeType)`, @NonNull.
-     *
-     *  ⚠ STATED GAP. AOSP's MimeIconUtils maps a MIME type to a framework
-     *  drawable and a LOCALIZED label from a built-in table
-     *  (com.android.internal.R.string.mime_type_*). Mac.apk ships neither that
-     *  table nor those drawables. Rather than invent English labels -- which
-     *  would be unlocalized and often wrong -- the label and content
-     *  description are the MIME type itself, which is true and identifies the
-     *  type, and the icon is a resource-less Icon (loadDrawable() will return
-     *  null). The object is @NonNull as the API requires. */
+    /** AOSP :3991: the platform's icon and localized label for a MIME type. */
     public final MimeTypeInfo getTypeInfo(String mimeType) {
-        java.util.Objects.requireNonNull(mimeType);
-        return new MimeTypeInfo(
-                android.graphics.drawable.Icon.createWithResource((String) null, 0),
-                mimeType, mimeType);
+        return com.android.internal.util.MimeIconUtils.getTypeInfo(java.util.Objects.requireNonNull(mimeType));
     }
 
     /** AOSP :4000 */

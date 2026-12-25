@@ -16,6 +16,7 @@
 
 #include <windows.h>
 
+#include "../src/bionic/bionic_internal.h"
 #include "winapk/abi_thunk.h"
 #include "winapk/arm64_guest.h"
 #include "winapk/guest_jni.h"
@@ -29,7 +30,10 @@
 #include "native_aaudio.h"
 #include "native_activity.h"
 #include "native_media.h"
+#include "ndk_binder.h"
 #include "ndk_camera.h"
+#include "ndk_image_decoder.h"
+#include "ndk_neural_networks.h"
 #include "native_sensor.h"
 #include "native_opensles.h"
 #include "native_choreographer.h"
@@ -395,10 +399,11 @@ void throw_unsatisfied_link(JNIEnv* env, const std::string& message) {
 jboolean JNICALL load_library(JNIEnv* env, jclass cls, jobject impl, jstring name, jboolean builtin,
                               jboolean throw_if_fail) {
     const std::wstring path = builtin ? std::wstring() : java_wstring(env, name);
-    if (path.empty() || !g_linker || !is_elf_file(path)) {
+    const std::string so = utf8(path);
+    // The app's own name for a file it unpacked is an Android path ("/data/user/0/<package>/cache/x.so").
+    if (path.empty() || !g_linker || !is_elf_file(winapk::android_host_path(so.c_str()))) {
         return g_jdk_load(env, cls, impl, name, builtin, throw_if_fail);
     }
-    const std::string so = utf8(path);
     std::string error;
     winapk::GuestLibrary* lib = g_linker->open(so, winapk::GuestLinker::kRtldNow, &error);
     if (!lib) {
@@ -485,12 +490,13 @@ jstring JNICALL link_only(JNIEnv* env, jclass, jstring path) {
     return open_for_stub(stub) ? nullptr : env->NewStringUTF("cannot load the library (see the log)");
 }
 
-// The system libraries' functions: the Bionic shim's, then libEGL/libGLES and
+// The system libraries' functions: the Bionic shim's, libnativehelper's, then libEGL/libGLES and
 // libandroid's native window, assets, activity, input and configuration,
 // libOpenSLES and libaaudio, which live with the host's GL, window, Java and
 // audio.
 void* resolve_system(const char* name) {
     if (void* p = winapk::mini_bionic_resolve(name)) return p;
+    if (void* p = winapk::guest_nativehelper_resolve(name)) return p;
     if (void* p = winapk::host::guest_gl_resolve(name)) return p;
     if (void* p = winapk::host::guest_vk_resolve(name)) return p;
     if (void* p = winapk::host::native_window_resolve(name)) return p;
@@ -504,6 +510,9 @@ void* resolve_system(const char* name) {
     if (void* p = winapk::host::ndk_camera_resolve(name)) return p;
     if (void* p = winapk::host::native_sensor_resolve(name)) return p;
     if (void* p = winapk::host::native_opensles_resolve(name)) return p;
+    if (void* p = winapk::host::ndk_image_decoder_resolve(name)) return p;
+    if (void* p = winapk::host::ndk_binder_resolve(name)) return p;
+    if (void* p = winapk::host::ndk_neural_networks_resolve(name)) return p;
     return winapk::jnigraphics_resolve(name);
 }
 
@@ -519,6 +528,10 @@ jboolean JNICALL load_class_hook(JNIEnv* env, jclass, jobject buffer, jint index
     if (!begin || size <= 0) return JNI_FALSE;
     return winapk::art_load_class(begin, static_cast<size_t>(size), static_cast<uint32_t>(index)) ? JNI_TRUE
                                                                                                     : JNI_FALSE;
+}
+
+void JNICALL set_target_sdk_version(JNIEnv*, jclass, jint version) {
+    winapk::bionic::set_application_target_sdk(version);
 }
 
 // com.macapk.loader.NativeLinker.isReadable(ByteBuffer): every page of a direct buffer committed and readable.
@@ -546,6 +559,7 @@ const winapk::host::HostMethod kLinkerMethods[] = {
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "loadClassHook", "(Ljava/nio/ByteBuffer;I)Z",
                        load_class_hook),
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "isReadable", "(Ljava/nio/ByteBuffer;)Z", is_readable),
+    WINAPK_HOST_NATIVE("com.macapk.loader.NativeLinker", "setTargetSdkVersion", "(I)V", set_target_sdk_version),
 };
 
 // com.macapk.loader.CriticalNatives.isCritical, for jni_bind: whether ART

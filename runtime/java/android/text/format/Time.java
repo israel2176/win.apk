@@ -27,6 +27,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.temporal.IsoFields;
 import java.time.temporal.WeekFields;
 import java.util.Locale;
 
@@ -408,90 +409,116 @@ public class Time {
     }
 
     /**
-     * AOSP Time.format(String format): strftime(3) with this Time's fields.
-     *
-     * ⚠ SCOPE, stated rather than hidden: AOSP routes this through a native
-     * strftime with the full conversion set. The conversions implemented here
-     * are the ones Android's own callers and documentation actually use --
-     * %Y %y %m %d %e %H %I %M %S %p %P %A %a %B %b %j %Z %z %F %T %R %D %%,
-     * plus the '-' (no-pad) modifier. An unrecognised conversion is emitted
-     * VERBATIM (percent and all) rather than dropped, so a caller can see what
-     * was not handled instead of silently losing a field.
+     * AOSP Time.format(String format): strftime(3) with this Time's fields, as
+     * AOSP's TimeFormatter (its conversions, the '_', '-', '0', '^' and '#'
+     * modifiers, and a conversion it does not know written as its letter).
      */
     @Deprecated
     public String format(String format) {
         if (format == null) return "";
-        LocalDateTime dt = toLocalDateTimeNormalized();
-        ZonedDateTime zdt = dt.atZone(zone());
-        Locale locale = Locale.getDefault();
         StringBuilder out = new StringBuilder(format.length() + 16);
+        LocalDateTime dt = toLocalDateTimeNormalized();
+        format(format, dt, dt.atZone(zone()), Locale.getDefault(), out);
+        return out.toString();
+    }
+
+    private static void format(String format, LocalDateTime dt, ZonedDateTime zdt, Locale locale, StringBuilder out) {
         for (int i = 0; i < format.length(); i++) {
             char c = format.charAt(i);
             if (c != '%' || i + 1 >= format.length()) {
                 out.append(c);
                 continue;
             }
-            i++;
-            boolean noPad = false;
-            char conv = format.charAt(i);
-            if (conv == '-' && i + 1 < format.length()) {
-                noPad = true;
-                i++;
-                conv = format.charAt(i);
+            char modifier = 0;
+            char conv = format.charAt(++i);
+            while ("EO_-0^#".indexOf(conv) >= 0 && i + 1 < format.length()) {
+                if (conv != 'E' && conv != 'O') modifier = conv;  // E and O: C99's locale modifiers, ignored
+                conv = format.charAt(++i);
             }
+            int hour12 = dt.getHour() % 12 == 0 ? 12 : dt.getHour() % 12;
+            int weekDay = dt.getDayOfWeek().getValue() % 7;  // Sunday 0
+            int yearDay = dt.getDayOfYear() - 1;
             switch (conv) {
                 case 'Y': out.append(dt.getYear()); break;
-                case 'y': out.append(pad(dt.getYear() % 100, 2, noPad)); break;
-                case 'm': out.append(pad(dt.getMonthValue(), 2, noPad)); break;
-                case 'd': out.append(pad(dt.getDayOfMonth(), 2, noPad)); break;
-                case 'e': out.append(noPad ? String.valueOf(dt.getDayOfMonth())
-                                           : String.format("%2d", dt.getDayOfMonth())); break;
-                case 'H': out.append(pad(dt.getHour(), 2, noPad)); break;
-                case 'I': {
-                    int h12 = dt.getHour() % 12;
-                    if (h12 == 0) h12 = 12;
-                    out.append(pad(h12, 2, noPad));
-                    break;
-                }
-                case 'M': out.append(pad(dt.getMinute(), 2, noPad)); break;
-                case 'S': out.append(pad(dt.getSecond(), 2, noPad)); break;
-                case 'p': out.append(amPm(dt, locale).toUpperCase(locale)); break;
-                case 'P': out.append(amPm(dt, locale).toLowerCase(locale)); break;
-                case 'A': out.append(dt.getDayOfWeek().getDisplayName(
-                        java.time.format.TextStyle.FULL, locale)); break;
-                case 'a': out.append(dt.getDayOfWeek().getDisplayName(
-                        java.time.format.TextStyle.SHORT, locale)); break;
-                case 'B': out.append(dt.getMonth().getDisplayName(
-                        java.time.format.TextStyle.FULL, locale)); break;
+                case 'C': number(out, dt.getYear() / 100, 2, '0', modifier); break;
+                case 'y': number(out, dt.getYear() % 100, 2, '0', modifier); break;
+                case 'm': number(out, dt.getMonthValue(), 2, '0', modifier); break;
+                case 'd': number(out, dt.getDayOfMonth(), 2, '0', modifier); break;
+                case 'e': number(out, dt.getDayOfMonth(), 2, ' ', modifier); break;
+                case 'H': number(out, dt.getHour(), 2, '0', modifier); break;
+                case 'k': number(out, dt.getHour(), 2, ' ', modifier); break;
+                case 'I': number(out, hour12, 2, '0', modifier); break;
+                case 'l': number(out, hour12, 2, ' ', modifier); break;
+                case 'M': number(out, dt.getMinute(), 2, '0', modifier); break;
+                case 'S': number(out, dt.getSecond(), 2, '0', modifier); break;
+                case 'j': number(out, yearDay + 1, 3, '0', modifier); break;
+                case 'U': number(out, (yearDay + 7 - weekDay) / 7, 2, '0', modifier); break;
+                case 'W': number(out, (yearDay + 7 - (weekDay == 0 ? 6 : weekDay - 1)) / 7, 2, '0', modifier); break;
+                case 'V': number(out, dt.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR), 2, '0', modifier); break;
+                case 'G': out.append(dt.get(IsoFields.WEEK_BASED_YEAR)); break;
+                case 'g': number(out, dt.get(IsoFields.WEEK_BASED_YEAR) % 100, 2, '0', modifier); break;
+                case 'u': out.append(dt.getDayOfWeek().getValue()); break;
+                case 'w': out.append(weekDay); break;
+                case 's': out.append(zdt.toEpochSecond()); break;
+                case 'p': text(out, amPm(dt, locale), modifier); break;
+                case 'P': text(out, amPm(dt, locale).toLowerCase(locale), modifier); break;
+                case 'A': text(out, dt.getDayOfWeek().getDisplayName(
+                        java.time.format.TextStyle.FULL, locale), modifier); break;
+                case 'a': text(out, dt.getDayOfWeek().getDisplayName(
+                        java.time.format.TextStyle.SHORT, locale), modifier); break;
+                case 'B': text(out, dt.getMonth().getDisplayName(modifier == '-'
+                        ? java.time.format.TextStyle.FULL_STANDALONE : java.time.format.TextStyle.FULL, locale),
+                        modifier); break;
                 case 'b':
-                case 'h': out.append(dt.getMonth().getDisplayName(
-                        java.time.format.TextStyle.SHORT, locale)); break;
-                case 'j': out.append(pad(dt.getDayOfYear(), 3, noPad)); break;
-                case 'Z': out.append(zdt.getZone().getDisplayName(
-                        java.time.format.TextStyle.SHORT, locale)); break;
+                case 'h': text(out, dt.getMonth().getDisplayName(
+                        java.time.format.TextStyle.SHORT, locale), modifier); break;
+                case 'Z': text(out, zdt.getZone().getDisplayName(
+                        java.time.format.TextStyle.SHORT, locale), modifier); break;
                 case 'z': out.append(zdt.getOffset().getId().replace(":", "")
                         .replace("Z", "+0000")); break;
-                case 'F': out.append(String.format(Locale.US, "%04d-%02d-%02d",
-                        dt.getYear(), dt.getMonthValue(), dt.getDayOfMonth())); break;
-                case 'T': out.append(String.format(Locale.US, "%02d:%02d:%02d",
-                        dt.getHour(), dt.getMinute(), dt.getSecond())); break;
-                case 'R': out.append(String.format(Locale.US, "%02d:%02d",
-                        dt.getHour(), dt.getMinute())); break;
-                case 'D': out.append(String.format(Locale.US, "%02d/%02d/%02d",
-                        dt.getMonthValue(), dt.getDayOfMonth(), dt.getYear() % 100)); break;
+                case 'c': format(systemFormat("date_and_time"), dt, zdt, locale, out); break;
+                case 'x': format(systemFormat("month_day_year"), dt, zdt, locale, out); break;
+                case 'X': format(systemFormat("time_of_day"), dt, zdt, locale, out); break;
+                case 'D': format("%m/%d/%y", dt, zdt, locale, out); break;
+                case 'F': format("%Y-%m-%d", dt, zdt, locale, out); break;
+                case 'R': format("%H:%M", dt, zdt, locale, out); break;
+                case 'r': format("%I:%M:%S %p", dt, zdt, locale, out); break;
+                case 'T': format("%H:%M:%S", dt, zdt, locale, out); break;
+                case 'v': format("%e-%b-%Y", dt, zdt, locale, out); break;
+                case '+': format("%a %b %e %H:%M:%S %Z %Y", dt, zdt, locale, out); break;
                 case 'n': out.append('\n'); break;
                 case 't': out.append('\t'); break;
-                case '%': out.append('%'); break;
-                default:
-                    // Unhandled conversion: emit it verbatim rather than
-                    // pretending it produced nothing.
-                    out.append('%');
-                    if (noPad) out.append('-');
-                    out.append(conv);
-                    break;
+                default: out.append(conv); break;
             }
         }
-        return out.toString();
+    }
+
+    /** TimeFormatter's getFormat: the padding a modifier asks for, over the conversion's own. */
+    private static void number(StringBuilder out, int value, int width, char pad, char modifier) {
+        String digits = Integer.toString(value);
+        if (modifier == '_') pad = ' ';
+        else if (modifier == '0') pad = '0';
+        if (modifier != '-') {
+            for (int n = digits.length(); n < width; n++) out.append(pad);
+        }
+        out.append(digits);
+    }
+
+    /** TimeFormatter's modifyAndAppend: '^' in upper case, '#' with the case turned over (ASCII letters). */
+    private static void text(StringBuilder out, String text, char modifier) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean upper = c >= 'A' && c <= 'Z', lower = c >= 'a' && c <= 'z';
+            if (lower && (modifier == '^' || modifier == '#')) c -= 'a' - 'A';
+            else if (upper && modifier == '#') c += 'a' - 'A';
+            out.append(c);
+        }
+    }
+
+    /** One of the platform's own strftime formats, in the current language. */
+    private static String systemFormat(String name) {
+        android.content.res.Resources r = android.content.res.Resources.getSystem();
+        return r.getString(r.getIdentifier(name, "string", "android"));
     }
 
     /**
@@ -530,15 +557,16 @@ public class Time {
             return String.format(Locale.US, "%04d-%02d-%02d",
                     dt.getYear(), dt.getMonthValue(), dt.getDayOfMonth());
         }
-        ZonedDateTime zdt = dt.atZone(zone());
         String base = String.format(Locale.US, "%04d-%02d-%02dT%02d:%02d:%02d.000",
                 dt.getYear(), dt.getMonthValue(), dt.getDayOfMonth(),
                 dt.getHour(), dt.getMinute(), dt.getSecond());
         if (TIMEZONE_UTC.equals(timezone)) {
             return base + "Z";
         }
-        String off = zdt.getOffset().getId();
-        return base + ("Z".equals(off) ? "+00:00" : off);
+        // The gmtoff field, as AOSP: 0 until something set or normalized this Time.
+        long offset = Math.abs(gmtoff);
+        return base + String.format(Locale.US, "%s%02d:%02d", gmtoff < 0 ? "-" : "+", offset / 3600,
+                offset % 3600 / 60);
     }
 
     /**
@@ -614,8 +642,9 @@ public class Time {
     }
 
     /**
-     * AOSP Time.parse3339(String s): parses an RFC 3339 timestamp. Returns
-     * true when the string named UTC.
+     * AOSP Time.parse3339(String s): parses an RFC 3339 timestamp. A time with
+     * an offset ('Z' or +hh:mm) is turned into UTC and returns true; a date
+     * alone keeps this Time's zone, as an all-day value, and returns false.
      */
     @Deprecated
     public boolean parse3339(String s) {
@@ -633,19 +662,22 @@ public class Time {
                 this.minute = 0;
                 this.second = 0;
                 this.allDay = true;
-                this.timezone = TIMEZONE_UTC;
                 this.weekDay = 0;
                 this.yearDay = 0;
                 this.isDst = -1;
                 this.gmtoff = 0;
-                return true;
+                return false;
             }
-            ZonedDateTime z = ZonedDateTime.parse(s);
-            boolean inUtc = z.getOffset().getTotalSeconds() == 0;
-            this.timezone = inUtc ? TIMEZONE_UTC : z.getZone().getId();
-            setFrom(z);
+            if (s.length() == 19 || (s.length() > 19 && s.charAt(19) == '.' && s.matches("[^.]*[.][0-9]+"))) {
+                // No offset: a local time of this Time's zone.
+                setFrom(LocalDateTime.parse(s).atZone(zone()));
+                this.allDay = false;
+                return false;
+            }
+            setFrom(ZonedDateTime.parse(s).withZoneSameInstant(ZoneId.of(TIMEZONE_UTC)));
+            this.timezone = TIMEZONE_UTC;
             this.allDay = false;
-            return inUtc;
+            return true;
         } catch (RuntimeException e) {
             throw timeFormatException("Unparseable RFC 3339 time: \"" + s + "\"");
         }
@@ -709,23 +741,8 @@ public class Time {
         return toLocalDateTimeNormalized().atZone(zone()).toInstant().toEpochMilli();
     }
 
-    /**
-     * ⚠ AOSP's parse()/parse3339() throw android.util.TimeFormatException,
-     * which does NOT EXIST in this tree (android.util belongs to another lane).
-     * It extends RuntimeException on a device, so a caller catching
-     * RuntimeException behaves identically here; a caller with an explicit
-     * `catch (TimeFormatException)` could not have loaded in the first place,
-     * because resolving that catch type would already be a
-     * NoClassDefFoundError. Adding android.util.TimeFormatException is the real
-     * fix and is called out in the lane report as a cross-package dependency.
-     */
     private static RuntimeException timeFormatException(String message) {
-        return new IllegalArgumentException(message);
-    }
-
-    private static String pad(int value, int width, boolean noPad) {
-        if (noPad) return String.valueOf(value);
-        return String.format(Locale.US, "%0" + width + "d", value);
+        return new android.util.TimeFormatException(message);
     }
 
     private static String amPm(LocalDateTime dt, Locale locale) {

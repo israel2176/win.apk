@@ -35,19 +35,26 @@ add_library(winapk_loader STATIC
   src/bionic/printf.cpp
   src/bionic/pthread.cpp
   src/bionic/stdio.cpp
+  src/bionic/streams.cpp
+  src/bionic/scanf.cpp
   src/bionic/misc.cpp
   src/bionic/signal.cpp
+  src/bionic/timers.cpp
   src/bionic/locale.cpp
   src/bionic/paths.cpp
   src/bionic/cacerts.cpp
   src/bionic/cpuinfo.cpp
   src/bionic/fd.cpp
+  src/bionic/inotify.cpp
   src/bionic/socket.cpp
+  src/bionic/resolver.cpp
   src/bionic/fd_transfer.cpp
   src/bionic/looper.cpp
   src/bionic/zlib.cpp
+  src/bionic/icu.cpp
   src/bionic/setjmp.cpp
   src/bionic/process.cpp
+  src/bionic/derived.cpp
   src/bionic/guest_heap.cpp
   src/abi_thunk.cpp
   src/linker.cpp
@@ -135,6 +142,14 @@ target_link_libraries(winapk-art-stand-in-test PRIVATE winapk_loader)
 add_executable(winapk-bionic-test test/bionic_test.cpp)
 target_link_libraries(winapk-bionic-test PRIVATE winapk_loader)
 
+# <resolv.h> and android_res_* against a name server of the test's own (src/bionic/resolver.cpp).
+add_executable(winapk-resolver-test test/resolver_test.cpp)
+target_link_libraries(winapk-resolver-test PRIVATE winapk_loader)
+
+# ICU for native code on Windows' icu.dll (src/bionic/icu.cpp).
+add_executable(winapk-icu-test test/icu_test.cpp)
+target_link_libraries(winapk-icu-test PRIVATE winapk_loader)
+
 # Raw system calls in x86_64 guest code (src/x86_syscall.cpp): the instruction
 # decoder, then test/guest/syscall_guest.c as built and packed with UPX.
 add_executable(winapk-syscall-test test/x86_syscall_test.cpp)
@@ -174,10 +189,19 @@ add_dependencies(winapk-aot-cache-test winapk-aot-test-dll)
 add_executable(winapk-aot-stamp-test test/aot_stamp_test.cpp)
 target_include_directories(winapk-aot-stamp-test PRIVATE include)
 
-# What Windows Hello's answers mean to BiometricManager and BiometricPrompt (host/user_verification.h). No
+# What the fingerprint's and Windows Hello's answers mean to BiometricPrompt (host/user_verification.h). No
 # Windows call in it. test/user_verification_test.cpp.
 add_executable(winapk-user-verification-test test/user_verification_test.cpp)
 target_include_directories(winapk-user-verification-test PRIVATE host)
+
+# Text spoken by Windows' voices (host/speech.h). test/speech_test.cpp.
+add_executable(winapk-speech-test test/speech_test.cpp host/speech.cpp)
+target_include_directories(winapk-speech-test PRIVATE host)
+
+# An app's shortcuts as its jump list (host/jump_list.h). test/jump_list_test.cpp.
+add_executable(winapk-jump-list-test test/jump_list_test.cpp host/jump_list.cpp)
+target_include_directories(winapk-jump-list-test PRIVATE host)
+target_link_libraries(winapk-jump-list-test PRIVATE ole32 shell32 uuid)
 
 # Which pages of a loaded PE image are host code, which an arm64 library may not mprotect
 # (include/winapk/host_code.h). No file and no Windows call in it. test/host_code_test.cpp.
@@ -205,10 +229,10 @@ add_executable(winapk-data-protection-test test/data_protection_test.cpp)
 target_include_directories(winapk-data-protection-test PRIVATE host)
 target_link_libraries(winapk-data-protection-test PRIVATE crypt32)
 
-# Which URLs the runtime hands to Windows to open (host/host_url.h). No window.
-# test/host_url_test.cpp.
+# Which URLs the runtime hands to Windows to open (host/host_url.h), and an app's URL schemes
+# in the registry (include/winapk/url_schemes.h). No window. test/host_url_test.cpp.
 add_executable(winapk-host-url-test test/host_url_test.cpp)
-target_include_directories(winapk-host-url-test PRIVATE host)
+target_include_directories(winapk-host-url-test PRIVATE host include)
 
 # The frame-time record (host/frame_times.h): percentiles and the line logged at exit. No
 # window. test/frame_times_test.cpp.
@@ -283,6 +307,7 @@ if(MINGW)
   target_link_options(winapk-thunk-test PRIVATE -static)
   target_link_options(winapk-linker-test PRIVATE -static)
   target_link_options(winapk-bionic-test PRIVATE -static)
+  target_link_options(winapk-resolver-test PRIVATE -static)
   target_link_options(winapk-syscall-test PRIVATE -static)
   target_link_options(winapk-crash-test PRIVATE -static -municode)
   target_link_options(winapk-arm64-test PRIVATE -static)
@@ -341,8 +366,12 @@ if(WINAPK_JNI_INCLUDE)
   enable_language(C)
   add_library(winapk_sqlite STATIC ${WINAPK_SQLITE_DIR}/sqlite3.c)
   target_include_directories(winapk_sqlite PUBLIC ${WINAPK_SQLITE_DIR})
+  # What Android's own build has that SQL can tell (external/sqlite's Android.bp): the plain full-text query
+  # syntax, ALTER TABLE as before 3.26, a view's rowid, dbstat; its ICU functions are native_sqlite.cpp's. FTS5 and
+  # R*Tree, which it lacks, stay.
   target_compile_definitions(winapk_sqlite PRIVATE
-    SQLITE_THREADSAFE=1 SQLITE_ENABLE_FTS3 SQLITE_ENABLE_FTS3_PARENTHESIS SQLITE_ENABLE_FTS4
+    SQLITE_THREADSAFE=1 SQLITE_ENABLE_FTS3 SQLITE_ENABLE_FTS4
+    SQLITE_DEFAULT_LEGACY_ALTER_TABLE SQLITE_ALLOW_ROWID_IN_VIEW SQLITE_ENABLE_DBSTAT_VTAB
     SQLITE_ENABLE_FTS5 SQLITE_ENABLE_RTREE SQLITE_ENABLE_COLUMN_METADATA)
 
   # libwebp's decoder for NativeImageCodec: most APK drawables are WebP, which
@@ -396,7 +425,8 @@ if(WINAPK_JNI_INCLUDE)
                               host/audio_decode.cpp host/native_clipboard.cpp
                               host/native_wallpaper.cpp host/native_picker.cpp
                               host/native_gamepad.cpp
-                              host/native_audio_input.cpp host/native_nsd.cpp host/native_volume.cpp host/native_photos.cpp
+                              host/native_audio_input.cpp host/native_nsd.cpp host/native_volume.cpp host/native_wake_locks.cpp
+                              host/native_photos.cpp
                               host/native_printing.cpp
                               host/webview2_host.cpp host/native_browser_tab.cpp host/native_webview.cpp
                               host/native_camera.cpp host/native_radios.cpp host/native_bluetooth.cpp
@@ -405,6 +435,7 @@ if(WINAPK_JNI_INCLUDE)
                               host/native_signin.cpp host/native_notifications.cpp
                               host/native_accessibility.cpp host/uia_provider.cpp host/uia_tree.cpp
                               host/binder_win.cpp host/native_data_protection.cpp host/native_user_verification.cpp
+                              host/speech.cpp host/native_speech.cpp host/jump_list.cpp host/native_shortcuts.cpp
                               host/user_folders.cpp host/unix_socket_dir.cpp host/crash_report.cpp host/aot_guard.cpp host/cds.cpp host/cds_util.cpp
                               host/debug_agent.cpp host/aosp_gfx.cpp host/aosp_gfx_redirect.cpp host/hwui_host.cpp
                               host/runtime.rc)
@@ -448,7 +479,8 @@ if(WINAPK_JNI_INCLUDE)
                  host/native_vulkan.cpp
                  host/native_window.cpp host/native_surface_control.cpp
                  host/native_input_transfer.cpp host/native_choreographer.cpp host/native_asset.cpp
-                 host/native_opensles.cpp host/native_aaudio.cpp host/native_media.cpp host/ndk_camera.cpp host/native_sensor.cpp
+                 host/native_opensles.cpp host/native_aaudio.cpp host/native_media.cpp host/ndk_binder.cpp host/ndk_camera.cpp host/ndk_image_decoder.cpp
+                 host/ndk_neural_networks.cpp host/native_sensor.cpp
                  host/video_decode.cpp host/video_player.cpp host/native_media_video.cpp
                  host/media_encode.cpp host/mp4_writer.cpp host/native_media_codec.cpp host/ndk_media_codec.cpp
                  host/ndk_media_muxer.cpp host/webm_writer.cpp
@@ -549,6 +581,13 @@ if(WINAPK_JNI_INCLUDE)
                              "${WINAPK_JNI_INCLUDE}/win32")
   target_link_libraries(winapk-ndk-camera-test PRIVATE windowscodecs ole32 oleaut32 uuid)
   target_link_options(winapk-ndk-camera-test PRIVATE -static)
+
+  # The NDK's AImageDecoder and AndroidBitmap_compress on the graphics DLL (test/image_decoder_test.cpp).
+  add_executable(winapk-image-decoder-test test/image_decoder_test.cpp host/ndk_image_decoder.cpp)
+  target_include_directories(winapk-image-decoder-test PRIVATE host include "${WINAPK_JNI_INCLUDE}"
+                             "${WINAPK_JNI_INCLUDE}/win32")
+  target_link_libraries(winapk-image-decoder-test PRIVATE winapk_loader)
+  target_link_options(winapk-image-decoder-test PRIVATE -static)
 
   # The built-in software decoders and the WebM demuxer without Media
   # Foundation (test/soft_codecs_test.cpp), on test/video's WebM files.

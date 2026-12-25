@@ -50,6 +50,7 @@
 #include "swap_pacing.h"
 #include "winapk/mini_bionic.h"
 #include "winapk/protector_compat.h"
+#include "winapk/url_schemes.h"
 
 namespace winapk::host {
 
@@ -584,11 +585,24 @@ bool headless_requested() {
 
 float device_density(JNIEnv* env);
 
+// The phone in the window when it is not maximized, in dp, while the app starts in a maximized one.
+int g_upright_w = 0, g_upright_h = 0;
+
 void choose_phone_size() {
     int w = 0, h = 0;
     launch_phone_size(&w, &h);
     set_phone_dp(w, h);
+    g_upright_w = w;
+    g_upright_h = h;
     g_launch_landscape = w > h;
+}
+
+// The app starts in a window that opens maximized: its display is that window's from the start.
+void start_on_maximized_display() {
+    WindowDisplay d;
+    if (window_maximized_display(g_upright_w, g_upright_h, &d)) {
+        g_java_input.resized(d.w_dp, d.h_dp, d.w_px, d.h_px, d.density_dpi);
+    }
 }
 
 // ---- the app icon -----------------------------------------------------------
@@ -621,6 +635,7 @@ jboolean JNICALL Cocoa_init(JNIEnv* env, jclass) {
     } else if (!window_start(g_phone_w, g_phone_h, g_density.load(), &g_java_input)) {
         std::fprintf(stderr, "[win.apk] no desktop to open a window on; running headless\n");
     }
+    start_on_maximized_display();
     apply_app_icon();
     return JNI_TRUE;
 }
@@ -668,13 +683,20 @@ jboolean JNICALL Cocoa_debugTrackpad(JNIEnv* env, jclass, jint kind, jfloatArray
 
 // Same rule as upstream: the short side stays the short side.
 void JNICALL Cocoa_applyRequestedOrientation(JNIEnv*, jclass, jboolean landscape) {
-    const int a = g_phone_w, b = g_phone_h;
+    WindowDisplay opening;
+    const bool upright = window_maximized_display(g_upright_w, g_upright_h, &opening);
+    const int a = upright ? g_upright_w : g_phone_w.load(), b = upright ? g_upright_h : g_phone_h.load();
     const int lo = a < b ? a : b, hi = a < b ? b : a;
     window_set_orientation_lock(landscape ? 2 : 1);
     set_phone_dp(landscape ? hi : lo, landscape ? lo : hi);
     // Also when the phone already has that shape: the lock alone changes the
     // box a maximized window gives the app.
     window_set_phone_size(g_phone_w, g_phone_h);
+    if (upright) {
+        g_upright_w = g_phone_w;
+        g_upright_h = g_phone_h;
+        start_on_maximized_display();
+    }
 }
 
 // ActivityInfo.screenOrientation: the landscape and portrait families turn
@@ -730,6 +752,15 @@ void JNICALL Cocoa_closeWindow(JNIEnv*, jclass, jlong) {}
 // FLAG_SECURE: kept out of screenshots, recording and screen sharing.
 void JNICALL Cocoa_setSecureContent(JNIEnv*, jclass, jboolean secure) { window_set_secure(secure == JNI_TRUE); }
 
+// The app's PointerIcon as the window's cursor.
+void JNICALL Cocoa_setPointerIconType(JNIEnv*, jclass, jint type) { window_set_cursor_type(type); }
+void JNICALL Cocoa_setPointerIconBitmap(JNIEnv* env, jclass, jintArray argb, jint w, jint h, jint hot_x, jint hot_y) {
+    if (!argb || w <= 0 || h <= 0 || static_cast<int64_t>(w) * h != env->GetArrayLength(argb)) return;
+    std::vector<uint32_t> px(static_cast<size_t>(w) * h);
+    env->GetIntArrayRegion(argb, 0, w * h, reinterpret_cast<jint*>(px.data()));
+    window_set_cursor_bitmap(px.data(), w, h, hot_x, hot_y);
+}
+
 // An implicit ACTION_VIEW/SENDTO/DIAL intent nobody in the app handles: the
 // system opens the URL (browser, mail, ...). Only the schemes the Java side has
 // a host action for (host_url.h): ShellExecute would start any protocol
@@ -749,9 +780,9 @@ jboolean JNICALL Cocoa_openHostUrl(JNIEnv* env, jclass, jstring url) {
 // (native_browser_tab.cpp) does not load because the app's own manifest takes
 // them. queue_host_url adds one and rings HostUrlIntake.macapkOnHostUrl, whose
 // drain (on the app's main thread) takes them all from here and delivers each
-// as the browser's ACTION_VIEW intent. Custom URL schemes are not registered
-// with Windows. From outside the runtime a URL arrives in two ways (an App Link
-// the browser extension handed to the launcher, launcher/app_links.h): at the
+// as the browser's ACTION_VIEW intent. From outside the runtime a URL arrives in
+// two ways (a URL of the app's own scheme, registered below, or an App Link the
+// browser extension handed to the launcher, launcher/app_links.h): at the
 // start, WINAPK_VIEW_URL (runtime_main.cpp queues it here before Boot), and
 // while the app runs, a file in the app's host-urls folder, after which the
 // launcher's start rings ring_host_url_intake.
@@ -775,8 +806,40 @@ jobjectArray JNICALL Cocoa_takeHostUrls(JNIEnv* env, jclass) {
     }
     return out;
 }
-jobjectArray JNICALL Cocoa_urlSchemeHandlers(JNIEnv*, jclass, jstring) { return nullptr; }
-jint JNICALL Cocoa_setUrlSchemeDefault(JNIEnv*, jclass, jstring, jstring) { return -1; }
+
+// The app's URL schemes with Windows (winapk/url_schemes.h): for an app of the library, whose launcher opens it
+// with the URL. A run of a file from anywhere else registers nothing.
+std::wstring g_library_apk;
+
+std::wstring scheme_text(JNIEnv* env, jstring s) {
+    if (!s) return {};
+    const jchar* c = env->GetStringChars(s, nullptr);
+    if (!c) return {};
+    std::wstring w(reinterpret_cast<const wchar_t*>(c), static_cast<size_t>(env->GetStringLength(s)));
+    env->ReleaseStringChars(s, c);
+    return w;
+}
+
+// Nobody: an empty array; an app of the library: its APK; another program: its command.
+jobjectArray JNICALL Cocoa_urlSchemeHandlers(JNIEnv* env, jclass, jstring scheme) {
+    const std::wstring name = scheme_text(env, scheme);
+    if (g_library_apk.empty() || !winapk::url_schemes::valid(name)) return nullptr;
+    std::wstring who;
+    const bool any = winapk::url_schemes::owner(name, &who) != winapk::url_schemes::Owner::kNobody;
+    jobjectArray out = env->NewObjectArray(any ? 1 : 0, env->FindClass("java/lang/String"), nullptr);
+    if (out && any) {
+        env->SetObjectArrayElement(
+            out, 0, env->NewString(reinterpret_cast<const jchar*>(who.data()), static_cast<jsize>(who.size())));
+    }
+    return out;
+}
+
+jint JNICALL Cocoa_setUrlSchemeDefault(JNIEnv* env, jclass, jstring, jstring scheme) {
+    wchar_t launcher[MAX_PATH * 4];
+    const DWORD n = GetEnvironmentVariableW(L"MACAPK_INSTALLHELPER", launcher, MAX_PATH * 4);
+    if (g_library_apk.empty() || n == 0 || n >= MAX_PATH * 4) return -1;
+    return winapk::url_schemes::give(scheme_text(env, scheme), launcher, g_library_apk);
+}
 
 // Upstream's overlay layer (its own dialogs over GL content): over the app's windows.
 void JNICALL Cocoa_presentOverlayBitmap(JNIEnv* env, jclass, jintArray argb, jint w, jint h) {
@@ -1671,6 +1734,8 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "setContentView", "(JJ)V", Cocoa_setContentView),
     WINAPK_HOST_NATIVE(kCls, "closeWindow", "(J)V", Cocoa_closeWindow),
     WINAPK_HOST_NATIVE(kCls, "setSecureContent", "(Z)V", Cocoa_setSecureContent),
+    WINAPK_HOST_NATIVE(kCls, "setPointerIconType", "(I)V", Cocoa_setPointerIconType),
+    WINAPK_HOST_NATIVE(kCls, "setPointerIconBitmap", "([IIIII)V", Cocoa_setPointerIconBitmap),
     WINAPK_HOST_NATIVE(kCls, "openHostUrl", "(Ljava/lang/String;)Z", Cocoa_openHostUrl),
     WINAPK_HOST_NATIVE(kCls, "takeHostUrls", "()[Ljava/lang/String;", Cocoa_takeHostUrls),
     WINAPK_HOST_NATIVE(kCls, "urlSchemeHandlers", "(Ljava/lang/String;)[Ljava/lang/String;", Cocoa_urlSchemeHandlers),
@@ -1751,6 +1816,9 @@ void prepare_host_url_queue(JNIEnv* env) {
         env->ExceptionClear();
     }
 }
+
+void set_library_apk(const std::wstring& apk) { g_library_apk = apk; }
+const std::wstring& library_apk() { return g_library_apk; }
 
 void queue_host_url(JNIEnv* env, const std::wstring& url) {
     jclass cls = nullptr;

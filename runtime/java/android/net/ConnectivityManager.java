@@ -104,6 +104,8 @@ public class ConnectivityManager {
         if (offline()) return new NetworkInfo[0];
         return new NetworkInfo[] { getActiveNetworkInfo() };
     }
+    /** AOSP (@SystemApi): no tethering here (the PC shares its connection through Windows' own hotspot). */
+    public boolean isTetheringSupported() { return false; }
     /** AOSP ConnectivityService.isActiveNetworkMetered: the default network lacks
      *  NET_CAPABILITY_NOT_METERED; true when there is none ("default to safe value").
      *  Metered is the host's answer (Windows: the connection's cost, Settings'
@@ -441,15 +443,48 @@ public class ConnectivityManager {
         }
         registerDefaultNetworkCallback(cb, handler);
     }
-    // AOSP requestNetwork(request, PendingIntent): the framework broadcasts
-    // the PendingIntent when a matching network appears. We can't faithfully
-    // fire a PendingIntent broadcast here without the broadcast plumbing, so
-    // this is a deliberate no-op (the app's broadcast never arrives, same as
-    // a network that never materializes). The callback-based overloads above
-    // are the ones apps actually wait on for connectivity.
-    public void requestNetwork(NetworkRequest request, android.app.PendingIntent operation) {}
-    public void registerNetworkCallback(NetworkRequest request, android.app.PendingIntent operation) {}
-    public void releaseNetworkRequest(android.app.PendingIntent operation) {}
+    // The PendingIntent forms: ConnectivityService sends the operation, with EXTRA_NETWORK and
+    // EXTRA_NETWORK_REQUEST, when a network that satisfies the request is available; a request (not a
+    // registered callback) is released once it has been sent, and one filed again with an equal operation
+    // replaces the first.
+    private static final java.util.Map<android.app.PendingIntent, NetworkCallback> sOperations =
+            new java.util.HashMap<>();
+
+    public void requestNetwork(NetworkRequest request, android.app.PendingIntent operation) {
+        register(request, operation, true);
+    }
+    public void registerNetworkCallback(NetworkRequest request, android.app.PendingIntent operation) {
+        register(request, operation, false);
+    }
+    public void releaseNetworkRequest(android.app.PendingIntent operation) {
+        java.util.Objects.requireNonNull(operation, "PendingIntent cannot be null.");
+        NetworkCallback cb;
+        synchronized (sOperations) { cb = sOperations.remove(operation); }
+        unregisterNetworkCallback(cb);
+    }
+
+    private void register(final NetworkRequest request, final android.app.PendingIntent operation,
+            final boolean once) {
+        java.util.Objects.requireNonNull(operation, "PendingIntent cannot be null.");
+        releaseNetworkRequest(operation);
+        NetworkCallback cb = new NetworkCallback() {
+            @Override public void onAvailable(Network network) {
+                synchronized (sOperations) { if (sOperations.get(operation) != this) return; }
+                android.content.Intent fill = new android.content.Intent();
+                fill.putExtra(EXTRA_NETWORK, network);
+                fill.putExtra(EXTRA_NETWORK_REQUEST, request);
+                try {
+                    operation.send(com.macapk.loader.app.Apps.current(), 0, fill);
+                } catch (android.app.PendingIntent.CanceledException e) {
+                    releaseNetworkRequest(operation);
+                    return;
+                }
+                if (once) releaseNetworkRequest(operation);
+            }
+        };
+        synchronized (sOperations) { sOperations.put(operation, cb); }
+        registerDefaultNetworkCallback(cb);
+    }
 
     /** AOSP stops delivering to this callback. Previously a no-op, which was
      *  harmless only because nothing was retained; now that registrations are
@@ -461,7 +496,7 @@ public class ConnectivityManager {
         if (WifiNetworkRequests.release(cb)) return;
         for (Reg r : sRegs) if (r.cb == cb) sRegs.remove(r);
     }
-    public void unregisterNetworkCallback(android.app.PendingIntent operation) {}
+    public void unregisterNetworkCallback(android.app.PendingIntent operation) { releaseNetworkRequest(operation); }
 
     /** AOSP bindProcessToNetwork(network): routes ALL of this process's
      *  sockets through the given network (null clears the binding). The

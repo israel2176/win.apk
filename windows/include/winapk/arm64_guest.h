@@ -30,8 +30,9 @@
 //
 // Each host thread that runs guest code gets its own CPU state, a guest stack
 // (4 MiB, or what pthread_create asked for when that is more, up to 64 MiB:
-// set_stack_request) and bionic's TLS slot array (TPIDR_EL0, with the stack
-// guard in slot 5), created on first use and freed when the thread exits.
+// set_stack_request) and bionic's TLS slot array (TPIDR_EL0, with the thread's
+// record in slot 1, bionic_thread_self, and the stack guard in slot 5),
+// created on first use and freed when the thread exits.
 // Guest code runs on that stack, not the host thread's, so the shim's
 // pthread_getattr_np answers it to guest callers (current_guest_stack): Dart,
 // ART and V8 check their sp against the bounds it gives. Guest -> host -> guest
@@ -73,10 +74,22 @@ uint64_t call(const void* fn, const uint64_t* args = nullptr, size_t nargs = 0);
 // or `fn` itself if it is not arm64 code.
 void* host_callable(void* fn);
 
+// Whether calling `fn` runs guest code: a guest function, or its host_callable
+// entry, which is what a function pointer guest code passed arrives as.
+bool enters_guest_code(const void* fn);
+
 // The stack size the calling thread's creator asked for (pthread_attr's), for
 // the guest stack it gets when it first enters guest code. Call it before
-// that; later calls change nothing.
-void set_stack_request(size_t bytes);
+// that; later calls change nothing. `stack` is the guest stack itself when
+// the creator made it (make_stack, with the same size); the thread frees it.
+void set_stack_request(size_t bytes, void* stack = nullptr);
+
+// A guest stack for a thread about to be created whose creator asked for
+// `bytes`, or null when there is no memory for one: a pthread_create that can
+// then fail with EAGAIN, as the thread itself can only abort. free_stack is
+// for a thread that was not created after all.
+void* make_stack(size_t bytes);
+void free_stack(void* stack);
 
 // The calling thread's guest stack, [*lo, *hi) without its guard, when guest
 // code is running on the thread (the caller is guest code or a host function
@@ -88,6 +101,16 @@ bool current_guest_stack(uint64_t* lo, uint64_t* hi);
 // last called a host function: who called the shim function that asks. 0
 // when no arm64 code ran on the thread.
 uint64_t guest_return_address();
+
+// The arm64 registers of the calling thread as the host function it called last returns to them:
+// what a signal handler run from that function is told was interrupted. The callee-saved ones may
+// be older than that, as the JIT keeps them in its own. False when no arm64 code runs on the thread.
+struct Registers {
+    uint64_t x[31], sp, pc;
+    uint32_t nzcv, fpsr, fpcr;
+    alignas(16) uint8_t v[32][16];
+};
+bool interrupted_registers(Registers* r);
 
 // `host_fn` takes a va_list as argument number `index` (0-based); calls from
 // guest code get it converted from AAPCS64 to System V.
@@ -125,7 +148,8 @@ void print_stats_if_enabled();
 
 // What an arm64 library's import of `name` binds to when no host function
 // can stand in for it, because it works on the caller's registers (setjmp,
-// longjmp and their variants); nullptr for every other name. The loader asks
+// longjmp and their variants; <fenv.h>'s functions, on its FPCR and FPSR);
+// nullptr for every other name. The loader asks
 // this before the linker's resolver.
 void* guest_intrinsic(const char* name);
 

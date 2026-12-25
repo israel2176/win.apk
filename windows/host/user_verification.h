@@ -2,16 +2,16 @@
 // BiometricPrompt, with no Windows call (test/user_verification_test.cpp). The calls themselves are
 // native_user_verification.cpp's.
 //
-// Windows Hello (Windows.Security.Credentials.UI.UserConsentVerifier) checks that the PC's user is
-// there, by a fingerprint, a face or the Hello PIN, whichever the user has set up and picks in its
-// dialog. Android's authenticators map onto it as a phone's do onto its own:
-//   - DEVICE_CREDENTIAL (the screen lock) is the Hello PIN: there whenever Hello is set up.
-//   - BIOMETRIC_STRONG and BIOMETRIC_WEAK are a fingerprint reader or a face camera Windows Biometric
-//     Framework lists: a PC with none answers BIOMETRIC_ERROR_NO_HARDWARE, as a phone without a
-//     sensor does.
-// Where it differs from a phone: Hello's dialog always offers the PIN beside a biometric, so a prompt
-// for biometrics alone can be passed with the PIN, and its answer does not say which was used (a
-// success is reported as biometric whenever a biometric was asked for and a sensor exists).
+// Android's authenticators map onto the PC's as a phone's do onto its own, each checked apart:
+//   - DEVICE_CREDENTIAL (the screen lock) is Windows Hello (Windows.Security.Credentials.UI's
+//     UserConsentVerifier): there whenever Hello is set up, answered by the Hello PIN or whatever else its
+//     dialog offers. Its answer does not say which was used, so it never counts as a biometric.
+//   - BIOMETRIC_STRONG and BIOMETRIC_WEAK are a finger checked through Windows Biometric Framework
+//     (fingerprint.h) in Win.apk's own prompt, which no PIN can answer. A PC with no fingerprint reader answers
+//     BIOMETRIC_ERROR_NO_HARDWARE, as a phone without a sensor does; one whose user has no finger enrolled,
+//     BIOMETRIC_ERROR_NONE_ENROLLED.
+// Where it differs from a phone: a face camera is no biometric here, because Windows checks a face for a program
+// only in Hello's dialog, where the PIN passes too.
 
 #pragma once
 
@@ -59,22 +59,36 @@ enum class Verification : int {
     kFailed = -1,  // the request itself failed (no Hello, an error HRESULT)
 };
 
-// What the PC has: Hello's state, and how many biometric sensors Windows lists.
+// How Win.apk.exe fingerprint (the prompt) ends: its exit code. None is a code a process that crashed or was
+// ended leaves, so only a finger that matched reads as one.
+enum class Fingerprint : int {
+    kVerified = 40,
+    kUsePin = 41,       // "Use PIN", where the device credential is allowed
+    kNegative = 42,     // the app's negative button
+    kCanceled = 43,     // closed
+    kLockout = 44,      // too many fingers that did not match
+    kUnavailable = 45,  // Windows did not let the reader be used
+};
+
+// What the PC has: Hello's state, how many fingerprint readers Windows lists, and whether the user has a finger
+// enrolled on one.
 struct Host {
     Availability hello = Availability::kUnknown;
-    int sensors = 0;
+    int readers = 0;
+    bool enrolled = false;
 };
 
 // Whether `mask` names only authenticators Android has.
 inline bool valid_mask(int mask) { return mask != 0 && (mask & ~(kBiometricBits | kCredential)) == 0; }
 
 // The authenticators of `mask` this PC can verify: kStrong for the biometrics, kCredential for the
-// PIN; 0 for none.
+// screen lock; 0 for none.
 inline int usable(int mask, const Host& host) {
-    if (host.hello != Availability::kAvailable) return 0;
     int out = 0;
-    if ((mask & kBiometricBits) != 0 && host.sensors > 0) out |= kStrong;
-    if ((mask & kCredential) != 0) out |= kCredential;
+    if ((mask & kBiometricBits) != 0 && host.readers > 0 && host.enrolled &&
+        host.hello != Availability::kDisabledByPolicy)
+        out |= kStrong;
+    if ((mask & kCredential) != 0 && host.hello == Availability::kAvailable) out |= kCredential;
     return out;
 }
 
@@ -82,15 +96,16 @@ inline int usable(int mask, const Host& host) {
 inline int can_authenticate(int mask, const Host& host) {
     if (!valid_mask(mask)) return kUnsupported;
     if (usable(mask, host) != 0) return kSuccess;
+    if ((mask & kCredential) == 0 && host.readers == 0) return kNoHardware;
     switch (host.hello) {
         case Availability::kNotConfiguredForUser: return kNoneEnrolled;
         case Availability::kDisabledByPolicy:
         case Availability::kDeviceBusy: return kHwUnavailable;
-        case Availability::kAvailable:  // only biometrics asked for, and no sensor
+        case Availability::kAvailable:  // only biometrics asked for, and no finger enrolled
         case Availability::kDeviceNotPresent:
         case Availability::kUnknown: break;
     }
-    return kNoHardware;
+    return host.readers > 0 ? kNoneEnrolled : kNoHardware;
 }
 
 // A finished prompt, as BiometricPrompt reports it: error kSuccess with the result type, or the error.
@@ -100,32 +115,64 @@ struct Outcome {
     int granted = 0;  // usable()'s bits a success vouches for: what keys and getLastAuthenticationTime see
 };
 
-// Hello's answer to a prompt for `mask`. `negative_button`: the prompt has one (setNegativeButton), so
-// Hello's Cancel is that button, as there is no other way out of Hello's dialog.
-inline Outcome outcome(Verification result, int mask, const Host& host, bool negative_button) {
+// Hello's answer to a prompt that allows the device credential: it vouches for that alone.
+inline Outcome outcome(Verification result) {
     Outcome o;
     switch (result) {
-        case Verification::kVerified: {
-            const int granted = usable(mask, Host{Availability::kAvailable, host.sensors});
-            if (granted == 0) return o;  // asked for nothing this PC has: no success to report
-            o.error = kSuccess;
-            o.granted = granted;
-            o.type = (granted & kStrong) != 0 ? kTypeBiometric : kTypeCredential;
-            return o;
-        }
+        case Verification::kVerified: return {kSuccess, kTypeCredential, kCredential};
         case Verification::kDeviceNotPresent: o.error = kNoHardware; return o;
         case Verification::kNotConfiguredForUser: o.error = kNoneEnrolled; return o;
         case Verification::kDisabledByPolicy:
         case Verification::kDeviceBusy: o.error = kHwUnavailable; return o;
         case Verification::kRetriesExhausted: o.error = kLockout; return o;
-        case Verification::kCanceled:
-            // A prompt that allows the device credential has no negative button on Android.
-            o.error = negative_button && (mask & kCredential) == 0 ? kNegativeButton : kUserCanceled;
-            return o;
+        case Verification::kCanceled: o.error = kUserCanceled; return o;
         case Verification::kFailed: break;
     }
     return o;
 }
+
+// The fingerprint prompt's end. Any code but its own is a prompt that failed: nothing granted.
+inline Outcome outcome(Fingerprint result) {
+    Outcome o;
+    switch (result) {
+        case Fingerprint::kVerified: return {kSuccess, kTypeBiometric, kStrong};
+        case Fingerprint::kNegative: o.error = kNegativeButton; return o;
+        case Fingerprint::kUsePin:  // the credential is asked for next (use_credential)
+        case Fingerprint::kCanceled: o.error = kUserCanceled; return o;
+        case Fingerprint::kLockout: o.error = kLockout; return o;
+        case Fingerprint::kUnavailable: o.error = kHwUnavailable; return o;
+    }
+    return o;
+}
+
+// Whether a fingerprint prompt that ended so goes on to the screen lock, as Android's does: the user chose it,
+// or the finger cannot be used. `mask` must allow it.
+inline bool use_credential(Fingerprint result, int mask, const Host& host) {
+    return (usable(mask, host) & kCredential) != 0 &&
+           (result == Fingerprint::kUsePin || result == Fingerprint::kLockout || result == Fingerprint::kUnavailable);
+}
+
+// Fingers that did not match, counted over prompts until one does: after the fifth the fingerprint is refused
+// for 30 seconds (AOSP's LockoutFrameworkImpl). Times in milliseconds on one monotonic clock.
+class Lockout {
+public:
+    static constexpr int kAttempts = 5;
+    static constexpr uint64_t kLockedMs = 30000;
+
+    // The fingers left before a lockout; 0 while locked out.
+    int left(uint64_t now) {
+        if (failed_ >= kAttempts && now - locked_at_ >= kLockedMs) failed_ = 0;
+        return failed_ >= kAttempts ? 0 : kAttempts - failed_;
+    }
+    void failed(uint64_t now) {
+        if (++failed_ >= kAttempts) locked_at_ = now;
+    }
+    void verified() { failed_ = 0; }
+
+private:
+    int failed_ = 0;
+    uint64_t locked_at_ = 0;
+};
 
 // Whether a key whose use needs `key_mask` (kStrong, kCredential or both) may be used, given when each
 // was last verified (milliseconds on one monotonic clock, 0 never) and now.

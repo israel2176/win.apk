@@ -154,7 +154,7 @@ memory on Windows, CDS with the jar.
 | The task, its activities and their states | ActivityTaskManagerService, `Task`, `ActivityRecord`, `ActivityStarter`, `ActivityTaskSupervisor` in system_server (in android-all too: `com.android.server.wm`, 671 classes, entangled with WindowManagerService's hierarchy) | `ActivityHost`'s LIFO list | `com.winapk.aospapp.Tasks`: one task, the transactions in the order the supervisor sends them (A1: standard launch mode, results, finish); launch modes and flags in AOSP's `ActivityStarter` rules, the task to back and front, relaunch (A2). Running AOSP's own ATMS in-process is not proposed: it needs WMS's window containers |
 | `IActivityClientController` | system_server | `ActivityHost` and `Activity`'s own fields | `ActivityClientService` (17 of 66 in A1; the rest in A2: task description to the host window's title and icon, orientation to the host, `moveActivityTaskToBack`, `navigateUpTo`, `onBackPressed`) |
 | Contexts | `ContextImpl` over `LoadedApk`; managers from `SystemServiceRegistry`'s fetchers over system_server's binders | `Application` is the context; managers built by `Context`/`Application.getSystemService` against the host | AOSP's `ContextImpl`, with `getSystemService`/`getSystemServiceName` and the permission checks given Win.apk's `Context` bodies at build time (its managers talk to the host; its permission answers come from the signed grants), and `getPackageManager` the host's `MacApkPackageManager` |
-| The class loader | `LoadedApk` → `ApplicationLoaders` → `PathClassLoader` over the APK | `AppClassLoader` over the converted DEX | `LoadedApk.createOrUpdateClassLoaderLocked` gives the host's loader (rewrite), then makes the app's `AppComponentFactory` with it as AOSP does |
+| The class loader | `LoadedApk` → `ApplicationLoaders` → `PathClassLoader` over the APK | `AppClassLoader` over the converted DEX | `LoadedApk.createOrUpdateClassLoaderLocked` gives the host's loader (rewrite), makes the app's `AppComponentFactory` with it and runs the app on the loader its `instantiateClassLoader` returns, as AOSP does |
 | Resources per context | `ResourcesManager` (activity tokens, override configurations) | `ResBackend`/`AospRes`, one per configuration override | AOSP's `ResourcesManager` (taken), over the same port; `AospRes`'s own override cache then goes (A2) |
 | The package manager the layer asks directly | `IPackageManager` | `MacApkPackageManager` (a `PackageManager`) | `PackageService` answers the 8 calls from the bound app's `ApplicationInfo` (2 in A1) |
 | Services, receivers, providers | `ActivityThread.handleCreateService`, `LoadedApk.ReceiverDispatcher`, `installContentProviders`, through AMS | `ServiceRegistry`, `ContentProviderRegistry`, Win.apk's broadcasts | A3: through `ActivityThread` and an in-process AMS; `Service` and `ContentProvider` become AOSP's |
@@ -243,6 +243,13 @@ closure of what they name that Win.apk lacks, bounded to AOSP's plumbing
   provider's `onSlicePinned`), grants, `hasSliceAccess` false. The
   `android.app.slice` package is AOSP's, taken with the other platform classes
   apps extend that Win.apk had none of (`aosp_app_take.sh`, `PLATFORM_TAKE`).
+- `TextToSpeechManagerService` (`ITextToSpeechManager`, "texttospeech"): binds the
+  engine an app's `TextToSpeech` asks for; Windows' voices are one
+  (`com.macapk.loader.HostSpeechService`).
+- `ShortcutService` (`IShortcutService`, "shortcut"): what AOSP's `ShortcutManager`
+  asks, under system_server's rules (declared ones immutable, 15 per activity,
+  consecutive ranks); `com.macapk.loader.ShortcutStore` keeps them and makes them
+  the app's jump list. Pinning is refused.
 - `SafetyCenterService` (`ISafetyCenterManager`, "safety_center"): what AOSP's
   `SafetyCenterManager` asks, answered as a phone whose config disables Safety
   Center: `isSafetyCenterEnabled` false, a source's data dropped, nothing to

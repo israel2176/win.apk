@@ -68,12 +68,32 @@ bool is_system_library(const std::string& file_name) {
         "libjnigraphics.so", "libvulkan.so", "libaaudio.so", "libamidi.so",
         "libnativewindow.so", "libstdc++.so", "libcamera2ndk.so",
         "libneuralnetworks.so", "libsync.so", "libbinder_ndk.so", "libicu.so",
+        "libicuuc.so", "libicui18n.so", "libnativehelper.so",
     };
     return k.count(file_name) != 0;
 }
 
 bool has_separator(const std::string& name) {
     return name.find('/') != std::string::npos || name.find('\\') != std::string::npos;
+}
+
+// Whether `name`, a bare name or a path, is one Android opens a system library by. A path has to be where
+// the library is: /system/lib64, or the APEX it moved to (libicuuc.so is not in /system since Android 10,
+// and dlopen of it there fails). Any other path is a file's: a library of the same name an app ships is that
+// app's when it is loaded by its path, as System.loadLibrary loads it.
+bool names_system_library(const std::string& name) {
+    const size_t slash = name.find_last_of("/\\");
+    if (slash == std::string::npos) return is_system_library(name);
+    const std::string dir = name.substr(0, slash), file = name.substr(slash + 1);
+    if (!is_system_library(file)) return false;
+    if (file == "libicu.so" || file == "libicuuc.so" || file == "libicui18n.so") {
+        return dir == "/apex/com.android.i18n/lib64";
+    }
+    if (file == "libnativehelper.so") return dir == "/apex/com.android.art/lib64";
+    if (file == "libneuralnetworks.so") return dir == "/apex/com.android.neuralnetworks/lib64";
+    return dir == "/system/lib64" ||
+           (dir == "/apex/com.android.runtime/lib64/bionic" &&
+            (file == "libc.so" || file == "libm.so" || file == "libdl.so"));
 }
 
 std::string file_name_of(const std::string& name) {
@@ -272,7 +292,8 @@ GuestLibrary* GuestLinker::open_platform(const std::string& android_path, const 
 bool GuestLinker::has_library(const char* file_name, uint16_t machine) const {
     std::lock_guard<std::recursive_mutex> hold(lock_);
     for (const auto& l : libs_) {
-        if (!l->platform && l->image && l->image->machine() == machine && file_name_of(l->file) == file_name) {
+        if (!l->platform && l->image && l->image->machine() == machine &&
+            (file_name_of(l->file) == file_name || l->name == file_name)) {
             return true;
         }
     }
@@ -361,7 +382,7 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
         ++l->ref_count;
         return l;
     }
-    if (is_system_library(file_name_of(name))) return system_.get();
+    if (names_system_library(name)) return system_.get();
     if (flags & kRtldNoLoad) {
         *error = "library \"" + name + "\" wasn't loaded and RTLD_NOLOAD prevented it";
         return nullptr;
@@ -1250,6 +1271,19 @@ WINAPK_GUEST_ABI void* g_loader_dlvsym(void* handle, const char* name, const cha
     return g_loader_dlsym(handle, name, caller);
 }
 
+// The default namespace's search path (AOSP 14's linkerconfig, contents/namespace/systemdefault.cc). libdl
+// exports it, so an app reads it with no check that it is there (CtsJniTestCases does). Too small a buffer
+// ends the process, as in bionic.
+WINAPK_GUEST_ABI void g_android_get_LD_LIBRARY_PATH(char* buffer, size_t size) {
+    static const char kPath[] = "/system/lib64:/system_ext/lib64";
+    if (size < sizeof kPath) {
+        std::fprintf(stderr, "[win.apk] android_get_LD_LIBRARY_PATH failed, buffer too small: buffer len %zu, "
+                     "required len %zu\n", size, sizeof kPath);
+        std::abort();
+    }
+    std::memcpy(buffer, kPath, sizeof kPath);
+}
+
 struct LibdlSymbol {
     const char* name;
     void* addr;
@@ -1266,6 +1300,7 @@ const LibdlSymbol kLibdl[] = {
     WINAPK_LIBDL("dladdr", g_dladdr),
     WINAPK_LIBDL("dl_iterate_phdr", g_dl_iterate_phdr),
     WINAPK_LIBDL("dlvsym", g_dlvsym),
+    WINAPK_LIBDL("android_get_LD_LIBRARY_PATH", g_android_get_LD_LIBRARY_PATH),
     WINAPK_LIBDL("__loader_dlopen", g_loader_dlopen),
     WINAPK_LIBDL("__loader_android_dlopen_ext", g_loader_android_dlopen_ext),
     WINAPK_LIBDL("__loader_dlsym", g_loader_dlsym),
@@ -1274,6 +1309,7 @@ const LibdlSymbol kLibdl[] = {
     WINAPK_LIBDL("__loader_dlerror", g_dlerror),
     WINAPK_LIBDL("__loader_dladdr", g_dladdr),
     WINAPK_LIBDL("__loader_dl_iterate_phdr", g_dl_iterate_phdr),
+    WINAPK_LIBDL("__loader_android_get_LD_LIBRARY_PATH", g_android_get_LD_LIBRARY_PATH),
 };
 
 #undef WINAPK_LIBDL

@@ -403,6 +403,7 @@ public final class AospViewHost implements ViewHost {
     @Override public Display newDisplay() { return AospWindows.defaultDisplay(); }
     @Override public int realWidthPx() { return com.macapk.loader.DisplayConfig.realWidthPx(); }
     @Override public int realHeightPx() { return com.macapk.loader.DisplayConfig.realHeightPx(); }
+    @Override public int[] windowsAbove(View root) { return AospWindows.windowsAbove(root); }
     // The decor the configuration subtracts (DisplayConfig's ladder): the bars' sizes when there are
     // bars, whatever a window asked of them, as DisplayPolicy's decor insets are.
     @Override public int navDecorWidthPx() { Bars.update(); return Bars.navOnBottom() ? 0 : Bars.navThickness(); }

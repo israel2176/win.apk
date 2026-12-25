@@ -619,10 +619,36 @@ public class KeyCharacterMap implements android.os.Parcelable {
         return true;
     }
 
-    /** AOSP: synthesize the key events that would type `chars`. Mac.apk
-     *  returns null (callers treat null as "cannot be typed"), which is
-     *  safe -- the host keyboard path injects events directly. */
-    public KeyEvent[] getEvents(char[] chars) { return null; }
+    /** The key events that would type `chars` on this keyboard, null when a character has no key
+     *  (KeyCharacterMap::getEvents). A character's key is the first with a behavior giving it, by that
+     *  key's last such behavior, its most general; on this map only shift is then ever held. */
+    public KeyEvent[] getEvents(char[] chars) {
+        if (chars == null) throw new IllegalArgumentException("chars must not be null.");
+        final long now = android.os.SystemClock.uptimeMillis();
+        final int shift = KeyEvent.META_SHIFT_LEFT_ON | KeyEvent.META_SHIFT_ON;
+        final java.util.ArrayList<KeyEvent> events = new java.util.ArrayList<>();
+        for (char ch : chars) {
+            int keyCode = 0;
+            int meta = 0;
+            for (int i = 0; i < sKeys.size() && keyCode == 0; i++) {
+                for (Behavior b : sKeys.valueAt(i).behaviors) {
+                    if (ch == 0 || b.character != ch) continue;
+                    keyCode = sKeys.keyAt(i);
+                    meta = b.metaState == KeyEvent.META_SHIFT_ON ? shift : b.metaState;
+                }
+            }
+            if (keyCode == 0) return null;
+            if (meta == shift) events.add(typedKey(now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, meta));
+            events.add(typedKey(now, KeyEvent.ACTION_DOWN, keyCode, meta));
+            events.add(typedKey(now, KeyEvent.ACTION_UP, keyCode, meta));
+            if (meta == shift) events.add(typedKey(now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0));
+        }
+        return events.toArray(new KeyEvent[0]);
+    }
+
+    private KeyEvent typedKey(long now, int action, int keyCode, int metaState) {
+        return new KeyEvent(now, now, action, keyCode, 0, metaState, mDeviceId, 0, 0, InputDevice.SOURCE_KEYBOARD);
+    }
 
     /** AOSP asks InputManager which ATTACHED devices can produce the keycode
      *  (KeyCharacterMap.java:700-702). Mac.apk answers for the host: there is

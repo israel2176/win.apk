@@ -215,7 +215,7 @@ implements in `runtime/src`; on Windows `windows/host/native_*.cpp`):
 
 | Java class | Natives | Mac source | Windows | Status | Priority |
 |---|---|---|---|---|---|
-| `NativeCocoa` | 54 | `cocoa_bridge.mm`, `native_methods.cpp` | Win32 window, input, overlay layer, orientation, `ShellExecute` for links, `WDA_EXCLUDEFROMCAPTURE` for FLAG_SECURE | 50 done (left: `presentSurfaceBitmap`, custom URL schemes, the test harness hooks) | 1 |
+| `NativeCocoa` | 54 | `cocoa_bridge.mm`, `native_methods.cpp` | Win32 window, input, overlay layer, orientation, `ShellExecute` for links, `WDA_EXCLUDEFROMCAPTURE` for FLAG_SECURE | 50 done (left: `presentSurfaceBitmap`, the test harness hooks) | 1 |
 | `NativeLog` | 5 | `native_methods.cpp` | `native_log.cpp` | done (the JNI tracer and pairip gate answer "not here") | - |
 | `NativeSqlite` | 26 | `native_sqlite.cpp` | upstream file + CoreFoundation shim | done | - |
 | `NativeOs` | 18 | `native_os.cpp` | `host/native_os.cpp`, through the shim (one descriptor table, Linux errno); `fdForHandle`/`handleForFd` bridge Windows' handle-based `FileDescriptor` | done (no `.xz`) | - |
@@ -603,11 +603,12 @@ nobody has to find them again.
   `file.separator` stays `\` — flipping the whole JVM breaks HotSpot and the
   loader, which consume host paths.
 - `ApplicationInfo.sourceDir`/`publicSourceDir`/`splitSourceDirs`/
-  `splitPublicSourceDirs` are Android names, `/data/app/~~<nonce>/<pkg>-<nonce>/
+  `splitPublicSourceDirs`/`nativeLibraryDir` are Android names, `/data/app/~~<nonce>/<pkg>-<nonce>/
   base.apk` (`InstalledSplits.androidPath`): their readers are java.io, java.nio
-  and the shim, which all map them. Deliberately kept as host paths (consumed by
-  code that knows a file by its host path): `nativeLibraryDir` (the class
-  loader's stub per ELF and HotSpot's `System.load`), and the loader's,
+  and the shim, which all map them; the class loader, which has a stub per ELF by
+  its host path, turns a library's name back (`InstalledSplits.hostPath`).
+  Deliberately kept as host paths (consumed by code that knows a file by its
+  host path): the loader's,
   installer's, run-lock and AOT-cmdline plumbing. A `/C:/x` file-URL path is the
   drive path, not an Android one. Gated by `-Dwinapk.android.root`, set only by
   winapk-runtime, so a plain JVM is unchanged. Tests: `winapk-paths-test`
@@ -751,13 +752,13 @@ applies on Windows, where `FileDescriptor` holds a `handle`.
   was linked with `-Bsymbolic`.
 - Constructors run with the linker lock held. Bionic does the same, so a
   constructor that waits on a thread calling `dlopen` deadlocks on both.
-- Signals are recorded, not delivered: `src/bionic/signal.cpp` keeps what
-  `sigaction`, `sigaltstack`, `sigprocmask` and the POSIX timers were given
-  and answers from it, which is what crash reporters need at load. No handler
-  ever runs. Delivering a fault to one means mapping a Windows exception to an
-  Android `ucontext_t`, and that has to account for the System V red zone,
-  because Windows does not preserve the 128 bytes below rsp when it
-  dispatches an exception.
+- A fault delivered to a guest's handler (`src/bionic/signal.cpp`) has lost the
+  System V red zone of the frame it interrupted: Windows does not preserve the
+  128 bytes below rsp when it dispatches an exception. A leaf function that
+  resumes after the fault and kept live data there misbehaves; a handler that
+  redirects `rip` or fixes a mapping does not. Handlers in arm64 libraries are
+  not called, and one of each signal is pending at a time, the real-time ones
+  too, which Linux queues.
 - Android code does not probe the stack, so guest threads need fully committed
   stacks.
 - `errno` values are Linux numbers. Every shim function that sets `errno` has
@@ -1150,7 +1151,7 @@ normal `System.loadLibrary` path.
 ### M5. Bionic shim (3 to 5 months; the largest milestone)
 
 Status: mostly done (about 520 functions; section 4 lists the files). Still
-planned: delivering signals to guest handlers, `fork` and shipped
+planned: `fork` and shipped
 executables, `/proc` emulation, static ELF TLS, FS-relative rewriting with a
 decoder. Section 7, "Loader and shim", has the details.
 

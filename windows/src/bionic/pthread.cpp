@@ -21,6 +21,7 @@
 #include "winapk/fs_tls_patch.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -122,7 +123,15 @@ WINAPK_GUEST_ABI int g_mutexattr_settype(int32_t* a, int type) {
     return 0;
 }
 WINAPK_GUEST_ABI int g_mutexattr_gettype(const int32_t* a, int* type) { *type = *a & 3; return 0; }
-WINAPK_GUEST_ABI int g_mutexattr_setpshared(int32_t*, int) { return 0; }
+WINAPK_GUEST_ABI int g_mutexattr_setpshared(int32_t* a, int shared) {
+    if (shared != 0 && shared != 1) return kEINVAL;
+    *a = (*a & ~0x10) | (shared ? 0x10 : 0);  // Bionic's bit
+    return 0;
+}
+WINAPK_GUEST_ABI int g_mutexattr_getpshared(const int32_t* a, int* shared) {
+    *shared = (*a & 0x10) ? 1 : 0;
+    return 0;
+}
 // The protocol (PTHREAD_PRIO_NONE 0, PTHREAD_PRIO_INHERIT 1) is kept in Bionic's bit and answered.
 // Windows has no priority inheritance for a lock of this kind: the mutex is the plain one.
 WINAPK_GUEST_ABI int g_mutexattr_setprotocol(int32_t* a, int protocol) {
@@ -501,9 +510,16 @@ void run_key_destructors() {
 // ---- threads ------------------------------------------------------------------------
 using GuestStart = void*(WINAPK_GUEST_ABI*)(void*);
 
+// A thread's record, pthread_self's answer. It begins as Bionic's pthread_internal_t does (next, prev,
+// tid), and TLS_SLOT_THREAD_ID holds it for arm64 code (arm64_guest.cpp), as __get_thread() reads it:
+// code that walks the process's threads from its own, as Bionic links them, finds the list there.
+// ITSME's protection library read the slot's first word, the next thread, and with the slot empty
+// read address 0 (GitHub #359).
 struct Thread {
+    Thread* next = nullptr;
+    Thread* prev = nullptr;
+    DWORD tid = 0;  // Bionic's pid_t tid, at the same offset
     HANDLE handle = nullptr;
-    DWORD tid = 0;
     GuestStart start = nullptr;
     void* arg = nullptr;
     void* result = nullptr;
@@ -512,9 +528,50 @@ struct Thread {
     char name[16] = {};               // its name, as Linux keeps it: 15 characters
     bool guest_created = false;
     size_t stack_size = 0;  // what pthread_create was asked for
+    uint64_t sigmask = 0;   // the signals its creator blocked, which it starts blocking too
+    void* arm64_stack = nullptr;  // an arm64 start routine's guest stack, until the thread takes it
 };
 
+static_assert(offsetof(Thread, tid) == 16, "Bionic's pthread_internal_t::tid");
+
 thread_local Thread* t_self = nullptr;
+
+// The process's threads, newest first, as Bionic's g_thread_list links them: a record is linked when its
+// thread first has one (self_record, thread_main) and unlinked when the thread ends (finish_thread, or
+// t_unlink's destructor for a thread that never calls it), so the list never names a thread that is gone.
+SRWLOCK g_thread_list_lock = SRWLOCK_INIT;
+Thread* g_thread_list = nullptr;
+thread_local bool t_linked = false;
+thread_local bool t_ending = false;
+
+void link_thread(Thread* t) {
+    if (t_linked || t_ending) return;
+    AcquireSRWLockExclusive(&g_thread_list_lock);
+    t->prev = nullptr;
+    t->next = g_thread_list;
+    if (t->next) t->next->prev = t;
+    g_thread_list = t;
+    ReleaseSRWLockExclusive(&g_thread_list_lock);
+    t_linked = true;
+}
+
+void unlink_thread(Thread* t) {
+    t_ending = true;
+    if (!t_linked) return;
+    AcquireSRWLockExclusive(&g_thread_list_lock);
+    if (t->next) t->next->prev = t->prev;
+    if (t->prev) t->prev->next = t->next; else g_thread_list = t->next;
+    t->next = t->prev = nullptr;
+    ReleaseSRWLockExclusive(&g_thread_list_lock);
+    t_linked = false;
+}
+
+struct UnlinkAtExit {
+    ~UnlinkAtExit() {
+        if (t_self) unlink_thread(t_self);
+    }
+};
+thread_local UnlinkAtExit t_unlink;
 
 // The guest's own threads, by Windows thread id, with the function each started in: what the debug agent
 // lists as the app's native threads (guest_threads, below). Never freed: a thread may end during exit.
@@ -562,6 +619,8 @@ Thread* self_record() {
         t_self->tid = GetCurrentThreadId();
         DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t_self->handle, 0, FALSE,
                         DUPLICATE_SAME_ACCESS);
+        (void)&t_unlink;  // constructed on this thread, so it unlinks the record when the thread ends
+        link_thread(t_self);
     }
     return t_self;
 }
@@ -577,6 +636,8 @@ Thread* self_record() {
         c->routine(c->arg);
     }
     run_key_destructors();
+    unlink_thread(t);
+    t_self = nullptr;
     if (t->detached.load()) {
         CloseHandle(t->handle);
         delete t;
@@ -587,9 +648,12 @@ Thread* self_record() {
 DWORD WINAPI thread_main(void* p) {
     auto* t = static_cast<Thread*>(p);
     t_self = t;
+    (void)&t_unlink;
+    link_thread(t);
     commit_guest_stack_for_current_thread();  // the stack a Linux thread would have mapped
     signal_altstack_for_current_thread();     // and its alternate signal stack, as Bionic's
-    arm64::set_stack_request(t->stack_size);  // an arm64 start routine runs on a guest stack of its own
+    signal_set_mask_of_current_thread(t->sigmask);
+    arm64::set_stack_request(t->stack_size, t->arm64_stack);  // an arm64 start routine runs on a guest stack of its own
     finish_thread(t, t->start(t->arg));
 }
 
@@ -664,12 +728,19 @@ WINAPK_GUEST_ABI int g_create(Thread** out, const GuestAttr* attr, GuestStart st
     t->arg = arg;
     t->guest_created = true;
     t->detached = attr && (attr->flags & kAttrDetached);
+    t->sigmask = signal_mask_of_current_thread();
     std::strcpy(t->name, self_record()->name);  // a thread starts with its creator's name
     const size_t stack = attr && attr->stack_size ? attr->stack_size : kDefaultStack;
     t->stack_size = stack;
+    // Made here, where running out of memory is an error the caller can take.
+    if (arm64::enters_guest_code(reinterpret_cast<const void*>(start)) && !(t->arm64_stack = arm64::make_stack(stack))) {
+        delete t;
+        return kEAGAIN;
+    }
     t->handle = CreateThread(nullptr, stack, thread_main, t, CREATE_SUSPENDED | STACK_SIZE_PARAM_IS_A_RESERVATION,
                              &t->tid);
     if (!t->handle) {
+        if (t->arm64_stack) arm64::free_stack(t->arm64_stack);
         delete t;
         return kEAGAIN;
     }
@@ -956,6 +1027,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("pthread_mutexattr_settype", g_mutexattr_settype),
     WINAPK_SHIM("pthread_mutexattr_gettype", g_mutexattr_gettype),
     WINAPK_SHIM("pthread_mutexattr_setpshared", g_mutexattr_setpshared),
+    WINAPK_SHIM("pthread_mutexattr_getpshared", g_mutexattr_getpshared),
     WINAPK_SHIM("pthread_mutex_init", g_mutex_init),
     WINAPK_SHIM("pthread_mutex_destroy", g_mutex_destroy),
     WINAPK_SHIM("pthread_mutex_lock", g_mutex_lock),
@@ -1098,6 +1170,19 @@ uint32_t thread_id_of(const void* pthread) {
 
 ShimTable pthread_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 
+int start_guest_thread(void* (WINAPK_GUEST_ABI* start)(void*), void* arg, const void* attr, const char* name,
+                       uint32_t* tid) {
+    GuestAttr a;
+    g_attr_init(&a);
+    if (attr) a = *static_cast<const GuestAttr*>(attr);
+    a.flags &= ~kAttrDetached;  // until its record has been read here
+    Thread* t = nullptr;
+    if (const int err = g_create(&t, &a, start, arg)) return err;
+    g_setname_np(t, name);
+    *tid = t->tid;
+    return g_detach(t);
+}
+
 }  // namespace winapk::bionic
 
 namespace winapk {
@@ -1137,6 +1222,8 @@ int64_t set_tid_address(uint32_t* clear_child_tid_word) {
     if (slot != FLS_OUT_OF_INDEXES) FlsSetValue(slot, clear_child_tid_word);
     return static_cast<int64_t>(GetCurrentThreadId());
 }
+
+void* bionic_thread_self() { return bionic::self_record(); }
 
 size_t guest_threads(GuestThread* out, size_t max) {
     AcquireSRWLockShared(&bionic::g_started_lock);

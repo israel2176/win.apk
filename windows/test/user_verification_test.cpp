@@ -1,12 +1,13 @@
-// user_verification_test.cpp -- winapk-user-verification-test: what Windows Hello's answers mean to
-// Android's BiometricManager and BiometricPrompt (host/user_verification.h), which makes no Windows call.
+// user_verification_test.cpp -- winapk-user-verification-test: what the fingerprint prompt's and Windows Hello's
+// answers mean to Android's BiometricManager and BiometricPrompt (host/user_verification.h), which makes no Windows call.
 //
 //   winapk-user-verification-test
 //
-// canAuthenticate for each authenticator with and without Hello and a sensor; each of Hello's answers to
-// a prompt (its Cancel as the negative button only where Android has one); a key's validity window.
+// canAuthenticate for each authenticator with and without Hello, a reader and a finger enrolled; each answer to a
+// prompt, and that the PIN never counts as a biometric; the lockout; a key's validity window.
 
 #include <cstdio>
+#include <initializer_list>
 
 #include "user_verification.h"
 
@@ -21,11 +22,13 @@ void check(const char* what, bool ok) {
     if (!ok) ++g_failures;
 }
 
-const Host kPinOnly{Availability::kAvailable, 0};
-const Host kFingerprint{Availability::kAvailable, 1};
-const Host kNoHello{Availability::kNotConfiguredForUser, 1};
-const Host kNoDevice{Availability::kDeviceNotPresent, 0};
-const Host kPolicy{Availability::kDisabledByPolicy, 1};
+const Host kPinOnly{Availability::kAvailable, 0, false};
+const Host kFingerprint{Availability::kAvailable, 1, true};
+const Host kNoFinger{Availability::kAvailable, 1, false};
+const Host kFingerNoPin{Availability::kUnknown, 1, true};
+const Host kNoHello{Availability::kNotConfiguredForUser, 1, false};
+const Host kNoDevice{Availability::kDeviceNotPresent, 0, false};
+const Host kPolicy{Availability::kDisabledByPolicy, 1, true};
 
 }  // namespace
 
@@ -38,6 +41,11 @@ int main() {
     check("the PIN alone: DEVICE_CREDENTIAL", can_authenticate(kCredential, kPinOnly) == kSuccess);
     check("the PIN alone: BIOMETRIC_WEAK | DEVICE_CREDENTIAL",
           can_authenticate(kWeak | kCredential, kPinOnly) == kSuccess);
+    check("a reader with no finger enrolled: none enrolled", can_authenticate(kStrong, kNoFinger) == kNoneEnrolled);
+    check("a reader with no finger enrolled, the PIN allowed",
+          can_authenticate(kStrong | kCredential, kNoFinger) == kSuccess && usable(kStrong | kCredential, kNoFinger) ==
+                                                                                kCredential);
+    check("a finger, Hello not asked: the biometric", usable(kWeak | kCredential, kFingerNoPin) == kStrong);
     check("Hello not set up: none enrolled", can_authenticate(kWeak, kNoHello) == kNoneEnrolled);
     check("Hello not set up: no credential either", can_authenticate(kCredential, kNoHello) == kNoneEnrolled);
     check("no Hello device: no hardware", can_authenticate(kCredential, kNoDevice) == kNoHardware);
@@ -46,31 +54,46 @@ int main() {
     check("no authenticator: unsupported", can_authenticate(0, kFingerprint) == kUnsupported);
     check("an unknown bit: unsupported", can_authenticate(0x10000, kFingerprint) == kUnsupported);
 
-    std::printf("a prompt's end\n");
-    Outcome o = outcome(Verification::kVerified, kWeak, kFingerprint, true);
-    check("verified, biometric asked: biometric", o.error == kSuccess && o.type == kTypeBiometric);
-    check("verified, biometric asked: grants the biometric only", o.granted == kStrong);
-    o = outcome(Verification::kVerified, kCredential, kFingerprint, false);
-    check("verified, credential asked: credential", o.error == kSuccess && o.type == kTypeCredential &&
-                                                        o.granted == kCredential);
-    o = outcome(Verification::kVerified, kWeak | kCredential, kPinOnly, false);
-    check("verified with the PIN alone: credential", o.error == kSuccess && o.type == kTypeCredential &&
-                                                         o.granted == kCredential);
-    o = outcome(Verification::kVerified, kStrong | kCredential, kFingerprint, false);
-    check("verified, both asked: both granted", o.granted == (kStrong | kCredential));
-    check("Cancel with a negative button: the negative button",
-          outcome(Verification::kCanceled, kWeak, kFingerprint, true).error == kNegativeButton);
-    check("Cancel without one: user canceled",
-          outcome(Verification::kCanceled, kWeak, kFingerprint, false).error == kUserCanceled);
-    check("Cancel where the credential is allowed: user canceled",
-          outcome(Verification::kCanceled, kWeak | kCredential, kFingerprint, true).error == kUserCanceled);
-    check("retries exhausted: lockout", outcome(Verification::kRetriesExhausted, kWeak, kFingerprint, true).error ==
-                                            kLockout);
-    check("device busy: unavailable", outcome(Verification::kDeviceBusy, kWeak, kFingerprint, true).error ==
-                                          kHwUnavailable);
-    check("a failed request: unable to process, nothing granted",
-          outcome(Verification::kFailed, kWeak, kFingerprint, true).error == kUnableToProcess &&
-              outcome(Verification::kFailed, kWeak, kFingerprint, true).granted == 0);
+    std::printf("the fingerprint prompt's end\n");
+    Outcome o = outcome(Fingerprint::kVerified);
+    check("a finger that matched: biometric, granting the biometric only",
+          o.error == kSuccess && o.type == kTypeBiometric && o.granted == kStrong);
+    check("the negative button", outcome(Fingerprint::kNegative).error == kNegativeButton);
+    check("closed: user canceled", outcome(Fingerprint::kCanceled).error == kUserCanceled);
+    check("too many attempts: lockout", outcome(Fingerprint::kLockout).error == kLockout);
+    check("the reader not usable: unavailable", outcome(Fingerprint::kUnavailable).error == kHwUnavailable);
+    for (int code : {0, 1, 3, -1, 0x40010004, static_cast<int>(0xC0000005)}) {
+        o = outcome(static_cast<Fingerprint>(code));
+        check("an exit code that is not the prompt's: nothing granted", o.error != kSuccess && o.granted == 0);
+    }
+
+    std::printf("on to the screen lock\n");
+    check("Use PIN, credential allowed", use_credential(Fingerprint::kUsePin, kStrong | kCredential, kFingerprint));
+    check("Use PIN, biometrics only: never", !use_credential(Fingerprint::kUsePin, kStrong, kFingerprint));
+    check("lockout, credential allowed", use_credential(Fingerprint::kLockout, kWeak | kCredential, kFingerprint));
+    check("lockout, biometrics only: never", !use_credential(Fingerprint::kLockout, kWeak, kFingerprint));
+    check("closed: no", !use_credential(Fingerprint::kCanceled, kWeak | kCredential, kFingerprint));
+    check("matched: no", !use_credential(Fingerprint::kVerified, kWeak | kCredential, kFingerprint));
+
+    std::printf("Windows Hello's end\n");
+    o = outcome(Verification::kVerified);
+    check("verified: the credential, never a biometric",
+          o.error == kSuccess && o.type == kTypeCredential && o.granted == kCredential);
+    check("Cancel: user canceled", outcome(Verification::kCanceled).error == kUserCanceled);
+    check("retries exhausted: lockout", outcome(Verification::kRetriesExhausted).error == kLockout);
+    check("device busy: unavailable", outcome(Verification::kDeviceBusy).error == kHwUnavailable);
+    o = outcome(Verification::kFailed);
+    check("a failed request: unable to process, nothing granted", o.error == kUnableToProcess && o.granted == 0);
+
+    std::printf("the lockout\n");
+    Lockout l;
+    for (int i = 0; i < 4; ++i) l.failed(1000);
+    check("four fingers: one left", l.left(1000) == 1);
+    l.verified();
+    check("a match counts from the start again", l.left(1000) == 5);
+    for (int i = 0; i < 5; ++i) l.failed(2000);
+    check("five fingers: locked out", l.left(2000) == 0 && l.left(31999) == 0);
+    check("30 seconds later: five again", l.left(32000) == 5);
 
     std::printf("a key's validity window\n");
     check("biometric 5 s ago, 10 s key", within(kStrong, 95000, 0, 100000, 10));

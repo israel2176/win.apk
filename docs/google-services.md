@@ -15,7 +15,8 @@ offers two levels of support.
 | Firebase Analytics, fused location | ✅ | ✅ |
 | Apps that insist on Google's own Play services | ❌ | ⚠️ tried with a few apps |
 | The Play Store | ❌ | ⚠️ signs in, installs and updates free apps, also in the background |
-| In-app purchases, Play Integrity, the Maps SDK's map | ❌ | ❌ |
+| In-app purchases, Play Integrity | ❌ | ❌ |
+| The Maps SDK's map | ❌ | ⚠️ the map and its markers, no tiles seen yet |
 
 Start with the built-in level. Turn Google services on only for an app that
 needs it.
@@ -87,7 +88,8 @@ for you, and installs a copy only when Google signed it.
    downloads the version of each app chosen for it (below) from APKPure,
    with the [apkeep](https://github.com/EFForg/apkeep) tool it ships, into
    `%LOCALAPPDATA%\Win.apk\downloads\google\`, one app at a time and up to
-   three tries each, then checks each file and installs it. APKPure has served
+   three tries each, then checks each file and installs it; the download is
+   deleted afterwards. APKPure has served
    altered apps before, so its copies are trusted no more than any other file:
    a copy that **Google did not sign**, or whose signature does not verify, is
    refused.
@@ -249,8 +251,11 @@ broker), `logs\services\` (apps it started for other apps).
 ## What does not work, and will not be faked
 
 In-app purchases report billing unavailable, there is no Play Integrity or
-SafetyNet attestation, and the Google Maps SDK lays out a blank map. An app
-that requires one of these will not fully work. Win.apk will not forge Google's
+SafetyNet attestation. An app that requires one of these will not fully work.
+The Google Maps SDK's map needs Google services on; without them it is blank.
+With them the map and the app's markers are made, but its tiles were not seen
+yet: on a network that blocks QUIC (UDP 443) Play services cannot get the map's
+API token. Win.apk will not forge Google's
 attestation or licence answers ([CONTRIBUTING.md](../CONTRIBUTING.md#out-of-scope)).
 Where an app has an open-source build without Google's libraries (often on
 F-Droid), use that.

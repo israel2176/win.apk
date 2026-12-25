@@ -141,6 +141,15 @@ float window_plan(int phone_w, int phone_h);
 // Before window_plan: the app's window opens maximized (it was when the app
 // last ran), so the plan is for the phone turned to fill the screen.
 void window_set_start_maximized(bool maximized);
+// The app's display, as WindowInput::resized gives it.
+struct WindowDisplay {
+    int w_dp = 0, h_dp = 0, w_px = 0, h_px = 0, density_dpi = 0;
+};
+// While the window is to open maximized and has not been yet: the display a phone of phone_w by
+// phone_h dp gets in it (turned, or a portrait-locked app's column), so that the app starts on it, as
+// on a phone already held sideways, and not on the upright phone with a change of size, orientation
+// and density in the middle of its start. False at any other time.
+bool window_maximized_display(int phone_w, int phone_h, WindowDisplay* display);
 // The density, in dpi, for a scale in px per dp: scale x 160, rounded down
 // so the window still fits, within the 120..640 the Java side accepts.
 int window_density_dpi(float scale);
@@ -205,6 +214,10 @@ bool window_frame_wanted();
 void window_frame_pixels(const uint32_t* argb, int w, int h);
 // Keeps the window out of screenshots and screen sharing (FLAG_SECURE).
 void window_set_secure(bool secure);
+// The cursor over the app: a PointerIcon type (pointer_input.h, windows_cursor), or a picture
+// (0xAARRGGBB, not premultiplied, top row first) with its hot spot. Any thread.
+void window_set_cursor_type(int type);
+void window_set_cursor_bitmap(const uint32_t* argb, int w, int h, int hot_x, int hot_y);
 
 // The launcher's launch handshake. Win.apk.exe shows a splash while an app
 // starts and passes WINAPK_READY_EVENT, an inherited event handle written as a

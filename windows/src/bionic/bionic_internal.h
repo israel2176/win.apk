@@ -51,25 +51,41 @@ struct ShimTable {
 ShimTable string_symbols();   // string.cpp: <string.h>, <stdlib.h> conversions, <ctype.h>, _chk
 ShimTable printf_symbols();   // printf.cpp: the printf family and liblog's formatted entry points
 ShimTable pthread_symbols();  // pthread.cpp: threads, mutexes, conditions, keys, once
+ShimTable streams_symbols();  // streams.cpp: FILE, on the descriptor functions
+ShimTable scanf_symbols();    // scanf.cpp
 ShimTable stdio_symbols();    // stdio.cpp: FILE, file descriptors, directories, stat
 ShimTable setjmp_symbols();   // setjmp.cpp: setjmp and longjmp for x86_64 guests
 ShimTable misc_symbols();     // misc.cpp: time, sysconf, system properties, environment, math
+ShimTable timer_symbols();    // timers.cpp: alarm, setitimer, POSIX timers
 ShimTable signal_symbols();   // signal.cpp: sigaction, sigaltstack, masks, delivery of faults and self-sent signals
 ShimTable fd_symbols();       // fd.cpp: pipe, eventfd, poll, select, epoll
 ShimTable socket_symbols();   // socket.cpp: BSD sockets on Winsock, getaddrinfo, inet_*
+ShimTable resolver_symbols();  // resolver.cpp: <resolv.h>, <arpa/nameser.h>, android_res_*
 ShimTable looper_symbols();   // looper.cpp: the NDK's ALooper
 ShimTable process_symbols();  // process.cpp: posix_spawn, the exec family, waitpid on child processes
 ShimTable locale_symbols();   // locale.cpp: <locale.h>, UTF-8 conversion, <wctype.h>, more <wchar.h>
+ShimTable inotify_symbols();  // inotify.cpp: watching directories and files for changes
+ShimTable derived_symbols();  // derived.cpp: the calls Bionic makes out of other calls (warn, sighold, lockf, ...)
 ShimTable zlib_symbols();     // zlib.cpp: libz.so, on the host's zlib
+void* icu_resolve(const char* name);  // icu.cpp: libicuuc.so and libicui18n.so, on Windows' icu.dll, loaded when asked
 
 // ---- errno ------------------------------------------------------------------
 
 // The guest's errno (`*__errno()`), per thread, in Linux numbering.
 int* guest_errno();
 
+// misc.cpp: what android_get_application_target_sdk_version answers from now on.
+void set_application_target_sdk(int version);
+
+// resolver.cpp: ns_msg_getflag of an arm64 guest, whose ns_msg comes by pointer; and a test's own name servers
+// (sockaddr_storage each) in place of the network's.
+int resolver_message_flag(const void* msg, int flag);
+void resolver_set_test_servers(const void* sockaddrs, size_t count);
+
 // Sets the guest's errno from a UCRT errno value, translated to Linux's.
 void set_errno_from_crt(int crt_errno);
 // strtold for guest code (string.cpp): the value as the binary128 Android's long double is.
+long double guest_quad_to_ld(GuestQuad q);  // misc.cpp
 GuestQuad guest_strtold(const char* s, char** end);
 // strtoll and strtoull as the guest has them (C23's "0b", a lone "0x"), for the wide forms.
 long long guest_strtoll(const char* s, char** end, int base);
@@ -108,7 +124,37 @@ uint64_t guest_caller(void* ret);
 // signal.cpp: sends `sig` to the thread with Windows id `tid` (0: the calling
 // thread) the way tgkill does: delivered now if it is this thread, injected
 // into the other one otherwise. Returns 0 or a Linux errno.
-int signal_send(uint32_t tid, int sig);
+// `info`, when given, is what its siginfo_t says beside the signal (a plain kill's otherwise).
+struct SignalInfo {
+    int32_t code;    // si_code
+    int32_t timer;   // the POSIX timer's id (timers.cpp), for kSiTimer
+    uint64_t value;  // si_value
+};
+constexpr int kSiKernel = 0x80, kSiQueue = -1;  // si_code: sent by the kernel; sigqueue()
+int signal_send(uint32_t tid, int sig, const SignalInfo* info = nullptr);
+// The same to the whole process: to thread `first` unless it blocks the signal, else to one that
+// waits for it or does not block it; with none, it stays pending until a thread unblocks it.
+int signal_send_process(int sig, const SignalInfo* info, uint32_t first);
+// What a signalfd reads (fd.cpp): the signals of `set` pending for the calling thread or the process,
+// and the lowest of them taken, as sigwait takes one (0 when there is none). A signal that becomes
+// pending calls fd_notify() once a signalfd was made.
+struct TakenSignal {
+    int sig;
+    int32_t code, pid, uid, timer, overrun;
+    uint64_t value;
+};
+uint64_t signals_pending(uint64_t set);
+int signal_take(uint64_t set, TakenSignal* out);
+void signal_fds_exist();
+// timers.cpp: a POSIX timer's signal is being delivered (or was ignored). Returns how many more
+// times the timer expired since it was sent.
+int timer_signal_taken(int timer);
+// fd.cpp: a CLOCK_* clock's time, in nanoseconds.
+int64_t clock_now_ns(int clock);
+// pthread.cpp: pthread_create, for a guest thread the shim starts itself; always detached. Its Windows
+// id in `tid`. Returns 0 or a Linux errno.
+int start_guest_thread(void* (WINAPK_GUEST_ABI* start)(void*), void* arg, const void* attr, const char* name,
+                       uint32_t* tid);
 // The calling thread's blocked set, for sigsetjmp/siglongjmp (setjmp.cpp).
 uint64_t signal_mask_of_current_thread();
 void signal_set_mask_of_current_thread(uint64_t mask);
@@ -153,21 +199,31 @@ void* signal_wait_event();
 // pthread.cpp: the Windows thread id behind a guest pthread_t (0 if null).
 uint32_t thread_id_of(const void* pthread);
 
+// UTF-8 as Bionic's 32-bit wchar_t text (locale.cpp); false with errno EILSEQ when it is not UTF-8.
+bool utf8_to_wide(const std::string& utf8, std::u32string* out);
+
 // strerror's text for a Linux errno value (string.cpp).
 const char* errno_text(int linux_errno);
 
-// stdio.cpp: write to a guest FILE* (returns the bytes written) or to a guest
-// file descriptor (returns -1 and sets errno on failure), and the guest's
-// stdout and stderr.
+// Write to a guest FILE* (streams.cpp; the bytes written) or to a guest file descriptor (stdio.cpp; -1 with errno
+// set on failure).
 size_t file_write(void* guest_file, const char* data, size_t n);
 int64_t fd_write(int fd, const void* data, size_t n);
 // The host path of the file descriptor `fd` has open; false (errno set) for
 // a descriptor that is not a file's.
 bool host_path_of_fd(int fd, std::wstring* out);
-// The CRT FILE* behind a guest FILE* (the __sF entries are the standard streams).
-void* host_stream(void* guest_file);
+int open_temporary();
+// FD_CLOEXEC of a new descriptor (-1, a failed one, passes through) or an old one.
+int fd_close_on_exec(int fd, bool on);
+bool fd_closes_on_exec(int fd);
+// /dev/zero, whose mapping is anonymous memory.
+bool fd_is_zero_device(int fd);
+// streams.cpp: the guest's own variables, which it may point at a file of its own (stderr = fopen(...)); and what
+// exit() writes out of every stream.
+void* guest_stdin();
 void* guest_stdout();
 void* guest_stderr();
+void flush_streams_at_exit();
 
 // printf.cpp: what vasprintf makes of a guest format string and va_list.
 std::string format_va(const char* fmt, SysVVaList* va);
@@ -212,6 +268,10 @@ std::string proc_maps_file_text();
 // present,online}, writes this machine's text to `host`, the file host_path() mapped it to,
 // once per process (the kernel's files, which Windows has not got).
 void refresh_cpu_file(const char* guest_path, const std::wstring& host);
+// cpuinfo.cpp: whether this app is shown an arm64 device (WINAPK_ARM64_DEVICE, set by the host for an
+// app whose arm64 library folder ships an x86 translator's sidecar): /proc/cpuinfo is an arm64
+// kernel's, and gsm.version.baseband is set.
+bool arm64_device();
 
 // cacerts.cpp: the host directory that answers Android's system CA store
 // (/system/etc/security/cacerts), built from the roots Windows trusts on the
@@ -268,6 +328,17 @@ int fd_dup(int fd, int to);  // to < 0: lowest free number
 bool fd_is_host_std(int fd);
 // Something became readable/writable: wakes poll, select and epoll_wait.
 void fd_notify();
+// A blocking read's wait in another module (inotify.cpp): take fd_generation(), look, then sleep until
+// the next fd_notify(). False when a signal interrupted it (errno is EINTR).
+uint32_t fd_generation();
+bool fd_wait(uint32_t seen);
+// A pipe's or a FIFO's reading end, for splice and tee (stdio.cpp): whether `fd` is one, and up to `n`
+// bytes copied out of it without taking them, waiting for the first as a read does.
+bool fd_is_pipe(int fd);
+int64_t fd_pipe_peek(int fd, void* buf, size_t n, bool wait);
+// inotify.cpp: whether the app's native code watches files, and that a file it wrote to was closed.
+bool inotify_in_use();
+void inotify_closed(const std::wstring& host_path);
 // poll(2) over guest descriptors, for other modules (looper.cpp).
 struct PollFd {
     int fd;
@@ -297,6 +368,7 @@ void say_once(std::atomic<bool>& said, const char* call, const char* what);
 
 // Writes a guest log line the way liblog does: "<prio letter>/<tag>: <text>".
 void log_line(int prio, const char* tag, const char* text);
+const char* program_name();  // getprogname's
 
 // android_set_abort_message: the first message is kept (as Bionic keeps it for the tombstone), and abort()'s
 // line in the app's log carries it: libc++abi's "terminating due to uncaught exception of type ..." is one.

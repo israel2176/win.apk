@@ -1,62 +1,58 @@
-**Win.apk 1.1.** Win.apk runs Android apps directly on your Windows 10/11 (x64) PC, as ordinary Windows programs: each app gets its own window, Start menu entry and notifications, with no emulator and no virtual machine. It is an unofficial port of [Mac.apk](https://github.com/kksimp/Mac.apk).
+**Win.apk 1.2.** Win.apk runs Android apps directly on your Windows 10/11 (x64) PC, as ordinary Windows programs: each app gets its own window, Start menu entry and notifications, with no emulator and no virtual machine. It is an unofficial port of [Mac.apk](https://github.com/kksimp/Mac.apk).
 
 > Not code-signed yet: SmartScreen may warn. Click **More info**, then **Run anyway**.
 
-## What's new in 1.1
+## What's new in 1.2
 
 ### App fixes
-Fixed problems that kept apps from starting or working, among them AliExpress, Dreamehome, soundcore, Google Chrome, WhatsApp, Clalit, Roborock, Wolt, Mi Fitness, Hebrew Calendar and Sefaria. Cheque deposit now works in Mizrahi Tefahot and Bank Hapoalim.
+Fixed problems that kept apps from starting or working, among them soundcore, Yango and Govee Home, apps on Unity 6 and .NET, voice and video calls in apps on WebRTC, and AOSP's Files and Gallery. Several hundred system functions that apps' native code calls were added or corrected, checked with Google's own Android tests.
 
 ### New
-- **Windows Hello** for apps that ask for a fingerprint, face or screen lock.
-- **Links from e-mail open in the app**, through Win.apk's Chrome extension.
-- **Other stores:** OgenPlay (off by default).
-- **A warning** before a copy from another developer replaces an installed app.
-- **A picture file** in place of the camera.
-- **Printing** through Windows' Print dialog.
-- **Action buttons and quick reply** in notifications.
-- **An external card reader (NFC)**, for Rav-Kav for example.
-- **Bluetooth:** finding and pairing devices.
-- **Wi-Fi:** joining a device's own network while you set it up.
-- **Contacts and call log.**
-- **Vulkan** for games.
-- **The country** comes from Windows' settings.
-- **Apps open in portrait** by default.
+- **Clear storage and Clear cache** in App details, with the size of each.
+- **Report a problem without a GitHub account.**
+- **A fingerprint is checked directly** when an app asks for one alone; the Windows Hello PIN no longer passes for it.
+- **Video on the graphics card**, where its driver can decode it.
+- **A folder you pick for an app** can be used by it, a music player's for example.
+- **An app's shortcuts**, a new message for example, are in the menu of its taskbar button.
+- **Apps read aloud** with Windows' voices, Hebrew included when Windows has a Hebrew voice.
+- **An app's own links** (its URL scheme) open it from Windows.
+- **The PC stays awake** while an app asks for it, during a video for example.
+- **The mouse pointer** takes the shape the app gives it.
+- **Bluetooth headsets** connected to Windows are seen by apps.
+- **An on-screen keyboard** for an app that needs one, turned on in its App details.
 
 ### Stability
-- A shortcut used right after an install no longer gets stuck.
-- Closing an app closes everything.
-- **Report a problem** adds the log's error lines.
-- Flutter apps no longer restart when the window is maximized.
+- A click on an app's starting window no longer brings up "isn't responding".
+- An app opened maximized starts at its full size.
+- **Remove**, with "Also remove accounts and data", deletes all of the app's data.
+- Finished downloads and interrupted installs no longer take up disk space.
 
 <div dir="rtl">
 
-## מה חדש ב-1.1
+## מה חדש ב-1.2
 
 ### תיקונים באפליקציות
-תוקנו בעיות שמנעו מאפליקציות לעלות או לעבוד, בין השאר ב-AliExpress, ‏Dreamehome, ‏soundcore, ‏Google Chrome, ‏WhatsApp, כללית, Roborock, ‏Wolt, ‏Mi Fitness, הלוח העברי וספריא. בנוסף, הפקדת צ'ק עובדת עכשיו במזרחי טפחות ובבנק הפועלים.
+תוקנו בעיות שמנעו מאפליקציות לעלות או לעבוד, בין השאר ב-soundcore, ‏Yango ו-Govee Home, באפליקציות שבנויות על Unity 6 ועל ‎.NET, בשיחות קול ווידאו באפליקציות שמשתמשות ב-WebRTC, ובאפליקציות הקבצים והגלריה של אנדרואיד. נוספו ותוקנו כמה מאות פונקציות מערכת שאפליקציות משתמשות בהן, והן נבדקו עם המבחנים של Google עצמה לאנדרואיד.
 
 ### חדש
-- **Windows Hello:** אפליקציות שמבקשות טביעת אצבע, זיהוי פנים או נעילת מסך.
-- **קישורים מהמייל נפתחים באפליקציה:** דרך התוסף של Win.apk ל-Chrome.
-- **חנויות של צד שלישי:** עוגן פליי (כבוי כברירת מחדל).
-- **אזהרה** לפני שעותק ממפתח חתימה אחר מחליף אפליקציה מותקנת.
-- **תמונה מקובץ** במקום המצלמה.
-- **הדפסה** דרך חלון ההדפסה של Windows.
-- **כפתורי פעולה ותשובה מהירה** בהתראות.
-- **קורא כרטיסים חיצוני (NFC)**, למשל לרב-קו.
-- **Bluetooth:** חיפוש מכשירים וצימוד.
-- **Wi-Fi:** חיבור לרשת של מכשיר בזמן ההגדרה שלו.
-- **אנשי קשר ויומן שיחות.**
-- **Vulkan** למשחקים.
-- **המדינה** נלקחת מההגדרות של Windows.
-- **אפליקציות נפתחות לאורך** כברירת מחדל.
+- **ניקוי אחסון וניקוי מטמון** בפרטי האפליקציה, עם הגודל של כל אחד.
+- **דיווח על בעיה בלי חשבון GitHub.**
+- **טביעת אצבע נבדקת ישירות** כשאפליקציה מבקשת רק אותה, וקוד ה-PIN של Windows Hello כבר לא מחליף אותה.
+- **וידאו דרך כרטיס המסך**, כשהוא תומך בזה.
+- **תיקייה שבוחרים לאפליקציה** זמינה לה, למשל בנגן מוזיקה.
+- **קיצורי הדרך של אפליקציה**, למשל הודעה חדשה, מופיעים בלחיצה ימנית על הסמל שלה בשורת המשימות.
+- **הקראת טקסט**: אפליקציות מקריאות בקולות של Windows, גם בעברית כשמותקן ב-Windows קול עברי.
+- **קישורים מיוחדים של אפליקציה** פותחים אותה מתוך Windows.
+- **המחשב לא נרדם** כשאפליקציה מבקשת זאת, למשל בזמן סרטון.
+- **סמן העכבר** מקבל את הצורה שהאפליקציה קובעת.
+- **אוזניות Bluetooth** שמחוברות ל-Windows מזוהות באפליקציות.
+- **מקלדת על המסך** לאפליקציה שצריכה אותה. מפעילים אותה בפרטי האפליקציה.
 
 ### יציבות
-- **קיצור דרך** מיד אחרי התקנה כבר לא נתקע.
-- **סגירת אפליקציה** סוגרת הכול.
-- **"דיווח על בעיה"** מצרף את שורות השגיאה מהלוג.
-- **אפליקציות Flutter** לא מתאתחלות מחדש כשמגדילים את החלון.
+- **לחיצה על חלון הפתיחה** של אפליקציה כבר לא מקפיצה "האפליקציה לא מגיבה".
+- **אפליקציה שנפתחת מוגדלת** עולה מיד בגודל המלא.
+- **הסרת אפליקציה** עם "להסיר גם חשבונות ונתונים" מוחקת את כל הנתונים שלה.
+- **הורדות שהסתיימו והתקנות שנקטעו** כבר לא תופסות מקום בדיסק.
 
 </div>
 

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Robolectric's testapp (its activities and service, the package the tests expect) and androidx.test
+     core's activities, with the activity that runs the tests. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.robolectric.testapp"
+    android:versionCode="1" android:versionName="16">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34" />
+    <application android:label="ctesque" android:theme="@style/Theme.Robolectric" android:enabled="true">
+        <uses-library android:name="android.test.runner" android:required="false" />
+        <activity android:name="dev.winapk.ctesque.RunActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".TestActivity" android:exported="true" />
+        <activity android:name=".DisabledTestActivity" android:enabled="false" android:exported="true" />
+        <service android:name=".TestService" android:exported="true" />
+        <activity android:name=".ActivityWithAnotherTheme" android:theme="@style/Theme.AnotherTheme" android:exported="true" />
+        <activity android:name=".ActivityWithoutTheme" android:exported="true" />
+        <activity android:name="androidx.test.core.app.InstrumentationActivityInvoker$BootstrapActivity"
+            android:exported="true" android:theme="@style/WhiteBackgroundTheme" />
+        <activity android:name="androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity"
+            android:exported="true" android:theme="@style/WhiteBackgroundTheme" />
+        <activity android:name="androidx.test.core.app.InstrumentationActivityInvoker$EmptyFloatingActivity"
+            android:exported="true" android:theme="@style/WhiteBackgroundDialogTheme" />
+    </application>
+</manifest>

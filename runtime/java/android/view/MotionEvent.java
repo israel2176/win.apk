@@ -218,10 +218,19 @@ public class MotionEvent extends InputEvent implements Parcelable {
     private float axisValue(PointerCoords c, int axis) {
         if (axis < 0 || axis > 63) return 0f;
         float v = c.getAxisValue(axis);
-        if (axis == AXIS_X) return v + xOffset;
-        if (axis == AXIS_Y) return v + yOffset;
+        if (axis == AXIS_X) return v + offsetX();
+        if (axis == AXIS_Y) return v + offsetY();
         return v;
     }
+
+    /** Input.cpp's shouldDisregardTransformation: a joystick's, a touchpad's and a relative mouse's
+     *  coordinates are no place in a window, so no offset applies to them. */
+    private boolean disregardsOffset() {
+        return isFromSource(InputDevice.SOURCE_CLASS_JOYSTICK) || isFromSource(InputDevice.SOURCE_CLASS_POSITION)
+                || isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
+    }
+    private float offsetX() { return disregardsOffset() ? 0f : xOffset; }
+    private float offsetY() { return disregardsOffset() ? 0f : yOffset; }
 
     /** MotionEvent::getRawAxisValue (Input.cpp:414): no offset, ever. */
     private static float rawAxisValue(PointerCoords c, int axis) {
@@ -576,8 +585,13 @@ public class MotionEvent extends InputEvent implements Parcelable {
 
     /** AOSP pools recycled events. We do not: recycle() is called on our own
      *  dispatch paths while a guest may still hold the reference, and handing
-     *  the same event out twice is a far worse bug than not pooling. */
-    public void recycle() {}
+     *  the same event out twice is a far worse bug than not pooling. A second
+     *  recycle() throws, as InputEvent.recycle does. */
+    public void recycle() {
+        if (recycled) throw new RuntimeException(toString() + " recycled twice!");
+        recycled = true;
+    }
+    private boolean recycled;
 
     // ------------------------------------------------------------------
     // event-level accessors
@@ -720,8 +734,8 @@ public class MotionEvent extends InputEvent implements Parcelable {
             throw new IllegalArgumentException("pointerCoords must not be null");
         }
         outPointerCoords.copyFrom(cur()[pointerIndex]);
-        outPointerCoords.x += xOffset;
-        outPointerCoords.y += yOffset;
+        outPointerCoords.x += offsetX();
+        outPointerCoords.y += offsetY();
     }
 
     public void getPointerProperties(int pointerIndex, PointerProperties outPointerProperties) {
@@ -795,8 +809,8 @@ public class MotionEvent extends InputEvent implements Parcelable {
         }
         checkHistoryPos(pos);
         outPointerCoords.copyFrom(samples[pos][pointerIndex]);
-        outPointerCoords.x += xOffset;
-        outPointerCoords.y += yOffset;
+        outPointerCoords.x += offsetX();
+        outPointerCoords.y += offsetY();
     }
 
     /** AOSP MotionEvent.java:3267. The current sample becomes history and the
@@ -828,8 +842,8 @@ public class MotionEvent extends InputEvent implements Parcelable {
             // The caller supplies coordinates in the event's CURRENT space, so
             // strip the offset back out before storing (nativeAddBatch passes
             // getXOffset()/getYOffset() into pointerCoordsToNative).
-            added[i].x -= xOffset;
-            added[i].y -= yOffset;
+            added[i].x -= offsetX();
+            added[i].y -= offsetY();
         }
         int n = samples.length;
         PointerCoords[][] grown = new PointerCoords[n + 1][];
@@ -1282,10 +1296,10 @@ public class MotionEvent extends InputEvent implements Parcelable {
     // as the model allows: event-level scalars, then the per-pointer
     // descriptors, then the sample list oldest-first with its time.
     //
-    //   token, deviceId, source, action, flags, edgeFlags, metaState,
+    //   token, pointerCount, sampleCount, deviceId, source, action, flags, edgeFlags, metaState,
     //   buttonState, xPrecision, yPrecision, xOffset, yOffset, downTime,
-    //   pointerCount, {id, toolType} * pointerCount,
-    //   sampleCount, { sampleTime, coords * pointerCount } * sampleCount
+    //   {id, toolType} * pointerCount,
+    //   { sampleTime, coords * pointerCount } * sampleCount
     //
     // xOffset/yOffset are written SEPARATELY from the samples, and the samples
     // are written RAW, because that is how they are stored: getX() adds the
@@ -1299,7 +1313,11 @@ public class MotionEvent extends InputEvent implements Parcelable {
      *  own `flags` field (the FLAG_* event bitmask) and shadowing it would hide
      *  which of the two is being written. */
     @Override public void writeToParcel(Parcel dest, int parcelableFlags) {
+        final int np = pointerCount;
+        final int ns = samples.length;
         dest.writeInt(PARCEL_TOKEN_MOTION_EVENT);
+        dest.writeInt(np);
+        dest.writeInt(ns);
 
         dest.writeInt(deviceId);
         dest.writeInt(source);
@@ -1314,15 +1332,11 @@ public class MotionEvent extends InputEvent implements Parcelable {
         dest.writeFloat(yOffset);
         dest.writeLong(downTime);
 
-        final int np = pointerCount;
-        dest.writeInt(np);
         for (int i = 0; i < np; i++) {
             dest.writeInt(ids[i]);
             dest.writeInt(toolTypes[i]);
         }
 
-        final int ns = samples.length;
-        dest.writeInt(ns);
         for (int s = 0; s < ns; s++) {
             dest.writeLong(sampleTimes[s]);
             for (int i = 0; i < np; i++) samples[s][i].writeToParcel(dest);
@@ -1332,6 +1346,12 @@ public class MotionEvent extends InputEvent implements Parcelable {
     public static final Creator<MotionEvent> CREATOR = new Creator<MotionEvent>() {
         @Override public MotionEvent createFromParcel(Parcel in) {
             in.readInt();   // PARCEL_TOKEN_MOTION_EVENT; we already know the type
+            final int np = in.readInt();
+            final int ns = in.readInt();
+            // MotionEvent::readFromParcel's bounds (Input.cpp, MAX_POINTERS and MAX_SAMPLES).
+            if (np <= 0 || np > 16 || ns <= 0 || ns > 0xffff) {
+                throw new RuntimeException("Failed to read MotionEvent from parcel.");
+            }
             MotionEvent e = new MotionEvent();
             e.deviceId    = in.readInt();
             e.source      = in.readInt();
@@ -1346,7 +1366,6 @@ public class MotionEvent extends InputEvent implements Parcelable {
             e.yOffset     = in.readFloat();
             e.downTime    = in.readLong();
 
-            final int np = in.readInt();
             e.pointerCount = np;
             e.ids = new int[np];
             e.toolTypes = new int[np];
@@ -1355,7 +1374,6 @@ public class MotionEvent extends InputEvent implements Parcelable {
                 e.toolTypes[i] = in.readInt();
             }
 
-            final int ns = in.readInt();
             e.samples = new PointerCoords[ns][];
             e.sampleTimes = new long[ns];
             for (int s = 0; s < ns; s++) {

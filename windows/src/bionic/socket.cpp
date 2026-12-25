@@ -19,6 +19,7 @@
 
 #include "bionic_internal.h"
 #include "winapk/fd_transfer.h"
+#include "winapk/mini_bionic.h"
 
 #include <algorithm>
 #include <atomic>
@@ -41,6 +42,8 @@
 #include <ws2tcpip.h>
 #include <afunix.h>
 #include <windows.h>
+#include <bcrypt.h>
+#include <wincrypt.h>
 #include <iphlpapi.h>
 #include <io.h>
 
@@ -312,6 +315,7 @@ public:
         }
     }
     ~Socket() override {
+        if (unix_lock != INVALID_HANDLE_VALUE) CloseHandle(unix_lock);
         if (pair_type_) {
             {
                 std::lock_guard<std::mutex> hold(rx_lock_);
@@ -330,6 +334,12 @@ public:
         closesocket(s_);
     }
     SOCKET handle() const { return s_; }
+
+    // An AF_UNIX socket's names as the guest gave them (a listener's on the ones accepted from it); the
+    // lock on an abstract name, held while the socket is open (bind_unix).
+    std::string unix_name, unix_peer;
+    HANDLE unix_lock = INVALID_HANDLE_VALUE;
+    bool local() const { return pair_type_ || is_family(AF_UNIX); }
 
     int64_t read(void* buf, size_t n) override { return recv_flags(buf, n, 0); }
     int64_t write(const void* buf, size_t n) override { return send_flags(buf, n, 0); }
@@ -379,6 +389,12 @@ public:
     void read_edge() {
         in_edges_.fetch_add(1);
         fd_notify();
+    }
+    bool is_family(int family) const {
+        WSAPROTOCOL_INFOW info{};
+        int n = sizeof(info);
+        return getsockopt(s_, SOL_SOCKET, SO_PROTOCOL_INFOW, reinterpret_cast<char*>(&info), &n) == 0 &&
+               info.iAddressFamily == family;
     }
     void write_edge() {
         out_edges_.fetch_add(1);
@@ -861,8 +877,7 @@ std::shared_ptr<Socket> socket_of(int fd) {
 int install(SOCKET h, int type_flags, int pair_type = 0) {
     auto s = std::make_shared<Socket>(h, pair_type);
     if (type_flags & kSockNonblock) s->set_nonblocking(true);
-    const int fd = fd_install(s);
-    return fd;
+    return fd_close_on_exec(fd_install(s), type_flags & kSockCloexec);
 }
 
 // ---- calls -------------------------------------------------------------------------------
@@ -914,11 +929,91 @@ WINAPK_GUEST_ABI int g_socketpair(int, int type, int, int out[2]) {
     return r;
 }
 
+// AF_UNIX names (sockaddr_un's sun_path, `len` its length with the family). Windows has the family, over
+// a file. A path is the guest's, mapped as any other; an abstract one (a NUL first) is the file
+// android.net.LocalSocket.abstractPath gives that name, so Java's LocalSocket and native code meet.
+// 0 or a Linux errno.
+bool is_unix(const void* addr, uint32_t len) {
+    uint16_t family = 0;
+    if (addr && len >= 2) std::memcpy(&family, addr, 2);
+    return family == AF_UNIX;
+}
+int unix_file(const std::string& name, std::wstring* out) {
+    if (name.empty()) return kEINVAL;
+    if (name[0] != '\0') {
+        *out = host_path(name.c_str());  // up to its first NUL
+        return 0;
+    }
+    unsigned char digest[32];
+    DWORD digest_len = sizeof(digest);
+    if (!CryptHashCertificate2(BCRYPT_SHA256_ALGORITHM, 0, nullptr, reinterpret_cast<const BYTE*>(name.data() + 1),
+                               static_cast<DWORD>(name.size() - 1), digest, &digest_len)) {
+        return kEINVAL;
+    }
+    wchar_t file[24] = L"a-";
+    for (int i = 0; i < 8; ++i) std::swprintf(file + 2 + i * 2, 3, L"%02x", digest[i]);
+    std::wstring dir = android_root() + L"\\dev";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    CreateDirectoryW((dir += L"\\socket").c_str(), nullptr);
+    *out = dir + L"\\" + file;
+    return 0;
+}
+// The Windows address of that file: 107 bytes of UTF-8 at most, so a deep directory goes by its short name.
+int unix_address(const std::wstring& file, SOCKADDR_UN* out) {
+    *out = SOCKADDR_UN{};
+    out->sun_family = AF_UNIX;
+    const auto fits = [&](const std::wstring& w) {
+        return WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, out->sun_path, sizeof(out->sun_path), nullptr, nullptr) > 0;
+    };
+    if (fits(file)) return 0;
+    const size_t cut = file.find_last_of(L"\\/");
+    wchar_t dir[MAX_PATH];
+    const DWORD n = cut == std::wstring::npos ? 0 : GetShortPathNameW(file.substr(0, cut).c_str(), dir, MAX_PATH);
+    return n > 0 && n < MAX_PATH && fits(std::wstring(dir, n) + file.substr(cut)) ? 0 : kENAMETOOLONG;
+}
+std::string unix_guest_name(const void* addr, uint32_t len) {
+    return std::string(static_cast<const char*>(addr) + 2, std::min<uint32_t>(len, 110) - 2);
+}
+void unix_to_guest(const std::string& name, void* guest, uint32_t* guest_len) {
+    if (!guest || !guest_len) return;
+    char full[110] = {AF_UNIX, 0};
+    std::memcpy(full + 2, name.data(), name.size());
+    const uint32_t len = static_cast<uint32_t>(2 + name.size());  // 2, the family alone, for one with no name
+    std::memcpy(guest, full, std::min(*guest_len, len));
+    *guest_len = len;
+}
+int bind_unix(Socket& s, const std::string& name) {
+    std::wstring file;
+    SOCKADDR_UN h;
+    int err = unix_file(name, &file);
+    if (!err) err = unix_address(file, &h);
+    if (err) return *guest_errno() = err, -1;
+    if (name[0] == '\0') {
+        // Linux drops an abstract name with its socket; the file stays when a process is killed. Whoever
+        // holds the lock on the file beside it has the name (LocalServerSocket's rule, and its lock).
+        const HANDLE lock = CreateFileW((file + L".lock").c_str(), GENERIC_WRITE,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        OVERLAPPED at{};
+        if (lock == INVALID_HANDLE_VALUE || !LockFileEx(lock, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0,
+                                                        0xffffffff, 0x7fffffff, &at)) {
+            if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+            return *guest_errno() = 98, -1;  // EADDRINUSE
+        }
+        s.unix_lock = lock;
+        DeleteFileW(file.c_str());
+    }
+    if (::bind(s.handle(), reinterpret_cast<sockaddr*>(&h), sizeof(h)) != 0) return fail_wsa();
+    s.unix_name = name[0] == '\0' ? name : std::string(name.c_str(), std::strlen(name.c_str()) + 1);
+    return 0;
+}
+
 WINAPK_GUEST_ABI int g_bind(int fd, const void* addr, uint32_t len) {
     auto s = socket_of(fd);
     sockaddr_storage h;
     int hl;
     if (!s) return -1;
+    if (is_unix(addr, len)) return bind_unix(*s, unix_guest_name(addr, len));
     if (!to_host(addr, static_cast<int>(len), &h, &hl)) {
         *guest_errno() = kEINVAL;
         return -1;
@@ -938,12 +1033,15 @@ WINAPK_GUEST_ABI int g_accept4(int fd, void* addr, uint32_t* len, int flags) {
     const SOCKET c = ::accept(s->handle(), reinterpret_cast<sockaddr*>(&h), &hl);
     if (c == INVALID_SOCKET) return fail_wsa();
     s->read_edge();  // more connections may be waiting
-    to_guest(h, hl, addr, len);
+    if (h.ss_family == AF_UNIX) unix_to_guest({}, addr, len);  // who connects has no name
+    else to_guest(h, hl, addr, len);
     // A socket accepted from a non-blocking listener is blocking on Linux;
     // Winsock copies the listener's mode, so it is set explicitly.
     u_long v = (flags & kSockNonblock) ? 1 : 0;
     ioctlsocket(c, FIONBIO, &v);
-    return install(c, flags);
+    const int accepted = install(c, flags);
+    if (accepted >= 0 && !s->unix_name.empty()) socket_of(accepted)->unix_name = s->unix_name;
+    return accepted;
 }
 WINAPK_GUEST_ABI int g_accept(int fd, void* addr, uint32_t* len) { return g_accept4(fd, addr, len, 0); }
 WINAPK_GUEST_ABI int g_connect(int fd, const void* addr, uint32_t len) {
@@ -951,7 +1049,18 @@ WINAPK_GUEST_ABI int g_connect(int fd, const void* addr, uint32_t len) {
     sockaddr_storage h;
     int hl;
     if (!s) return -1;
-    if (!to_host(addr, static_cast<int>(len), &h, &hl)) {
+    if (is_unix(addr, len)) {
+        std::wstring file;
+        int err = unix_file(unix_guest_name(addr, len), &file);
+        if (!err) err = unix_address(file, reinterpret_cast<SOCKADDR_UN*>(&h));
+        // Winsock says "refused" for a file that is not there too.
+        if (!err && GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            err = static_cast<const char*>(addr)[2] ? kENOENT : 111;  // no such abstract name: ECONNREFUSED
+        }
+        if (err) return *guest_errno() = err, -1;
+        hl = sizeof(SOCKADDR_UN);
+        s->unix_peer = unix_guest_name(addr, len);
+    } else if (!to_host(addr, static_cast<int>(len), &h, &hl)) {
         *guest_errno() = kEINVAL;
         return -1;
     }
@@ -988,6 +1097,10 @@ WINAPK_GUEST_ABI int64_t g_recv(int fd, void* buf, size_t n, int flags) {
     return -1;
 }
 WINAPK_GUEST_ABI int64_t g_sendto(int fd, const void* buf, size_t n, int flags, const void* addr, uint32_t len) {
+    const auto o = fd_object(fd);
+    // Bionic's fortified send() is an inline sendto(), and recv() a recvfrom(): how WebRTC built with
+    // the NDK sends its RTM_GETADDR request. The address is the kernel's, the only peer there is.
+    if (auto* nl = netlink_of(o.get())) return netlink_send(*nl, buf, n);
     auto s = socket_of(fd);
     if (!s) return -1;
     if (!addr || s->socket_pair()) return s->send_flags(buf, n, flags);
@@ -1002,6 +1115,16 @@ WINAPK_GUEST_ABI int64_t g_sendto(int fd, const void* buf, size_t n, int flags, 
                             Socket::host_msg_flags(flags), reinterpret_cast<sockaddr*>(&h), hl));
 }
 WINAPK_GUEST_ABI int64_t g_recvfrom(int fd, void* buf, size_t n, int flags, void* addr, uint32_t* len) {
+    const auto o = fd_object(fd);
+    if (auto* nl = netlink_of(o.get())) {
+        const int64_t got = netlink_recv(*nl, buf, n, flags);
+        if (got >= 0 && addr && len) {
+            const uint16_t kernel[6] = {16};  // sockaddr_nl: AF_NETLINK, port 0 (the kernel), no groups
+            std::memcpy(addr, kernel, std::min<size_t>(*len, sizeof kernel));
+            *len = sizeof kernel;
+        }
+        return got;
+    }
     auto s = socket_of(fd);
     if (!s) return -1;
     if (s->socket_pair()) {
@@ -1134,7 +1257,8 @@ WINAPK_GUEST_ABI int g_getsockname(int fd, void* addr, uint32_t* len) {
     sockaddr_storage h{};
     int hl = sizeof(h);
     if (getsockname(s->handle(), reinterpret_cast<sockaddr*>(&h), &hl) != 0) return fail_wsa();
-    to_guest(h, hl, addr, len);
+    if (h.ss_family == AF_UNIX) unix_to_guest(s->unix_name, addr, len);
+    else to_guest(h, hl, addr, len);
     return 0;
 }
 WINAPK_GUEST_ABI int g_getpeername(int fd, void* addr, uint32_t* len) {
@@ -1143,7 +1267,8 @@ WINAPK_GUEST_ABI int g_getpeername(int fd, void* addr, uint32_t* len) {
     sockaddr_storage h{};
     int hl = sizeof(h);
     if (getpeername(s->handle(), reinterpret_cast<sockaddr*>(&h), &hl) != 0) return fail_wsa();
-    to_guest(h, hl, addr, len);
+    if (h.ss_family == AF_UNIX) unix_to_guest(s->unix_peer, addr, len);
+    else to_guest(h, hl, addr, len);
     return 0;
 }
 
@@ -1440,6 +1565,18 @@ WINAPK_GUEST_ABI int g_getsockopt(int fd, int level, int name, void* value, uint
     if (!value || !len) {
         *guest_errno() = kEFAULT;
         return -1;
+    }
+    if (level == kSolSocket && name == 17 && s->local()) {  // SO_PEERCRED: struct ucred
+        ULONG pid = GetCurrentProcessId();
+        DWORD got = 0;
+        constexpr DWORD kSioAfUnixGetPeerPid = _WSAIOR(IOC_VENDOR, 256);  // afunix.h
+        if (!s->socket_pair()) {
+            WSAIoctl(s->handle(), kSioAfUnixGetPeerPid, nullptr, 0, &pid, sizeof(pid), &got, nullptr, nullptr);
+        }
+        const uint32_t cred[3] = {static_cast<uint32_t>(pid), app_uid(), app_uid()};
+        std::memcpy(value, cred, std::min<size_t>(*len, sizeof(cred)));
+        *len = std::min<uint32_t>(*len, sizeof(cred));
+        return 0;
     }
     int result = 0;
     if (get_special(s->handle(), level, name, value, len, &result)) return result;
@@ -2450,3 +2587,19 @@ int socket_import(const FdTransfer& t) {
 ShimTable socket_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 
 }  // namespace winapk::bionic
+
+namespace winapk {
+
+std::vector<std::pair<unsigned, std::string>> guest_interface_names() {
+    std::vector<char> buf;
+    std::vector<bionic::Interface> list;
+    std::vector<std::pair<unsigned, std::string>> out;
+    if (!bionic::list_interfaces(&buf, &list)) return out;
+    for (const auto& i : list) {
+        out.emplace_back(i.adapter->IfIndex, i.name);
+        out.emplace_back(i.adapter->Ipv6IfIndex, i.name);
+    }
+    return out;
+}
+
+}  // namespace winapk

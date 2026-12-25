@@ -210,12 +210,14 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         com.macapk.loader.AudioTrace.hit("MediaPlayer.start");
         if (video != null) {
             mUserPaused = false;
+            stayAwake(true);
             video.start();
             startCompletionWatcher();
             return;
         }
         if (handle != 0) {
             mUserPaused = false;
+            stayAwake(true);
             com.macapk.loader.NativeAudio.nativeMpStart(handle);
             startCompletionWatcher();
         }
@@ -229,15 +231,18 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     private volatile boolean mUserPaused;
     public void pause()  {
         mUserPaused = true;
+        stayAwake(false);
         if (video != null) { video.pause(); return; }
         if (handle != 0) com.macapk.loader.NativeAudio.nativeMpPause(handle);
     }
     public void stop()   {
         mUserPaused = true;
+        stayAwake(false);
         if (video != null) { video.stop(); return; }
         if (handle != 0) com.macapk.loader.NativeAudio.nativeMpStop(handle);
     }
     public void reset()  {
+        stayAwake(false);
         releaseVideo();
         if (handle != 0) com.macapk.loader.NativeAudio.nativeMpStop(handle);
         prepared = false;
@@ -245,6 +250,8 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         pendingPath = null;
     }
     public void release() {
+        stayAwake(false);
+        mSurfaceHolder = null;
         releaseVideo();
         if (handle != 0) { com.macapk.loader.NativeAudio.nativeMpRelease(handle); handle = 0; }
         prepared = false;
@@ -328,10 +335,11 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     // on its own (not looping, not user-stopped) fire onCompletion once.
     private volatile boolean mWatcherLive;
     private void startCompletionWatcher() {
-        final OnCompletionListener l = onCompletion;
         // Watch if there's a completion listener OR a gapless-chained next
-        // player to start. A looping track never completes, so no watcher.
-        if ((l == null && nextPlayer == null) || looping) return;
+        // player to start, or the screen or the PC kept awake to let go at the
+        // end. A looping track never completes, so no watcher.
+        if ((onCompletion == null && nextPlayer == null && mWakeLock == null && !mScreenOnWhilePlaying)
+                || looping) return;
         // Every start() -- including a resume from pause -- used to spawn a
         // fresh watcher, so a track paused and resumed twice had three threads
         // racing to fire onCompletion once each. Claimed AFTER the checks
@@ -355,7 +363,11 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
                         int dur = getDuration(), pos = getCurrentPosition();
                         atEnd = dur <= 0 || pos >= dur - 250;
                     } catch (Throwable t) { atEnd = true; }
-                    if (mUserPaused || !atEnd) { mWatcherLive = false; return; }
+                    if (mUserPaused || !atEnd) {
+                        if (!mUserPaused) stayAwake(false);
+                        mWatcherLive = false;
+                        return;
+                    }
                     // Release the single-flight BEFORE the terminal callbacks.
                     // onCompletion runs INLINE on this thread, and the canonical
                     // MediaPlayer idiom is to call start() (or seekTo(0);start())
@@ -364,8 +376,10 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
                     // spawns nothing, and this thread then exits -- leaving a
                     // PLAYING track with no watcher, so the next completion never
                     // fires and the playlist stops after one advance.
+                    stayAwake(false);   // AOSP's MEDIA_PLAYBACK_COMPLETE, before the listener
                     mWatcherLive = false;
                     if (started && !looping) {
+                        OnCompletionListener l = onCompletion;
                         // Gapless chain: auto-start the next player (AOSP
                         // setNextMediaPlayer semantics) before notifying.
                         MediaPlayer np = nextPlayer;
@@ -474,8 +488,11 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     // video player (if any) shows its pictures; it may be set at any time.
     public void setDisplay(android.view.SurfaceHolder surfaceHolder) {
         setSurface(surfaceHolder != null ? surfaceHolder.getSurface() : null);
+        mSurfaceHolder = surfaceHolder;
+        updateSurfaceScreenOn();
     }
     public void setSurface(android.view.Surface surface) {
+        mSurfaceHolder = null;
         videoSurface = surface;
         if (video != null) video.setSurface(surface);
     }
@@ -483,8 +500,45 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         videoScalingMode = mode;
         if (video != null) video.setVideoScalingMode(mode);
     }
-    public void setScreenOnWhilePlaying(boolean screenOn) {}
-    public void setWakeMode(android.content.Context context, int mode) {}
+    // AOSP's: a wake lock of the given level, and the display's holder keeping the screen on, while the
+    // player plays.
+    private android.view.SurfaceHolder mSurfaceHolder;
+    private android.os.PowerManager.WakeLock mWakeLock;
+    private boolean mScreenOnWhilePlaying;
+    private boolean mStayAwake;
+
+    public void setScreenOnWhilePlaying(boolean screenOn) {
+        if (mScreenOnWhilePlaying != screenOn) {
+            mScreenOnWhilePlaying = screenOn;
+            updateSurfaceScreenOn();
+        }
+    }
+    public void setWakeMode(android.content.Context context, int mode) {
+        boolean washeld = false;
+        if (mWakeLock != null) {
+            if (mWakeLock.isHeld()) {
+                washeld = true;
+                mWakeLock.release();
+            }
+            mWakeLock = null;
+        }
+        android.os.PowerManager pm = (android.os.PowerManager) context.getSystemService(
+                android.content.Context.POWER_SERVICE);
+        mWakeLock = pm.newWakeLock(mode | android.os.PowerManager.ON_AFTER_RELEASE, MediaPlayer.class.getName());
+        mWakeLock.setReferenceCounted(false);
+        if (washeld) mWakeLock.acquire();
+    }
+    private void stayAwake(boolean awake) {
+        if (mWakeLock != null) {
+            if (awake && !mWakeLock.isHeld()) mWakeLock.acquire();
+            else if (!awake && mWakeLock.isHeld()) mWakeLock.release();
+        }
+        mStayAwake = awake;
+        updateSurfaceScreenOn();
+    }
+    private void updateSurfaceScreenOn() {
+        if (mSurfaceHolder != null) mSurfaceHolder.setKeepScreenOn(mScreenOnWhilePlaying && mStayAwake);
+    }
     // Stored so getPlaybackParams() reads back what was actually configured
     // (AOSP round-trips speed/pitch through the native player; we don't have
     // a native binding for it, but silently discarding the value and always

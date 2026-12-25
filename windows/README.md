@@ -240,8 +240,9 @@ table lists every one (`windows/host`, `windows/src`, `runtime/java`,
 | Variable | Kind | Effect |
 |---|---|---|
 | `WINAPK_PHONE_SIZE=WxH` | Plumbing | The phone's size in dp, from Settings > Screen size and the app's orientation (`launcher_main.cpp` `apply_runtime_env`) |
-| `WINAPK_READY_EVENT=<handle>` | Plumbing | An inherited event handle, as a decimal number, that the runtime sets once its window has painted the app's first frame (the launcher's starting window waits for it) |
-| `WINAPK_VIEW_URL=<url>` | Plumbing | An App Link opened outside the app (Settings' "Open a link", or the browser extension; `launcher/app_links.h`): the start delivers it as the browser's ACTION_VIEW (the root intent, `HostUrlIntake.bootTakeRoot`), or, when the app runs already, leaves it in the running copy's `apps\<name>\host-urls\`, rings it and brings it forward. Not passed on to what the app starts |
+| `WINAPK_ON_SCREEN_KEYBOARD=1` | Plumbing | The app's details page has "On-screen keyboard" on (`library\<name>.keyboard`, `launcher_main.cpp` `apply_runtime_env`): the app is given an on-screen keyboard, `windows/java/aosp_views/.../OnScreenKeyboard.java` |
+| `WINAPK_READY_EVENT=<handle>` | Plumbing | An inherited event handle, as a decimal number, that the runtime sets once its window has painted the app's first frame, or its first activity ended without one (the launcher's starting window waits for it) |
+| `WINAPK_VIEW_URL=<url>` | Plumbing | An App Link opened outside the app (Settings' "Open a link", or the browser extension; `launcher/app_links.h`) or a URL of its own scheme (`include/winapk/url_schemes.h`): the start delivers it as the browser's ACTION_VIEW (the root intent, `HostUrlIntake.bootTakeRoot`), or, when the app runs already, leaves it in the running copy's `apps\<name>\host-urls\`, rings it and brings it forward. Not passed on to what the app starts |
 | `WINAPK_APPLINKS_DEV=1` | Test hook | Read by the launcher as it registers the browser extension's native messaging host: the host's manifest also allows the developer build of the extension (`windows/browser-extension/README.md`) |
 | `WINAPK_START_WINDOW=<hwnd>` | Plumbing | The launcher's starting window for the app, as a decimal number: the app's window opens on that window's monitor, at its top and centred on it |
 | `WINAPK_EMBED_PARENT=<hwnd>` | Plumbing | A window handle, as a decimal number, that the app's window is created as a borderless child of, filling it (the Store and Google Play inside the library window) |
@@ -309,16 +310,21 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `winapk-ndk-media-test <test/video dir>` | libmediandk as an app's native code calls it (`host/ndk_media_codec.cpp`, System V, no JVM): `AMediaExtractor` on `color.webm` and `color.mp4` (tracks, codec data, every sample, seeking; through a descriptor's range and an `AMediaDataSource` too), `AMediaCodec` decoding their VP9, H.264, Opus and AAC (the output format first, 25 red-over-blue I420 pictures in order, the tone as PCM, end of stream; codec data in band; the asynchronous callbacks; a surface), and the names `MediaCodecList` gives; the H.264 and AAC encoders (`host/ndk_media_muxer.cpp` too: the input format's stride, slice-height and color format, the output format with its codec data first, a key frame on `request-sync`, their output written to an MP4 by `AMediaMuxer` and decoded back) and `color.webm` copied by `AMediaExtractor` into a WebM by `AMediaMuxer` and decoded. The MP4 and encoder checks are skipped where no H.264 MFT exists |
 | `winapk-ndk-muxer-test <test/video dir> [out dir]` | `AMediaMuxer` on its own (`host/ndk_media_muxer.cpp`, `host/webm_writer.cpp`, `host/mp4_writer.cpp`), no Windows call, so CI also runs it on Linux under ASan (`test/soft_codecs/CMakeLists.txt`, clang): `color.webm` and `color_vp8.webm` written again through the muxer and read back sample for sample (also with one track's first sample later than the other's, each track's times kept from its own first, as AOSP's WebmWriter does, and the empty end-of-stream buffers taken), H.264 and AAC into MP4 and 3GPP (brand, tracks, sample counts, codec data from a `CODEC_CONFIG` buffer), the error codes of calls out of order, and the crypto answers |
 | `winapk-ndk-camera-test` | libcamera2ndk and `AImageReader` as an app's native code calls them (`host/ndk_camera.cpp`, System V), on a stand-in camera (`camera_host.h`: one webcam as a back and a front camera, red over blue frames): the id list and characteristics, CAMERA refused, a request template, a session on a YUV reader, a JPEG reader and the native window (onReady, onActive, the camera at the largest reader's size, images scaled with the right planes and colours, their timestamps in the results, pictures shown, continuous autofocus), a JPEG capture, the torch, NO_BUFFER_AVAILABLE, stopRepeating, closing |
+| `winapk-image-decoder-test <aosp-hwui.dll> <scratch folder>` | `AImageDecoder` and `AndroidBitmap_compress` as an app's native code calls them (`host/ndk_image_decoder.cpp`, AOSP's own `imagedecoder.cpp` in the graphics DLL, System V): PNG, WebP and JPEG written and read back, the header, crop, size, premultiplication, RGB_565, a descriptor read from where it is, an asset, an animated GIF's frames, the errors |
 | `winapk-soft-codecs-test <test/video dir>` | The built-in software decoders, the picture conversions and the WebM reader alone (`host/soft_codecs.h`, `host/yuv_convert.cpp`, `host/webm_demux.h`). It builds without the Windows build too: `test/soft_codecs/CMakeLists.txt` (Linux, `-DWINAPK_SANITIZE=ON` for ASan/UBSan; or a MinGW cross build for Wine). Its files, remade by `test/video/make_soft_codec_files.sh`: VP8, VP9 (profiles 0, 1, 2 and at 63x47), AV1 (8-bit, and 10-bit tagged BT.2020/PQ), each 1 s of 64x48 red over blue in 200 ms clusters, a mono Opus tone and a 5.1 Opus file with a tone per channel. Checks: tracks, formats and the Colour element; 25 pictures at 40 ms steps, held in the decoder's own planes at the stream's depth and sampling, the right way up and coloured; their I420 and P010 forms (stride, slice height, crop); pictures alive after their decoder, picture memory reused; flush and resume at a key frame; seeking by Cues; the colour from the bitstream; the matrices, ranges, 10/12-bit dither, 4:4:4 averaging and banded conversion of a large picture; Opus' pre-skip, seek pre-roll after a flush, Android's marked csd-0 and the 5.1 channels in Android's order; corrupt units refused and the decoder still good after them, cut files read up to the cut, noise behind an EBML header refused, an MP4 not taken for a WebM |
 | `winapk-thunk-test` | Native-method thunks with mixed, stack-overflowing and narrow arguments; the variadic entry stub's `va_list`; the tagged zero stub |
 | `winapk-jni-test`, `winapk-jni-variadic-test` | The guest `JNIEnv` against a mock JVM; the variadic bridge for all four call kinds and every argument type, through `...` and `va_list` |
 | `winapk-exec-test <winapk_exec_guest>` | An Android program (`test/guest/exec_guest.c`, an x86_64 PIE with its own `_start`) started as a child process by the shim's `posix_spawn` (`src/bionic/process.cpp`) and run by the test started again with `--exec` (`host/exec_main.cpp`, as `winapk-runtime --exec` runs it): its stdin and stdout through the shim's own pipes, stderr into a file `posix_spawn_file_actions_addopen` opened, the argv and environment the spawn gave, exit status 7; `WNOHANG` on a running child, `kill()` ending it with the signal, `waitid`, `ECHILD` with no child left, `ENOENT` for a missing program and `ENOEXEC` for a script; the app's process group: a program that starts a daemon (`spawn`, `hold`) and exits leaves it running while the app (the test started again with `--app-role`) lives, the daemon ends when the app's process is killed, and a program whose app has ended ends at once (137) |
-| `winapk-linker-test <dir>` | A four-library tree with a `DT_NEEDED` cycle and a runtime plugin: constructor order, symbol resolution and its order (libc at its place in `DT_NEEDED`, the global group before it), `dlsym` scopes, the guest's `dlopen`, `dlsym`, `dlerror` and `dladdr`, a library opened by its Android path and one under a path past `MAX_PATH`; a packed library whose export's name is scrambled in the file and put right by its constructor (`DT_GNU_HASH` and `DT_HASH`); `thread_local` destructors (a thread's end runs them; a child that leaves by `exit()` and by `ExitProcess` with destructors pending runs none and ends); `android_dlopen_ext` (`test_dlopen_ext`): its flags refused as bionic refuses them, an offset past the file's end refused with bionic's message, a library read from a file descriptor at a page-aligned offset into a bigger file and named as asked, not after that file, into a reserved range and, with the hint, elsewhere when the range is too small, its RELRO pages written to a file (`ANDROID_DLEXT_WRITE_RELRO`, and nothing written for a library loaded already), one read from an APK's stored entry named `<apk>!/<entry>` |
+| `winapk-linker-test <dir>` | A four-library tree with a `DT_NEEDED` cycle and a runtime plugin: constructor order, symbol resolution and its order (libc at its place in `DT_NEEDED`, the global group before it), `dlsym` scopes, the guest's `dlopen`, `dlsym`, `dlerror` and `dladdr`, a library opened by its Android path and one under a path past `MAX_PATH`, a system library by the path Android has it at and by no other; a packed library whose export's name is scrambled in the file and put right by its constructor (`DT_GNU_HASH` and `DT_HASH`); `thread_local` destructors (a thread's end runs them; a child that leaves by `exit()` and by `ExitProcess` with destructors pending runs none and ends); `android_dlopen_ext` (`test_dlopen_ext`): its flags refused as bionic refuses them, an offset past the file's end refused with bionic's message, a library read from a file descriptor at a page-aligned offset into a bigger file and named as asked, not after that file, into a reserved range and, with the hint, elsewhere when the range is too small, its RELRO pages written to a file (`ANDROID_DLEXT_WRITE_RELRO`, and nothing written for a library loaded already), one read from an APK's stored entry named `<apk>!/<entry>` |
 | `winapk-art-stand-in-test` | The `libart.so` stand-in (`include/winapk/art_stand_in.h`): its ELF image (deterministic, x86_64 `ET_DYN`, section headers naming `.dynsym`, `LoadClass` exported); loaded as a platform library, named in the maps at `/apex/com.android.art/lib64/libart.so` with its file there the same bytes, listed by `dl_iterate_phdr` and `dladdr`, not found by `dlopen("libart.so")` or `RTLD_DEFAULT`; unhooked, nothing is called; inline-hooked as a protector does it (`movabs rax; jmp rax` with a trampoline), `art_load_class` calls the handler once per class with `DexFile::begin_`/`size_`, the `ClassDef` in the DEX and a `Handle` naming a null class, what the handler writes stays, and a class or DEX that is not there calls nothing |
 | `winapk-syscall-test <guest dir>` | Raw Linux system calls in x86_64 guest code (`include/winapk/x86_syscall.h`, `docs/research/packers.md`): the instruction decoder against known encodings (prefixes, REX, VEX, EVEX, the three opcode maps, ModRM/SIB, immediates, invalid and truncated ones); ordinary code with no `SYSCALL` (`arm64_isa.c` built for x86_64) loaded byte for byte as in its file, with the run-time scan left off; JIT-style code (`test/guest/jit_guest.c`: W^X rounds on fresh pages, an anonymous file written through a read-write mapping and run through a read-execute one) before and after the scan is on, with the time per round; then `test/guest/syscall_guest.c`: `0f 05` bytes that are no instruction (jumped over, inside an immediate) left alone, its `SYSCALL` instructions found at load and made `UD2`, raw calls from a constructor, `rcx` and `r11` as `SYSCALL` leaves them, `write`/`read` on a pipe, `-EBADF`, `-ENOSYS` for an unknown number with `errno` untouched, `getcwd`'s length, raw `mmap`/`mprotect`/`munmap`, and code written at run time across a page boundary, run, rewritten and made executable again (found at its first run each time); a copy of a patched function run from memory it was copied to (`syscall_copied_code`, as UPX's stub moves itself), and an instruction that starts on a page already run and ends on one made executable with it but not run yet (`syscall_cross_page`), and a static function's `SYSCALL` reached only through a pointer, at load and again after its page is written and made executable once more and another function on it runs first, found through the library's unwind table (`syscall_pointer_only`; the guest is linked with `--eh-frame-hdr`); `/proc/self/auxv` read by raw calls: `AT_NULL` last, `AT_PAGESZ` 4096, `AT_RANDOM`'s 16 bytes, `AT_PLATFORM` `x86_64`, each value `getauxval`'s, and `ENOENT` for a type it lacks |
-| `winapk-bionic-test <bionic_guest.so> <scratch dir>` | `test/guest/bionic_guest.c` exercises the shim from guest code: strings, printf and scanf through the System V `va_list`, threads and keys, files and directories, file modes (`chmod` as the read-only attribute, `stat`'s mode and owner, `chown`'s EPERM, `unlink` and `rename` over a read-only file), ELF TLS, system properties, locales, futex, an 8 GiB `PROT_NONE` reservation, V8's page permissions (`test_page_permissions`: `mprotect` to and from `PROT_NONE` over opened and only-reserved pages and across two mappings side by side, `MADV_DONTNEED`, `MAP_FIXED` over both, `EINVAL`/`ENOMEM` as Linux), pipes, eventfd, epoll, sockets, `ALooper`, clocks, `mmap`; the network (loopback only): a UDP datagram, a 1-byte `MSG_PEEK` of a longer one (its first byte, as on Linux, not Winsock's `WSAEMSGSIZE`: Dart's `RawDatagramSocket` raises no read event otherwise), `MSG_TRUNC`'s whole length and a cut read that drops the rest, socket options that are mapped, accepted as tuning or refused with `ENOPROTOOPT`, `SO_LINGER`, a multicast group joined with `IP_ADD_MEMBERSHIP` and with `MCAST_JOIN_GROUP` and a datagram received through each (skipped where the host has no multicast route), `if_nametoindex`/`if_indextoname`/`if_nameindex` against `getifaddrs`, edge-triggered epoll on a socket (`EPOLLOUT` once, then a 300 ms wait that takes 300 ms and no processor time; `EPOLLIN` once per arrival and read) and on an eventfd (every write), `EPOLLONESHOT`, `epoll_wait` and `poll` woken by another thread's send; a thread blocked in `sem_wait`, the futex call, `nanosleep`, `pthread_cond_wait`, `poll` or `epoll_wait` that `pthread_kill` reaches (the handler on that thread, then `EINTR`, or `sem_wait` and the condition variable's caller waiting on under `SA_RESTART`); `random(3)` against glibc's sequences (the same generator), `fts` walks, `link`, `popen`/`system` without a shell, `fscanf`, `strptime`, cleanup handlers run by `pthread_exit`, `sched_getaffinity`, FORTIFY's `FD_*`, the binary128 `lroundl` family; the calls the loader's missing-function stub used to answer with 0 (`test_missing_forms`): FORTIFY's `__pwrite_chk`, `__poll_chk`, `__getcwd_chk` and the string forms, `readv`/`writev`, `sendfile`, `truncate`, `renameat2`, `readdir_r`, `rewinddir`, `scandir`, `mkstemps`, `getc_unlocked`, `epoll_pwait2`, `sigwait`/`sigtimedwait`, `pthread_spin_lock`, `pthread_mutex_clocklock`, `sem_clockwait`, `ASharedMemory_create` (and the ashmem driver's answers for its region: the protection mask, which only narrows, the size, pinning; memfd's seals, `F_SEAL_GROW | F_SEAL_SHRINK` on a region and `F_SEAL_FUTURE_WRITE` once it is read-only; `ENOTTY` for a plain file), `sysinfo`, that `posix_spawn` and `execv` of `/system/bin/sh` answer `ENOENT` (no shell here), and that `wait4`, `openpty`, `inotify_init1` and `symlink` fail as Linux reports it, POSIX regular expressions in both grammars (a match's and a subexpression's offsets, `REG_NOMATCH`, `REG_EPAREN`), `iconv` between the Unicode encodings (Bionic's own set; another encoding is `EINVAL`), `mremap` growing, shrinking and moving a private mapping, `mlock`/`munlock`/`mlockall`, `mincore` (resident, unmapped), `setpriority`/`getpriority`, the shim's `syscall()` with `rt_sigaction`'s kernel struct, `rt_sigprocmask` and `set_tid_address`, `gethostbyname`, `gethostbyname2` and `gethostbyname_r` on a numeric address, `localhost`, `::1`, a buffer too small (`ERANGE`) and a family with no hosts; `flock` as Linux keeps it (`test_flock`: one lock per open file, which a second call on the descriptor converts, shared to exclusive and back, and which another open file of it conflicts with); and the ones the most installed apps import (`test_popular_imports`): `div`/`ldiv`/`lldiv`, `ilogbf`, `strcasestr`, `asctime_r`/`ctime`, `getrusage`, `times`, `mallinfo`, `__sched_cpucount`, `sched_setaffinity`/`sched_getcpu`, `__progname`/`getprogname`, `sys_signame`/`strsignal`, `__system_property_foreach`, `utimensat`/`futimens`/`utimes` (with `UTIME_OMIT` and a null `times`), `mkdtemp`, `ptrace` (`PTRACE_TRACEME` refused with `EACCES` as on a device, no tracee `ESRCH`, itself `EPERM`), `fchmodat`, `syslog`, `__android_log_buf_write`/`_print`; `<fenv.h>` (`test_fenv_and_stack_guard`: the flags 1.0/0.0 raises, `feclearexcept`, `feraiseexcept`, `feholdexcept`/`feupdateenv`, the rounding modes and a mode that is not one, `FE_DFL_ENV`) and `__stack_chk_guard` (`AT_RANDOM`'s first 8 bytes, as bionic sets it) |
-| `winapk-arm64-test <dir>` | The arm64 engines: `test/guest/arm64_isa.c` built for the host and for arm64 at three optimization levels must agree on every function, on the interpreter, the JIT and the AOT translation; then `arm64_bridge_guest.c` (calls in both directions, variadics, threads, atexit, `fts` filling arm64's `struct stat`, cleanup handlers, libc++abi's abort path short of the abort: `vasprintf`, `android_set_abort_message`, `openlog`/`syslog`/`vsyslog`/`closelog`; raw SVCs by arm64's numbers (`mmap` 222, `mprotect` 226, `munmap` 215, also through `syscall()`, `getpid`, `gettid`, `getuid`, `nanosleep`, `uname`, an unknown number's `-ENOSYS`; and by the kernel's conventions: `getcwd`'s length, `rt_sigaction`'s kernel struct read back and a bad `sigsetsize`, `rt_sigprocmask`, `setpriority`/`getpriority`'s 20 - nice, `clock_nanosleep`'s `-EINVAL`, `openat` relative to a directory descriptor and arm64's `O_DIRECTORY`, `flock`, `fdatasync`, `renameat`, `epoll` with arm64's 16-byte event on an `eventfd2`, `getrlimit`, `getcpu`, `timerfd`, `memfd_create`, `mlock`/`mlock2`/`mlockall`/`munlockall`, `mincore`, `mremap`, `ptrace`, an xattr's `ENOTSUP`; `set_tid_address`'s word cleared when the thread ends; the auxiliary vector arm64 code is given: `AT_HWCAP` FP and ASIMD only, `AT_HWCAP2` 0, `AT_PLATFORM` `aarch64`, `/proc/self/auxv` by raw `openat` and by `fopen` the same as `getauxval`); a host function's page refused to an arm64 `mprotect` (import and SVC) and `MAP_FIXED` with `EACCES`, `PROT_READ \| PROT_EXEC` a no-op, the function never guest code, while a page of the exe's `.rdata` may become executable and back (`include/winapk/host_code.h`); and that each shim function whose `va_list` the bridge converts serves no other name); `arm64_flow_guest.c` (returns into an ancestor frame with RET and BR, coroutines, RETAA, deep recursion on a 1 MB thread, `pthread_getattr_np`'s bounds against the guest stack the caller runs on (and an 8 MB thread's), saturating conversions, FRECPS/FRSQRTS, an exclusive-monitor counter shared by translated code and the JIT, the STLR/LDAR litmus test) against values worked out by hand; `arm64_patch_guest.c` (a library patching its own code, and code patched by one thread while another runs it), `arm64_eh_guest.cpp` (C++ exceptions through the NDK's libc++ and unwinder, built when `ANDROID_NDK_HOME` names an NDK), a library unloaded with `dlclose`, one linked at another address, a translation cut short under a stamp that says it is sealed (refused) and the same one whole (loaded); 400 functions of random instructions from `gen_arm64_fuzz.py`, whose results on the JIT and the translation must match the interpreter's (`WINAPK_FUZZ_STATE=<i>` starts every function from function i's states, to bisect a difference); and `arm64_bench.c` (the speed ratios) |
+| `winapk-bionic-test <bionic_guest.so> <scratch dir>` (or `--names <file>`: which of those names the shim has none of, `bionictests/symbols.py`) | `test/guest/bionic_guest.c` exercises the shim from guest code: strings, printf and scanf through the System V `va_list`, threads and keys, files and directories, file modes (`chmod` as the read-only attribute, `stat`'s mode and owner, `chown`'s EPERM, `unlink` and `rename` over a read-only file), ELF TLS, system properties, locales, futex, an 8 GiB `PROT_NONE` reservation, V8's page permissions (`test_page_permissions`: `mprotect` to and from `PROT_NONE` over opened and only-reserved pages and across two mappings side by side, `MADV_DONTNEED`, `MAP_FIXED` over both, `EINVAL`/`ENOMEM` as Linux), pipes, eventfd, epoll, sockets, `ALooper`, clocks, `mmap`; the network (loopback only): a UDP datagram, a 1-byte `MSG_PEEK` of a longer one (its first byte, as on Linux, not Winsock's `WSAEMSGSIZE`: Dart's `RawDatagramSocket` raises no read event otherwise), `MSG_TRUNC`'s whole length and a cut read that drops the rest, socket options that are mapped, accepted as tuning or refused with `ENOPROTOOPT`, `SO_LINGER`, a multicast group joined with `IP_ADD_MEMBERSHIP` and with `MCAST_JOIN_GROUP` and a datagram received through each (skipped where the host has no multicast route), `if_nametoindex`/`if_indextoname`/`if_nameindex` against `getifaddrs`, edge-triggered epoll on a socket (`EPOLLOUT` once, then a 300 ms wait that takes 300 ms and no processor time; `EPOLLIN` once per arrival and read) and on an eventfd (every write), `EPOLLONESHOT`, `epoll_wait` and `poll` woken by another thread's send; a thread blocked in `sem_wait`, the futex call, `nanosleep`, `pthread_cond_wait`, `poll` or `epoll_wait` that `pthread_kill` reaches (the handler on that thread, then `EINTR`, or `sem_wait` and the condition variable's caller waiting on under `SA_RESTART`); `alarm`, `setitimer` and the POSIX timers (one shot, repeated, on processor time, `SI_TIMER` with its value and overrun, `SIGEV_THREAD`), `sigqueue`, a new thread's inherited mask, `kill(getpid())` reaching a thread in `sigwait` (`test_timers`); `random(3)` against glibc's sequences (the same generator), `fts` walks, `link`, `popen`/`system` without a shell, `fscanf`, `strptime`, cleanup handlers run by `pthread_exit`, `sched_getaffinity`, FORTIFY's `FD_*`, the binary128 `lroundl` family; the calls the loader's missing-function stub used to answer with 0 (`test_missing_forms`): FORTIFY's `__pwrite_chk`, `__poll_chk`, `__getcwd_chk` and the string forms, `readv`/`writev`, `sendfile`, `truncate`, `renameat2`, `readdir_r`, `rewinddir`, `scandir`, `mkstemps`, `getc_unlocked`, `epoll_pwait2`, `sigwait`/`sigtimedwait`, `pthread_spin_lock`, `pthread_mutex_clocklock`, `sem_clockwait`, `ASharedMemory_create` (and the ashmem driver's answers for its region: the protection mask, which only narrows, the size, pinning; memfd's seals, `F_SEAL_GROW | F_SEAL_SHRINK` on a region and `F_SEAL_FUTURE_WRITE` once it is read-only; `ENOTTY` for a plain file), `sysinfo`, that `posix_spawn` and `execv` of `/system/bin/sh` answer `ENOENT` (no shell here), and that `wait4`, `openpty` and `symlink` fail as Linux reports it, POSIX regular expressions in both grammars (a match's and a subexpression's offsets, `REG_NOMATCH`, `REG_EPAREN`), `iconv` between the Unicode encodings (Bionic's own set; another encoding is `EINVAL`), `mremap` growing, shrinking and moving a private mapping, `mlock`/`munlock`/`mlockall`, `mincore` (resident, unmapped), `setpriority`/`getpriority`, the shim's `syscall()` with `rt_sigaction`'s kernel struct, `rt_sigprocmask` and `set_tid_address`, `gethostbyname`, `gethostbyname2` and `gethostbyname_r` on a numeric address, `localhost`, `::1`, a buffer too small (`ERANGE`) and a family with no hosts; `flock` as Linux keeps it (`test_flock`: one lock per open file, which a second call on the descriptor converts, shared to exclusive and back, and which another open file of it conflicts with), `fcntl`'s record locks in one process and between two (`test_record_locks`, `bionic_record_locks`: the test starts itself as the second), `AF_UNIX` sockets by path and by abstract name (`test_unix_sockets`, skipped where Windows, or Wine, has none), `inotify` over real files, `signalfd`, `splice`/`tee`/`vmsplice`/`copy_file_range`, `glob` and `nftw`; and the ones the most installed apps import (`test_popular_imports`): `div`/`ldiv`/`lldiv`, `ilogbf`, `strcasestr`, `asctime_r`/`ctime`, `getrusage`, `times`, `mallinfo`, `__sched_cpucount`, `sched_setaffinity`/`sched_getcpu`, `__progname`/`getprogname`, `sys_signame`/`strsignal`, `__system_property_foreach`, `utimensat`/`futimens`/`utimes` (with `UTIME_OMIT` and a null `times`), `mkdtemp`, `ptrace` (`PTRACE_TRACEME` refused with `EACCES` as on a device, no tracee `ESRCH`, itself `EPERM`), `fchmodat`, `syslog`, `__android_log_buf_write`/`_print`; `<fenv.h>` (`test_fenv_and_stack_guard`: the flags 1.0/0.0 raises, `feclearexcept`, `feraiseexcept`, `feholdexcept`/`feupdateenv`, the rounding modes and a mode that is not one, `FE_DFL_ENV`) and `__stack_chk_guard` (`AT_RANDOM`'s first 8 bytes, as bionic sets it) |
+| `winapk-resolver-test` | `res_query`, `res_search`, `ns_parserr`, `dn_expand` and the rest of `<resolv.h>`, and `android_res_*` (`src/bionic/resolver.cpp`), against a name server of the test's own on the loopback address: a forged answer, one cut short and asked for again over TCP, NXDOMAIN |
+| `winapk-icu-test` | The NDK's `libicu.so`, and `libicuuc.so` and `libicui18n.so` for .NET apps (`src/bionic/icu.cpp`, on Windows' `icu.dll`): every NDK function icu.dll has, bidi, transliteration, case; the names with and without `_72`, collation, search, a date's format, doubles in and out. SKIPPED where Windows has no `icu.dll` (before Windows 10 1903, Wine) |
+| `winapk-arm64-test <dir>` | The arm64 engines: `test/guest/arm64_isa.c` built for the host and for arm64 at three optimization levels must agree on every function, on the interpreter, the JIT and the AOT translation; then `arm64_bridge_guest.c` (calls in both directions, variadics, threads, atexit, `fts` filling arm64's `struct stat`, `<fenv.h>` on arm64's 8-byte `fenv_t` and the guest's FPCR and FPSR with nothing written past it (#334), cleanup handlers, libc++abi's abort path short of the abort: `vasprintf`, `android_set_abort_message`, `openlog`/`syslog`/`vsyslog`/`closelog`; raw SVCs by arm64's numbers (`mmap` 222, `mprotect` 226, `munmap` 215, also through `syscall()`, `getpid`, `gettid`, `getuid`, `nanosleep`, `uname`, an unknown number's `-ENOSYS`; and by the kernel's conventions: `getcwd`'s length, `rt_sigaction`'s kernel struct read back and a bad `sigsetsize`, `rt_sigprocmask`, `setpriority`/`getpriority`'s 20 - nice, `clock_nanosleep`'s `-EINVAL`, `openat` relative to a directory descriptor and arm64's `O_DIRECTORY`, `flock`, `fdatasync`, `renameat`, `epoll` with arm64's 16-byte event on an `eventfd2`, `getrlimit`, `getcpu`, `timerfd`, `memfd_create`, `mlock`/`mlock2`/`mlockall`/`munlockall`, `mincore`, `mremap`, `ptrace`, an xattr's `ENOTSUP`; `set_tid_address`'s word cleared when the thread ends; `TPIDR_EL0` slot 1 the thread's record, which `pthread_self` returns and which begins as Bionic's `pthread_internal_t` (the thread list, a new thread linked in front of its creator and unlinked once joined, then the tid); the auxiliary vector arm64 code is given: `AT_HWCAP` FP and ASIMD only, `AT_HWCAP2` 0, `AT_PLATFORM` `aarch64`, `/proc/self/auxv` by raw `openat` and by `fopen` the same as `getauxval`); a host function's page refused to an arm64 `mprotect` (import and SVC) and `MAP_FIXED` with `EACCES`, `PROT_READ \| PROT_EXEC` a no-op, the function never guest code, while a page of the exe's `.rdata` may become executable and back (`include/winapk/host_code.h`); and that each shim function whose `va_list` the bridge converts serves no other name); `arm64_flow_guest.c` (returns into an ancestor frame with RET and BR, coroutines, RETAA, deep recursion on a 1 MB thread, `pthread_getattr_np`'s bounds against the guest stack the caller runs on (and an 8 MB thread's), saturating conversions, FRECPS/FRSQRTS, an exclusive-monitor counter shared by translated code and the JIT, the STLR/LDAR litmus test) against values worked out by hand; `arm64_patch_guest.c` (a library patching its own code, and code patched by one thread while another runs it), `arm64_eh_guest.cpp` (C++ exceptions through the NDK's libc++ and unwinder, built when `ANDROID_NDK_HOME` names an NDK), a library unloaded with `dlclose`, one linked at another address, a translation cut short under a stamp that says it is sealed (refused) and the same one whole (loaded); 400 functions of random instructions from `gen_arm64_fuzz.py`, whose results on the JIT and the translation must match the interpreter's (`WINAPK_FUZZ_STATE=<i>` starts every function from function i's states, to bisect a difference); and `arm64_bench.c` (the speed ratios) |
 | `winapk-aot-stamp-test` | A library's translation stamp (`include/winapk/aot_stamp.h`), with no file behind it: each kind written and read back, an old stamp read as a short one, a newer build's word; what the loader refuses and when it asks for a sealed DLL; for each kind whether the worker has a step to take now (none for a library never loaded, no profile; a changed library or translator, another CPU, the back-off after failures and its limit, a pass to finish, a profile that grew, the interval between two translations from a profile); which stamps the launcher takes for "translated by its profile" |
+| `winapk-speech-test` | Text spoken by Windows' voices (`host/speech.h`): the WAV reader, every voice's language, and with the first voice a sentence's length and loudness, a faster rate, and each word's place in the sound. A Windows with no voice (Wine) skips all but the reader |
+| `winapk-jump-list-test` | An app's shortcuts as its jump list (`host/jump_list.h`): two tasks published for an AppUserModelID of the test's own and found, commands and labels, in the file Windows keeps the list in; another list over them; none, which takes it away. Skipped under Wine, which has no jump lists |
 | `winapk-host-code-test` | Which pages of a loaded PE image are host code, which an arm64 library may not `mprotect` (`include/winapk/host_code.h`), on made-up headers: a range in an executable section, one reaching into it from either side, its last partial page, a raw size larger than the virtual size, a section reaching its alignment; `.rdata`, `.data` and the headers are not code (Facebook's `force_dlopen` trampoline over `gai_strerror`'s string); headers that are not a PE image's or are cut short count as code |
 | `winapk-frame-times-test` | The frame-time record (`host/frame_times.h`): nearest-rank percentiles over its 50 us buckets, never above the exact max, a frame over 200 ms, the warm-up frames apart, and the `frame times` line logged at exit ([Frame time](#frame-time)) |
 | `winapk-machine-load-test` | The machine's load to the first frame (`host/machine_load.h`): the busy share from two system samples, this process's share of all processors, other processes' CPU time between two samples by image name (a reused pid or a process started since counts whole; this process, the idle process and names under 0.1 s left out), busiest first, and the `startup: machine ... busy` line, with no process list or no time passed |
@@ -329,14 +335,14 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `winapk-applink-test` | The App Link sign-in window's decision (`host/applink_match.h`): the navigation that returns to the app is the `redirect_uri` without its query, exactly (scheme and host without case, a default port as none); another path, host, port, scheme, a subdomain, userinfo or the address inside a query is not |
 | `winapk-data-protection-test` | DPAPI sealing of secrets at rest (`host/data_protection.h`: the Google account's `tokens.dat`, the broker's `accounts_ce.dat`): a round trip of any bytes; a changed byte never opens as another secret and a changed signature or a truncated blob not at all; a blob sealed without Win.apk's entropy does not open as one, nor one of Win.apk's without it |
 | `winapk-wifi-connect-test` | Joining a Wi-Fi network for an app, with no adapter touched (`host/wifi_profile.h`, `host/wifi_session.h` over a stand-in for Windows' WLAN service): the temporary profile for open, Enhanced Open, WPA2 and WPA3 personal (the SSID in hex and by name, hidden networks, a 64-digit raw key, XML's special characters, an old hotspot's WPA/TKIP as listed); what Windows could not join; the saved network in use remembered and joined again on release, a second join keeping the first's, a failed join going back, a refusal leaving the network alone, the network before not known (Windows' auto-connect picks), another program's temporary network, a drop, a network the user chose meanwhile kept, no adapter; a join with no address from DHCP left again; a join that timed out stopped, and left again when it succeeds late; the watchdog (`host/wifi_guard.h`) started before each join and stopped after the way back, its decision once the app is gone (the app's network left, a user's kept, a join still under way waited for and then stopped), and as a real process: this test starts itself as the watchdog and as the "app", kills the app and checks the watchdog left the network (over the stand-in), with a network name that would split a command line. `test/java/android/net/wifi/WifiConnectTest.java` (CI runs it on a plain JVM) drives `requestNetwork` with a `WifiNetworkSpecifier`, a legacy app's `addNetwork`/`enableNetwork` and network suggestions over stand-ins for the host and the dialog |
-| `winapk-host-url-test` | Which URLs the runtime hands to Windows to open (`host/host_url.h`): only the schemes an implicit intent has a host action for (http and https with `//`, mailto, tel, geo, the `ms-settings:` page), in any case; not Windows' other protocol handlers (search-ms, ms-msdt, shell...), an app's own scheme, `file:`, a drive path or share, a malformed scheme or a control character |
+| `winapk-host-url-test` | An app's URL schemes registered for the user, moved to another app and taken away, another program's left alone (`include/winapk/url_schemes.h`). Which URLs the runtime hands to Windows to open (`host/host_url.h`): only the schemes an implicit intent has a host action for (http and https with `//`, mailto, tel, geo, the `ms-settings:` page), in any case; not Windows' other protocol handlers (search-ms, ms-msdt, shell...), an app's own scheme, `file:`, a drive path or share, a malformed scheme or a control character |
 | `winapk-aot-cache-test <scratch dir>` | The arm64 translation's files (`include/winapk/aot_files.h`) in real processes, with `winapk-aot-test-dll.dll` as the translation: a seal against DLLs cut short, emptied, zeroed or changed; eight processes taking, making, putting and loading one cache entry at once (hard links and copies); writers killed at random moments and at each step of a write; broken cache entries deleted and replaced; eviction and replacement while another process has the DLL loaded; the clock (60 days, dates in the future, the size cap); stamps rewritten by four processes while another reads them |
 | `winapk-audio-test <test/audio>` | The WASAPI mixer and the decoders: WAV, Ogg Vorbis, Ogg Opus (libopus) and MP3 (skipped under Wine) |
 | `winapk-opensles-test <test/audio>` | libOpenSLES (`host/native_opensles.cpp`) through its exports and vtables, System V, as guest code calls it, and `host/audio_pcm.h`: the sample formats, the 5.1 downmix, the resampler's SNR and aliasing; the shared engine, its capabilities and the output mix; a buffer-queue player (callbacks on one thread, in order, never two at once; position, markers, periods; running dry: HEADATEND once and the prefetch status; stop keeps the queue; Clear); every PCM format Android takes and the ones it refuses, with its codes; 5 ms buffers without running dry; playback rate; Destroy from a callback and during one; fd, file-URI and Ogg players of `tone.wav`/`tone.ogg` (prefetch events, duration, the end, replay, seek, loop), an http player's error (and its download when `WINAPK_TEST_HTTP_BASE` names a server of the directory); decoding to a buffer queue and its metadata; recorders on a fake microphone (RECORD_AUDIO refused and granted, the samples exact, the configuration) |
 | `winapk-user-folders-test <dir>` | The shared-storage junction rules |
 | `winapk-text-input-test` | Text input's rules with no window (`host/text_input_model.h`, `test/text_input_model_test.cpp`, plain C++): each Android field (`EditorInfo.inputType`, `imeOptions`) as Windows' input scopes (URL, e-mail, digits, number, phone, date, time, person, address, chat, search, Yomi, private), a password's no composition and no text, the touch keyboard's prediction and correction; the document the text services edit and the one edit per lock the editor gets (a composition growing, converted, committed, a clause committed with the rest composing, reconversion, writes on both sides of an earlier one, a reversed selection, an emoji's two units, the editor's own positions past a window's offset), the editor's copies taken or dropped as stale and its own changes as TSF text changes, display attributes as spans (the clause being converted highlighted), the characters' boxes and hit testing right to left |
 | `winapk-tsf-test` | The focused editor as a TSF text store (`host/tsf_store.h`, `test/tsf_test.cpp`) driven as TSF's manager drives one, with a stand-in sink and composition view: `ITextStoreACP2` and the composition and edit sinks there, one sink only; the lock rules (a synchronous request inside a lock fails with `TS_E_SYNCHRONOUS`, an asynchronous one is queued and granted when the lock ends, a read lock's way to write, `TS_E_NOLOCK`); one edit per write lock (`SetText`, `InsertTextAtSelection` and its query, `SetSelection` backwards); a composition started, converted, ended, reconverted, ended outside a lock; the editor's changes as `OnTextChange`/`OnSelectionChange`, never inside a lock nor for the text services' own edits, a stale copy dropped, a filtered edit coming back as a deletion; `GetTextExt` from the characters' boxes (Hebrew right to left, a caret's sliver), `TS_E_NOLAYOUT` until the editor measured new characters, `GetACPFromPoint`, `GetScreenExt`, `OnLayoutChange` on a new layout and a move; a password read-only, empty and refusing compositions; `GUID_PROP_INPUTSCOPE` as an `ITfInputScope`; `GetFormattedText`. Then the session on the system's TSF: activated, a document per editor, a password's, none for `TYPE_NULL` (passes under Wine 9 too). `windows/test/java/com/macapk/loader/WindowsTextInputTest.java` (CI runs it) applies the edits to an `InputConnection` on a JVM and checks the copy of the editor that goes back |
-| `winapk-window-test` | The window geometry decisions (the letterbox, how a frame is shown) without a window, and the size a window opens at (`host/window_fit.h`: the monitor's scale, made to fit the work area at a whole density), which the launcher's starting window takes too. And the window's input decisions (`host/pointer_input.h`): a client position in the app's box, mirrored or not; the Android pointer stream a touchscreen's contacts become (ids, indices, one MOVE per frame, CANCEL); the pinch a Ctrl+wheel becomes; which characters go out with a key (dead keys, AltGr, surrogate pairs) and what a release sends. `windows/test/java/com/macapk/loader/HostTouchTest.java` reads the resulting multi-pointer `MotionEvent`s back on a JVM (by hand: `javac`/`java` with `android-framework.jar` and `macapk-loader.jar`; no CI step runs it yet) |
+| `winapk-window-test` | The window geometry decisions (the letterbox, how a frame is shown) without a window, and the size a window opens at (`host/window_fit.h`: the monitor's scale, made to fit the work area at a whole density), which the launcher's starting window takes too. And the window's input decisions (`host/pointer_input.h`): a client position in the app's box, mirrored or not; the Windows cursor of a `PointerIcon` type; the Android pointer stream a touchscreen's contacts become (ids, indices, one MOVE per frame, CANCEL); the pinch a Ctrl+wheel becomes; which characters go out with a key (dead keys, AltGr, surrogate pairs) and what a release sends. `windows/test/java/com/macapk/loader/HostTouchTest.java` reads the resulting multi-pointer `MotionEvent`s back on a JVM (by hand: `javac`/`java` with `android-framework.jar` and `macapk-loader.jar`; no CI step runs it yet) |
 | `winapk-apk-icon-test [<file>...]` | The parsing behind Explorer's thumbnails of the app files (`shell/apk_icon.cpp`, no Windows call; it builds with the host's compiler too): an APK made in the test (a binary manifest, a resource table with a density per configuration and a French one, an alias, an adaptive icon with a color and a picture layer, a vector) gives the densest picture, follows the alias, reads both layers and the package, and gives none for the vector; a bundle's `icon.png`, its base APK read in place, a density split's picture; every truncation and 3000 corrupted copies parsed without a crash or an icon from nowhere. With files, what each gives |
 | `winapk-uia-tree-test` | What a screen reader is told of the views, with no window (`host/uia_tree.h`, `test/uia_tree_test.cpp`; it builds with the host's compiler too): a snapshot written and read back (an editor's line breaks and tabs kept), names as TalkBack speaks them (a clickable row takes its plain texts, which leave UIA's control and content views; a description wins; an editor named by its label, its hint as help), control types by class, the patterns of each, the events from one snapshot to the next (focus, toggles, values, ranges, selection, the caret, a live region spoken, a toast spoken, a window added, a removed node, many lists at once as one change), and the Text pattern's units: a pointed Hebrew letter as one character, words from the app's breaks or the fallback, the Layout's lines, Move and ExpandToEnclosingUnit at the edges, rectangles (a caret, a range over three lines), the offset at a point, FindText |
 | `winapk-uia-test` | The window's UI Automation provider (`host/uia_provider.h`) on a real window with a stand-in app: nothing runs before a client asks, then navigation, names, bounds on the screen, LabeledBy, PositionInSet, HeadingLevel, LiveSetting, Culture, a disabled element refusing; Invoke, Toggle, Value, RangeValue (a value outside the range refused), Scroll (a page down as `ACTION_SCROLL_DOWN`), ScrollItem, SelectionItem, Selection, ExpandCollapse, each reaching the app as its Android action; the Text pattern (document, words, lines, rectangles on the screen, Select, FindText, the selection, the caret, the offset at a point, attributes); hit-testing and focus; an element whose node left. Then a UI Automation client (`IUIAutomation`) finds, reads and invokes by name; under Wine 9 its client lacks this, so those checks are reported and not counted |
@@ -348,12 +354,12 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `test/java/com/macapk/loader/SessionUpdateTest.java` (CI) | AOSP's update rules (`PackageInstallerBackend.checkUpdate`: the same signer, another refused `UPDATE_INCOMPATIBLE`, a key rotation either way accepted, a downgrade refused `VERSION_DOWNGRADE` with AOSP's message, `GENTLE_UPDATE`); then a session in a child JVM with a stand-in install helper: base APK, config split and dex metadata written, committed, one bundle without the `.dm` handed to the helper, `STATUS_SUCCESS` with its package, the staging removed; declined `STATUS_FAILURE_ABORTED`, failed `STATUS_FAILURE` with the reason, a helper that prints `[helper] exit <code>` and stays up 30 s has its status sent at that line, empty `STATUS_FAILURE_INVALID` without the helper |
 | `test/java/com/macapk/gms/GmsTokensTest.java` (CI) | The Google master token held by the account's owner alone, on a plain JVM with a stand-in for DPAPI: an older install's `gms_state.properties` with the master token and a token in the clear is listed but not readable in an app's process, and the owner's first read moves both into the sealed `tokens.dat` (the public file keeps the account, without them); `masterToken`, `putAccount`, `removeAccount` in the owner, refused in an app; an app's peek, put, invalidate, scoped and app-token requests through `GmsTokenService` with the reasons as `lastError()`, another app's cached ID token and a token minted for another package or certificate refused; the broker's plain accounts table moved into `accounts_ce.dat`, sealed; and a scan that no app-side source reads the master token or the token files |
 | `test/java/com/winapk/tools/AppInstallTest.java` (CI) | `com.winapk.tools.AppInstall` on a made-up `.apkm`: installed as a device leaves it (base.apk, the splits by their installed names, the split's x86_64 library, the `.installed` stamp and the record); then from what the library keeps of it (`<name>.apk` and `<name>.splits\`, hard links) installed again with every split and its library (a library the app made read-only replaced all the same, as Linux removes a file whatever its own mode), the installed APKs still the library's files; a plain APK alone; the install session's checks as PackageInstallerSession makes them (a split alone, a base that requires its splits alone or without a required split type, another app's or version's split, a split twice), each refused with Android's message and the installed app left as it was, a store's bundle with its files named otherwise installed by its manifests' names, and `--set`'s lines |
-| `winapk-gl-test` | ANGLE makes a context, clears a pbuffer and the read-back frame has the right colors (WARP or SwiftShader on CI); the extension list an app's native code is told (`host/gl/guest_gl_extensions.h`) is a subset of ANGLE's in its order, exactly the declared extensions whose every function ANGLE resolves, `GL_CHROMIUM_bind_uniform_location` among them when ANGLE reports it |
+| `winapk-gl-test` | ANGLE makes a context, clears a pbuffer and the read-back frame has the right colors (WARP or SwiftShader on CI); the extension list an app's native code is told (`host/gl/guest_gl_extensions.h`) is a subset of ANGLE's in its order, exactly the declared extensions whose every function ANGLE resolves, `GL_CHROMIUM_bind_uniform_location` among them when ANGLE reports it; the configs offered (`host/gl/gl_configs.h`) have no RGBA4444 or RGBA5551 one, and each is given for its ID |
 | `winapk-vulkan-test` | Run from `stage/bin` (the Vulkan loader and SwiftShader beside it; CI's runners have no GPU, so SwiftShader): libvulkan as an app's native code calls it (`host/vk/guest_vk.cpp`, System V): the version at most 1.3, the window system's extensions offered and Windows' hidden (and refused), an instance with a debug messenger whose System V callback a submitted message reaches, a device with `VK_KHR_swapchain`, `vkGet*ProcAddr`'s answers, a surface on the runtime's window (size, formats, FIFO), a swapchain whose red and blue frames are presented and shown in those colours, `VK_ERROR_OUT_OF_DATE_KHR` after a resize, and the version `PackageManager` reports |
 | `winapk-jvm-run <jni_guest.so> <classes>` | A real HotSpot JVM loads a guest library through the linker: its `JNI_OnLoad` registers a native through the guest `RegisterNatives`, another native is bound by name through the `NativeMethodBind` hook, both are called from Java and call back through the variadic bridge. Run with the x86_64 and the arm64 build of the library, and again on the staged `android-framework.jar` for libjnigraphics |
 | `test/java/android/net/HostNetworkTest.java` | Run by hand against the built jars (`MACAPK_LOG_LEVEL=7`, no natives): what `ConnectivityManager` makes of the host's default network (`MacApkHostNetwork.fromHost`: the transport for each adapter type, addresses with prefix lengths, DNS servers, no default route, junk in the answer) |
 | `test/java/android/webkit/SupportLibGlueTest.java` (CI) | androidx.webkit's `WEB_MESSAGE_LISTENER` and `DOCUMENT_START_SCRIPT` on the framework's glue (`MacApkSupportLib`), in `winapk-runtime --java-test`: found where androidx looks (`org.chromium.support_lib_glue.SupportLibReflectionUtil`) with both features; a listener's object and a start script in the injected scripts with their origin rules, `ScriptHandler.remove`; a message reaches the listener (data, no ports, source origin, main frame, a reply proxy that keeps its peer and answers into the sending document) only from an allowed origin; Android's rules (`*`, `*.` subdomains, ports) and the invalid ones refused. The page side needs WebView2 and is not run |
-| `test/java/FrameworkStubsTest.java` | Framework methods that were stubs (`test/apicheck/Completeness.java` lists them) against what Android's do: `AnimatorSet`'s interpolator, `View`'s clip bounds and the drawing cut to them. One check per stub given a body. Like `Camera2StillTest`, it runs in `winapk-runtime --data <scratch> --java-test "<build>\java\android-framework.jar;<classes>" <class>`: the framework's JVM with AOSP's graphics bound (which a plain JVM lacks, the framework having no graphics of its own) and AOSP's resources and views left off, so the framework as compiled brings Win.apk's own back, which these tests exercise |
+| `test/java/FrameworkStubsTest.java` | Framework methods that were stubs (`test/apicheck/Completeness.java` lists them) against what Android's do: `AnimatorSet`'s interpolator, `View`'s clip bounds and the drawing cut to them, `lockCanvas`'s canvas in its initial state. One check per stub given a body. Like `Camera2StillTest`, it runs in `winapk-runtime --data <scratch> --java-test "<build>\java\android-framework.jar;<classes>" <class>`: the framework's JVM with AOSP's graphics bound (which a plain JVM lacks, the framework having no graphics of its own) and AOSP's resources and views left off, so the framework as compiled brings Win.apk's own back, which these tests exercise |
 | `test/java/PosixFileAttributesTest.java` (CI) | java.nio's `posix` and `unix` views in `winapk-runtime --java-test` (the java.base overlay's `WinApkPosixFileAttributeView`): the default file system and the file's store list them, a file reads 0660 (0440 read-only) and a directory 0771 as the shim's `stat` gives them, `setPosixFilePermissions` and `setAttribute("posix:permissions"/"unix:mode")` set the read-only attribute by owner-write, a create's `posix:permissions` (`Files.createTempFile`'s, a 0444 file still written through its channel), the owner and group the app's uid (`Os.getuid()`, `u0_a<n>`) through `Files.getOwner` too, `Os.stat`'s mode, uid and inode agreeing, a read-only file deleted by `Files.delete` and `File.delete` and replaced by `Files.move`, `Files.copy` and `File.renameTo`; then zip4j 2.11.5 (CI fetches it from Maven Central, by SHA-256) extracting a zip whose entries were made on Unix with mode 0644, Sefaria's offline library (#228) |
 | `test/java/PbeProvidersTest.java` (CI) | The password-based crypto an app gets by name, in `winapk-runtime --java-test` (the preference is the host's, set straight after `JNI_CreateJavaVM`, which a plain JVM lacks): `PBEWithMD5AndDES` (Cipher, SecretKeyFactory) and the `PBEWithHmacSHA*` Macs from BC as on Android, with the ciphertexts and MAC AOSP 14's BC gives for 4-, 8- and 16-byte salts and a non-ASCII password; `getParameters()` null after a `PBEWithMD5AndDES` init with a password-only key, as on a device, the JDK's AlgorithmParameters of the name still decrypting, and a key carrying its salt giving it back; a SunJCE key or a `SecretKeySpec` with an 8-byte salt still working; `PBEWithSHA1AndDESede` left on SunJCE with its `getParameters()` round trip; AES, GCM, ChaCha20, HMAC, PBKDF2, SHA and TLS still on the JDK's providers |
 | `test/java/com/macapk/icu/IcuCalendarTest.java` | Run by hand against the built jars: `android.icu.util.Calendar` against the values Android 14's own ICU gives (week data per region, the weekend, the ICU-only fields and limits, set/clear, add/roll, `fieldDifference`, equality, `getInstance`'s class) |
@@ -363,7 +369,8 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `test/java/PermissionModelTest.java` | `SpecialAccessStore.GroupModel` against PermissionController's rules (grant, deny, deny twice, auto grant, background permissions, legacy targets, App info rows) |
 | `test/java/FileSeparatorRewriteTest.java` | Guest code reads Android's `/` from `File.separator` while the JDK's own classes keep the backslash |
 | `winapk-binder-test <classpath> com.macapk.loader.BinderTransportTest` | `host/binder_win.cpp` between real JVMs in three processes (`test/java/com/macapk/loader/BinderTransportTest.java`): transact, the OS calling pid and the receiver-derived uid, oneway order, a nested callback, binder identity both ways, a Messenger and its replyTo with the sender's uid in `Message.sendingUid` and a PendingIntent's creator uid, fds both ways, death notification; then the system broker's checks: a process that is no installed app, or that claims another package, is refused, android:exported, a service's android:permission (`RESOLVE_NO_PERMISSION`), `CHECK_PERMISSION`, a provider refused with AOSP's message, a URI grant refused and made, the package uid; then the launcher's package changes (`pkgevents` child from a copy in `inst\bin`, another copy as `inst\Win.apk.exe` running `--notify`, `winapk/package_events.h`): a package added while the broker runs is accepted on attach and a running app's dynamic receiver gets `PACKAGE_ADDED`, an update's `PACKAGE_ADDED` with `EXTRA_REPLACING`, `PACKAGE_REPLACED` and `MY_PACKAGE_REPLACED`, a removal's `PACKAGE_REMOVED` and `PACKAGE_FULLY_REMOVED`, `FLAG_RECEIVER_REGISTERED_ONLY` by the rules, a change from anyone but the launcher and an app's own `PACKAGE_ADDED` refused; then JobScheduler through the broker (`jobbroker`, `jobclient`, `jobhost` children): a job a process reported before it exited is held by the broker and, once due, handed (`JOB_RUN`) to the package's process, which the broker starts for it; then the account service's Google accounts (`accounts` child, its own GmsStore folder): an account signed in or out by another process after the service started is mirrored into or removed from the accounts table, asked or not, with the master token as password and `GoogleUserId` in its table sealed with DPAPI (`accounts_ce.dat`) and no master token in `gms_state.properties`, and a row it did not mirror stays |
-| `winapk-binder-test <classpath> FileShareDeleteTest` | java.io's opens as `host/java_io_open.cpp` binds them (`test/java/FileShareDeleteTest.java`, with the java.base overlay from `WINAPK_TEST_JAVA_BASE_PATCH`): a file renamed or deleted while a stream has it open, and renamed over a file a stream has open, as on Android; a directory renamed while a file under it is open, onto an empty directory and not onto one that is not empty, as `rename(2)` does (`WinNTFileSystem.renameDirectory`); append, truncate, the `FileNotFoundException` text and the rest as the JDK has them |
+| `winapk-binder-test <classpath> FileShareDeleteTest` | java.io's opens as `host/java_io_open.cpp` binds them (`test/java/FileShareDeleteTest.java`, with the java.base overlay from `WINAPK_TEST_JAVA_BASE_PATCH`): a file renamed or deleted while a stream has it open, and renamed over a file a stream has open, as on Android; a directory renamed while a file under it is open, onto an empty directory and not onto one that is not empty, as `rename(2)` does (`WinNTFileSystem.renameDirectory`); a file written anew after it was read through a mapping nobody holds any more (Windows does not truncate a mapped file: the open collects such buffers and tries again); append, truncate, the `FileNotFoundException` text and the rest as the JDK has them |
+| `test/ndklibs/build.sh <out>`, `test/ndklibs/run.sh <runtime> <apk> <out>` (CI) | An APK whose native code uses libbinder_ndk, libjnigraphics and libneuralnetworks as an app does: its binder called from Java and a Java binder called by it, exceptions and statuses both ways, every array read by the other side, a descriptor in a parcel, a binder of another process (an isolated service's) and the death of that process, a binder destroyed once Java lets go of it, a bitmap compressed and decoded, NNAPI's one device |
 | `test/aospgfx/run.sh <deps> <out>` (CI job "AOSP graphics") | AOSP 14's own `android.graphics` / `android.text` (android-all, API 34) drawing through Robolectric's native runtime (Skia raster, minikin, HarfBuzz, FreeType, ICU, libpng: `robolectric-nativeruntime.dll`) inside `winapk-runtime.exe --java-main` on the staged JRE, bound by `test/aospgfx/redirect_agent.c`: more than 600 natives bound, the four API 34 signature adapters; rects, a linear gradient, a stroked cubic, `"Hello Skia"` + Hebrew (a font for Hebrew in the fallback chain, both runs inked), a PNG decoded by libpng and drawn scaled, a `BitmapShader` circle, `saveLayerAlpha`, pixels checked; `StaticLayout` lays the mixed line out with the Hebrew run right to left; the picture written as PNG and read back pixel for pixel; then a 1080x2340 list frame timed (a `RESULT` line). Artifact `aosp-graphics`: `aospgfx.png`, `aospgfx-bench.png`, the logs. See [AOSP graphics](#aosp-graphics-milestone-1) |
 | `test/heif/run.sh <deps> <out>` (Linux, by hand; not in CI) | HEIF and AVIF through AOSP 14's `BitmapFactory` and `ImageDecoder` on the native runtime's `.so`, redirected to `HostImageDecode` as the build does, with libheif's `heif-convert` for WIC (`libheif-examples`, `libheif-plugin-libde265`, `libheif-plugin-dav1d`): the boxes (brand, `ispe`/`clap` size, `irot`), the turns and the sampling; a PNG still AOSP's own (and an app's mark and reset around a decode); a HEIC as bytes, a stream, bounds only (nothing decoded), sample size 2, `RGB_565`, density scaling, into an `inBitmap`, its `irot` 270 kept by `BitmapFactory` and turned upright by `ImageDecoder` (a buffer, a stream with a target size, a byte array cropped and post-processed), an AVIF; run three times: a decoder that turns by `irot`, one that does not, and none (null, `DecodeException`). Fixtures: 64x48 pictures made with `heif-enc` for the test |
 | Headless boot, install, class-data sharing, window boot, service host, GMS CLI, system broker (CI steps) | The staged runtime boots the F-Droid Sudoku APK headless (30 frames); `--install-only` writes its `icon.png` on AOSP's graphics; on the staged JRE, a first start (30 frames) records its classes and leaves no archive and no dump process behind (its dump ends with it), then an `--install-only` into the same data folder makes the archive beside its own work and waits for it (`the install's dump made the archive`), deleting the class list the dead start left, and the next start maps it (`class-data sharing ON`) and starts no dump, as does a `--gms status` after it (the same `framework-aosp-` archive); `--cds-prepare` into a fresh folder makes the archive and deletes a dead process's `.merged.classlist` and `.part`; the install writes the app's name from its resources, not its package; and in a window with a resize (`WINAPK_TEST_RESIZE=400x600`); started as a service host (`MACAPK_SERVICE_HOST=1`) and then opened, the open replaces the headless process and draws; `--gms selftest` and `--gms status` pass; the system broker (`--system`) starts serving; each of these logs `AOSP graphics: on` and the DLL loaded; `--verify-apk` answers 4 for a test-signed APK, 3 for an unsigned one and 1 for a file that is no app |
@@ -763,6 +770,15 @@ before these changes.
       and any `BitmapFactory` decode into an `inBitmap` (Options clears its
       gain map first). `MissingNatives` answers none (`nativeHasGainmap`
       false, `nativeExtractGainmap` null, `nativeSetGainmap` nothing).
+    - A Bitmap through a Parcel: hwui's host build has
+      `Bitmap_writeToParcel` and `Bitmap_createFromParcel` only throw
+      ("Cannot use parcels outside of Android"), so no bitmap crossed a
+      Parcel (the Maps SDK's `BitmapDescriptorFactory.fromBitmap`, every
+      marker's picture, died with it). `MissingNatives.nativeWriteToParcel`
+      writes the bitmap's mutability, config, size, density, alpha and
+      premultiplication, named color space and pixels (a HARDWARE bitmap as
+      ARGB_8888), and `nativeCreateFromParcel` (from `Bitmap$1`, the
+      `CREATOR`) makes it again; `windows/test/java/BitmapParcelTest.java`.
     - HEIF and AVIF pictures (a phone's photos): the library has no HEIF
       codec (a device's comes from its media stack), so AOSP's
       `BitmapFactory` gave null and `ImageDecoder` threw, where the Java2D
@@ -995,8 +1011,10 @@ before these changes.
   drawables and icon pixels.
 - Still to do (step 2's rest, then 3): `<animated-image>` (not on the
   probe or the sweeps, so unchecked); the present without the copy. `dalvik.system.VMRuntime.addressOf` is the framework's
-  (0): in the jar only `PathIterator` (API 34's `Path.getPathIterator`) uses
-  it, so the text classes do not need the test's direct-buffer kind. HWUI's
+  (0): in the jar only `PathIterator` (API 34's `Path.getPathIterator`) used
+  it, and is Win.apk's copy over native scratch memory
+  (`windows/java/aosp_gfx/android/graphics/PathIterator.java`), so the text
+  classes do not need the test's direct-buffer kind. HWUI's
   surface natives read `android.view.Surface.mNativeObject`, which Win.apk's
   `Surface` has not (bound against the stand-in, and not called: frames are
   software). Compose (`drawRenderNode` on a software canvas throws in AOSP)
@@ -1218,7 +1236,8 @@ to the Linux plain-JVM tests (`test/aospgfx`, `test/aospviews`,
   the windows' layers and the compositor (`layers.cpp`), Choreographer's vsync
   (`choreographer.cpp`), eventfd and epoll for libutils' `Looper`
   (`fd_emul.cpp`), the EGL blob cache (`blob_cache.cpp`), the stubs for what
-  has no Windows counterpart (`stubs.cpp`, `hwui_stubs.cpp`).
+  has no Windows counterpart (`stubs.cpp`, `hwui_stubs.cpp`), the NDK's
+  `AImageDecoder` and `AndroidBitmap_compress` (`ndk_graphics.cpp`).
   `scripts/build_aosp_gfx.sh` stages the DLL and ICU's data from
   `WINAPK_HWUI_DIR` (default `thirdparty/aosp-hwui/b`).
 - Run: `ThreadedRenderer` is on, as on a phone. Each window's `SurfaceControl`
@@ -1478,7 +1497,7 @@ Package job runs it on the stage and `Win.apk-Setup.exe` it just built
 | AOSP app layer (`lib\aosp-app.jar`; 1.6 MB before the platform classes apps extend, `PLATFORM_TAKE`) | 2.1 MB | 3 MB |
 | Java runtime (`jre\`) | 127.3 MB | 140 MB |
 | The arm64 translation's compiler (`clang\`) | 232.9 MB | 250 MB |
-| Win.apk itself (the rest, `bin\tools\` included) | 105.2 MB, about 81 MB without the API-36 table and the shadowed classes, about 74 MB without Java2D's graphics | 92 MB |
+| Win.apk itself (the rest, `bin\tools\` included) | 105.2 MB, about 81 MB without the API-36 table and the shadowed classes, about 74 MB without Java2D's graphics, 92 MB in December 2026 | 93 MB |
 | Installed, in all | 525.9 MB, about 516 MB now | 572 MB |
 | Installer | about 152 MB, about 142 MB now | 158 MB |
 
@@ -1709,8 +1728,8 @@ whatever is asked for. The files are for analysis only and are not committed.
 
 What the first pass (89 apps, 2026-11) left open: the NDK's `AMediaCodec`,
 `AMediaFormat` and `AMediaExtractor` (10 apps), `ASensorManager` (10) and
-`AHardwareBuffer` (mostly weak references); wide-character stdio (`swprintf`,
-`getwc`, in every statically linked libc++ but rarely called) and `<fenv.h>`;
+`AHardwareBuffer` (mostly weak references); the rest of wide-character
+stdio (`getwc`, in every statically linked libc++ but rarely called) and `<fenv.h>`;
 12 oversize methods in 8 apps the splitter cannot cut (a `synchronized` block from end to
 end: WhatsApp's `DeepLinkActivity.onCreate`; X's `Item$$serializer.deserialize`; two oversize
 `<clinit>`s, one of boxed `Long`s in Instagram, that `ClinitPrecompute` does not model); and, on the
@@ -1928,8 +1947,7 @@ every such change is listed here:
   `AppHost.jobBind`; `android/accounts/AccountManager.java` and
   `com/macapk/gms/MeasurementBrokerService.java` bind through
   `AppHost.bindServiceNow`; `android/net/VpnService.java`,
-  `android/speech/RecognitionService.java` and
-  `android/speech/tts/TextToSpeechService.java` answer `onBind` with null
+  `android/speech/RecognitionService.java` answer `onBind` with null
   where they called the base one (AOSP's is abstract).
 
 - Win.apk's Java2D graphics, deleted: upstream's `android.graphics` and the
@@ -1970,6 +1988,11 @@ every such change is listed here:
   `android/icu/text/MeasureFormat.java` and `android/icu/util/LocaleData.java`:
   comments only.
 
+- `runtime/java/android/os/Looper.java`: the main loop (`runRealMainLoopNative`) polls the thread's native
+  fds after every message, as `loop()` already did and as AOSP's `MessageQueue.next()` does. Before, it drained
+  the whole Java queue first, so a queue that never emptied starved them: soundcore's AI screen stayed white,
+  because its PAG animation decodes video on every main Choreographer frame, slower than a frame on a slow
+  machine, and Flutter's first-frame task on the main looper's timerfd never ran.
 - `runtime/java/android/os/BinderProxy.java`: `unlinkToDeath` answers as AOSP's
   `android_os_BinderProxy_unlinkToDeath`: true once the far process is dead (`DEAD_OBJECT`) or the link is
   removed, and `NoSuchElementException` only for a recipient never linked to a live binder (upstream threw on
@@ -2018,6 +2041,13 @@ every such change is listed here:
   both ways (`BROADCAST` carries them; `SCHEDULE_BROADCAST` names the sender,
   whose permissions the receiving process asks with `CHECK_PERMISSION`), and
   `RESOLVE_NO_PERMISSION` for a service the caller lacks the permission of.
+  A provider call from another process carries the caller's package, as
+  IContentProvider's AttributionSource does, and `RemoteProviders.Transport`
+  installs it with the caller's uid for the call
+  (`ContentProvider.macapkSetCallingAttributionSource`), so
+  `getCallingPackage` answers the calling app, not the provider's own
+  (Play services' module provider refused every app's module query as coming
+  from a package of another uid).
   `windows/java/aosp_app/.../ActiveBroadcasts.java` and
   `ActivityManagerService.java` keep a registered receiver's permission, pass a
   broadcast's, and answer `grantUriPermission`, `revokeUriPermission` and
@@ -2274,7 +2304,8 @@ every such change is listed here:
   walked every library's whole closure again (Microsoft Word: 1,647 loads for 63 libraries on the main
   thread, an ANR, issue #208).
 - `runtime/java/com/macapk/loader/AppClassLoader.java`: `findLibrary` asked by
-  app code (not by `System.loadLibrary` or the framework) answers as Android
+  app code (not by `System.loadLibrary` or the framework), its native code on a
+  thread with no Java frame included (Unity 6 with GameActivity), answers as Android
   does, `/data/app/.../lib/<isa>/lib<name>.so`, where upstream answers the
   translated library; `loadNativeOnDemand` loads that name through the same
   stub. Only where Pattern N is on. `preloadDependencies` walks a library's
@@ -2294,7 +2325,11 @@ every such change is listed here:
 - `runtime/java/dalvik/system/DexPathList.java`, `DexFile.java`,
   `BaseDexClassLoader.java`, `LazyDexSource.java`: AOSP's
   `DexPathList.makeInMemoryDexElements`, `Element` with its `DexFile`,
-  `dexElements` as AOSP's `Element[]`, and a loader's `findClass` asking the
+  `dexElements` as AOSP's `Element[]`, each element of a file with DEX code with
+  its `DexFile` and cookie (the app loader's are its installed APKs, by their
+  Android names, through `PathClassLoader.java` and `AppClassLoader.java`:
+  SecNeo's packer reads `base.apk`'s cookie through JNI, NIIMBOT, issue #433),
+  and a loader's `findClass` asking the
   elements put into it, as ART's `pathList.findClass`; a `DexFile` over
   `ByteBuffer`s reads them at its first class and converts class by class;
   `DexFile`'s `mCookie`, `mInternalCookie`, `mFileName`, `getClassNameList`
@@ -2308,6 +2343,13 @@ every such change is listed here:
   `startLeScan` / `stopLeScan` scan through the LE scanner, as in AOSP. Upstream later
   wrote a CoreBluetooth backend (`BluetoothBridge`, `BluetoothPeripheralBridge`)
   into the same classes; those files are synced but unused here.
+  `BluetoothAudioProfiles` (new), `BluetoothA2dp`, `BluetoothHeadset` and
+  `com.macapk.loader.HostBluetoothClassic.connectedAudio`: A2DP and HEADSET
+  report the headsets Windows has connected for audio
+  (`getProfileConnectionState`, `getProfileProxy`, `getActiveDevice`,
+  `BluetoothDevice.isConnected`) and send AOSP's connect/disconnect
+  broadcasts; upstream answered DISCONNECTED and delivered no proxy.
+  `windows/test/java/android/bluetooth/BluetoothAudioProfilesTest.java`.
 - `runtime/java/android/content/res/Resources.java`: `getIntArray` resolves the
   items of a typed `<array>` (for example a list of color references) instead
   of returning an empty array. Not Windows-specific; worth offering upstream.
@@ -2465,6 +2507,8 @@ every such change is listed here:
 - `runtime/java/android/security/keystore/AndroidKeyStoreKeyFactorySpi.java`:
   delegates to the other providers only, instead of recursing into itself
   until the stack overflows. Not Windows-specific.
+- `runtime/java/dalvik/system/VMRuntime.java`, `com/macapk/loader/NativeLinker.java`: `setTargetSdkVersion` also
+  gives the version to native code (`android_get_application_target_sdk_version`), as ART does; `AospApp.start` calls it.
 - `runtime/java/android/os/Build.java`, `dalvik/system/VMRuntime.java`,
   `com/macapk/loader/Boot.java` (`os.arch`), `InstalledSplits.java` and
   `MacApkPackageManager.java`: the device ABI is the host's, so x86_64 on
@@ -2563,16 +2607,10 @@ every such change is listed here:
   AOSP's does, not from inside the call; a null listener or a protocol other
   than `PROTOCOL_DNS_SD` is an `IllegalArgumentException`. Not
   Windows-specific.
-- `runtime/java/android/speech/tts/TextToSpeech.java` and
-  `android/media/midi/MidiManager.java`: a request that was accepted and
-  never answered now ends in the failure AOSP documents, after the call has
-  returned and with one log line. There is no speech engine, so an utterance
-  with an id reaches `UtteranceProgressListener.onError(id, ERROR_SYNTHESIS)`
-  (and the deprecated `OnUtteranceCompletedListener`) from a "TextToSpeech"
-  handler thread, where it was queued with `SUCCESS` and never heard of again;
-  `playSilentUtterance` needs no engine and reports `onStart`, then `onDone`
-  when its time is up. `MidiManager.openDevice` and `openBluetoothDevice`
-  report `onDeviceOpened(null)` on the caller's handler. Not Windows-specific.
+- `runtime/java/android/media/midi/MidiManager.java`: `openDevice` and
+  `openBluetoothDevice`, accepted and never answered before, end in the
+  failure AOSP documents: `onDeviceOpened(null)` on the caller's handler. Not
+  Windows-specific.
 - `runtime/java/com/macapk/loader/HostRadios.java` (new), with
   `android/net/wifi/WifiManager.java`, `WifiInfo.java`,
   `android/bluetooth/BluetoothAdapter.java`, `BluetoothDevice.java` and
@@ -2646,7 +2684,13 @@ every such change is listed here:
   WebView, the occluder rects sent to the engine add that window's bounds
   after the whole-view rect, so an engine that shows the page over the canvas
   (Windows) can keep the dialog visible. The union, which the Mac's hit test
-  uses, is unchanged. A JS bridge call is matched against the annotated
+  uses, is unchanged. The windows above are asked of `ViewHost.windowsAbove`
+  (AOSP's views: `AospWindows`, the compositor's order and the windows'
+  frames; the default, upstream's `WindowOverlayStack`), and asked again when
+  the WebView's window gains or loses focus, as it does when a dialog comes or
+  goes. The frame and the occluders are in screen pixels, the window's origin
+  added, so a WebView in a dialog's window is placed where that window is, not
+  at the activity window's origin. A JS bridge call is matched against the annotated
   methods themselves (`macapkBridgeExposes`), not their names, so an
   unannotated overload of an annotated method stays out of a page's reach, as
   in Chromium's `GinJavaBoundObject`. `EV_DOWNLOAD` (with
@@ -2683,8 +2727,12 @@ every such change is listed here:
   keeps upstream's privacy filter and walk cache for them and indexes at most
   10,000 files per folder, breadth first (`walkHostFolder`); no walk, size or
   delete follows a junction inside a folder; and `mapUserFolders` stays off when
-  the host maps, since it would merge a junction into itself. On the Mac nothing
-  changes.
+  the host maps, since it would merge a junction into itself. A folder or file
+  the user picks gets its `primary:<path>` document id through a junction too,
+  and the provider compares paths with Windows' `\` made `/` (`realPath`), so an
+  app can list, open and write in the folder it was given
+  (`windows/test/java/com/macapk/loader/PickedFolderTest.java`). On the Mac
+  nothing changes.
 - `runtime/java/com/macapk/loader/Manifest.java`: the components of installed
   feature splits (`isFeatureSplit="true"`) are merged into the package, as
   AOSP `parseSplitApplication` does. Chrome keeps its launcher alias and
@@ -2924,7 +2972,11 @@ every such change is listed here:
   sees its files by Android's names, not host paths, as on a device. The data
   directory is `/data/user/0/<package>` (`getDataDir`, `getFilesDir`,
   `getCacheDir`, `getDatabasePath`, `java.io.tmpdir`, `ApplicationInfo.dataDir`,
-  all derived from it), its device-protected sibling `/data/user_de/0/<package>`,
+  all derived from it), its device-protected sibling `/data/user_de/0/<package>`
+  (`ApplicationInfo.deviceProtectedDataDir`, where AOSP's `ContextImpl` puts a
+  device-protected context's files; a folder of its own, `android\data\user_de\0\<package>`,
+  which `Boot` makes at start as installd does, so code that keeps a copy in each
+  storage, as Play services' Chimera does with its module config, finds them apart),
   and primary shared storage `/storage/emulated/0`
   (`getExternalStorageDirectory`, and `getExternalFilesDir`/`getObbDir`/… built
   on it). The installed APKs too: `ApplicationInfo.sourceDir`, `publicSourceDir`,
@@ -2935,11 +2987,21 @@ every such change is listed here:
   `MacApkPackageManager.java`; Unity builds its data path from `sourceDir` and
   takes one that does not start with `/` for something else), and
   `windows/java/aosp_res`'s `NativeApkAssets` loads one table for an APK by
-  either name. `nativeLibraryDir` stays a host path on purpose: the class
-  loader knows a library by its host file (`AppClassLoader`: the stub per ELF,
-  `libraryOnSearchPath`'s check for the app's own lib dir), and a loader given
-  the Android name as its library path would make a second stub of the same
-  library (see `Application.macapkSetDataDir`). The host maps an Android path to the real
+  either name. An APK handed over as a file descriptor
+  (`ResourcesProvider.loadFromApk`/`loadFromTable`, `ApkAssets.loadFromFd`,
+  whole or between an offset and a length) is read as libandroidfw reads it,
+  without moving or closing the descriptor: its bytes are copied to a temporary
+  file, which the port opens as an APK (or a bare `resources.arsc` for a
+  table). Play services' modules add their APK's resources this way (Maps'
+  `MapsDynamite`); the descriptor was read as a table before, and the module's
+  drawables were not found (`windows/test/java/com/winapk/aospres/ApkAssetsFdTest.java`).
+  `nativeLibraryDir` is an Android path too, the app's own and another package's
+  (`/data/app/.../lib/<isa>`, the name `/proc/self/maps` has for the libraries;
+  GitHub #345): the class loader knows a library by its host file (a stub per
+  ELF), so `AppClassLoader.hostLibraryFile` turns a name in the install tree
+  back (`InstalledSplits.hostPath`) for `System.load` and for a dex loader's
+  library path, and no library gets a second stub. Test:
+  `windows/test/java/com/macapk/loader/InstalledPathsTest.java` (CI). The host maps an Android path to the real
   folder: `windows/src/bionic/paths.cpp` for native code (native code walks a
   path up to `/` and joins relative paths onto its working directory, so with
   `C:\...` it never reached `/` — Google Maps' recursive mkdir overflowed its
@@ -2972,6 +3034,12 @@ every such change is listed here:
   through `java.io.File` and `java.nio.file.Path`, and maps it to the host file
   it names for every call that reaches Win32 (`host0`, bound in
   `windows/host/java_io_open.cpp`). `file.separator` stays `\`.
+- `windows/java/java_base_patch/java/net/NetworkInterface.java` and
+  `jdk/internal/util/WinApkNet.java` (new): an interface has the name
+  `getifaddrs` gives it in the guest shim (`eth0`, `wlan0`, `lo`), as on
+  Android, not the JDK's `ethernet_32769`; one that is down, which the shim
+  does not list, keeps the JDK's. WebRTC drops a native interface that
+  `LinkProperties.getInterfaceName()` does not name (#431).
 - `windows/java/java_base_patch/sun/nio/fs/WinApkPosixFileAttributeView.java`
   (new), `WindowsFileSystemProvider.java`, `WindowsFileSystem.java`,
   `WindowsFileStore.java` (OpenJDK 21u's, with `// Win.apk` changes): the
@@ -3073,7 +3141,12 @@ every such change is listed here:
   attach. `com/google/android/gms/common/GooglePlayServicesUtilLight.java`:
   `isGooglePlayServicesAvailable(int, Context)`, the form R8 leaves when it
   reorders the parameters across an app's copy of play-services-basement
-  (eBay).
+  (eBay). `com/macapk/loader/AppClassLoader.java` (`oracleAnswersAppCopy`):
+  that class stands in for the app's own copy only when the copy declares no
+  non-private member ours lacks; an app whose R8 renamed the members gets its
+  own copy, as the rest of the GMS family (Baseus: its
+  GoogleApiAvailabilityLight read the version code as field `a`,
+  `NoSuchFieldError` at start; `GmsDeviceOracleTest`).
 - `runtime/java/com/macapk/dex/MethodSplitter.java` (`cloneableHandlers`),
   `Translator.java` (`emitHandlerClones`, `labelFor`): a handler copied into
   each part may hold a short forward branch to an instruction of its own
@@ -3111,7 +3184,12 @@ every such change is listed here:
   `<clinit>` loads the library that registers its natives by name; `FindClass`
   answered null, and `RegisterNatives(null)` took the JVM down at Booking's
   start (`windows/src/jni_bind.cpp` now throws `NoClassDefFoundError` for a
-  null class instead of passing it on).
+  null class instead of passing it on). `ActivityHost.java`, `Boot.java`:
+  the app's loader is known from when Boot builds it (it was only from just
+  before `Application.onCreate`), as an Android process's is from its start:
+  ITSME's packer loads such a library from its `attachBaseContext`, which
+  fell back to a plain `System.load` whose `JNI_OnLoad` found none of the
+  packer's classes, and the app ended before its first window (GitHub #359).
 - Framework members the most installed apps name and the tree did not have
   (`windows/test/apicheck/ApiCheck.java` over 86 apps from APKPure), each a
   `NoSuchMethodError`, `NoSuchFieldError` or `NoClassDefFoundError` where it
@@ -3129,6 +3207,12 @@ every such change is listed here:
   `android.graphics.pdf.PdfRenderer` exists and refuses a document with an
   `IOException` (there is no PDF engine yet), where 27 of the apps met a
   missing class.
+- `runtime/java/com/macapk/dex/Translator.java` (`emitBulkFill`): a
+  fill-array-data payload of 256 elements or more is copied from string
+  constants, not stored element by element. One long payload was over the JVM's
+  65535 bytes of code by itself, which neither `MethodOutliner` nor
+  `MethodSplitter` can cut (Yango's 28 KB `byte[]`, #440).
+  `windows/test/java/com/macapk/dex/LargeArrayDataTest.java` (CI).
 - `runtime/java/com/macapk/dex/Translator.java` (`F_NEW_INSTANCE`): the label
   of an eagerly emitted `new` is recorded as owned by the writer it is marked
   in, as `labelFor`'s labels are. Without that `ownerOf()` answered the main
@@ -3172,6 +3256,23 @@ every such change is listed here:
   class name: Appdome's `libloader.so` passed `java.base/java.lang.Thread` to
   `Class.forName` and the app (Clalit, #211) closed with `ClassNotFoundException`.
   The module and class loader are still reported by their own getters.
+- `windows/java/java_base_patch/java/lang/Runtime.java`: libcore's
+  `loadLibrary0(ClassLoader, String)`, which HotSpot's `Runtime` lacks (it has
+  `loadLibrary0(Class, String)`). Firebase Sessions calls it by reflection to
+  load DataStore's shared counter, and its `NoSuchMethodException` ended
+  ITSME's `FirebaseInitProvider` (#359). The library is the one the loader's
+  `findLibrary` names, loaded for the nearest caller that loader defined, as
+  `System.loadLibrary` from that class loads it; a loader with none of its
+  classes on the stack gets libcore's "couldn't find" `UnsatisfiedLinkError`.
+  `windows/test/java/RuntimeLoadLibraryTest.java` (CI's "Runtime.loadLibrary0
+  test" step, which also compares the overlay with the JDK's own file).
+- `runtime/java/com/android/org/conscrypt/OpenSSLX509Certificate.java`: the
+  platform's X.509 certificate class, which every device has on its boot class
+  path (AOSP's Conscrypt, relocated, as `SSLParametersImpl` beside it): a
+  certificate the JDK's X.509 factory parses, with Conscrypt's public
+  factories. ITSME's start loads it by name and reads its methods; its
+  `ClassNotFoundException` ended the app (#359). The platform's
+  `CertificateFactory` still makes the JDK's certificates.
 - `runtime/java/dalvik/system/VMDebug.java`: ART's debugging and profiling API,
   which native code reaches from JNI (`android.os.Debug` is its public face),
   answered as an app process with no debugger attached. Appdome's `libloader.so`
@@ -3513,6 +3614,16 @@ every such change is listed here:
   `WINAPK_VIEW_URL` leaves the link there and rings the app
   (`runtime_main.cpp`, `ring_host_url_intake`). Test:
   `windows/test/java/com/macapk/loader/AppLinksTest.java`.
+- `runtime/java/com/macapk/loader/HostUrlIntake.java`: an app's own URL schemes
+  (`com.example.app:/oauth2redirect`, a browser sign-in's way back) are
+  registered with Windows, where they were only with macOS (GitHub #373).
+  `registerWithWindows` at the start for the schemes of its BROWSABLE activities,
+  and `takeWithWindows` when the app opens the browser, for one it shares with
+  another app; the natives (`Cocoa_urlSchemeHandlers`, `Cocoa_setUrlSchemeDefault`)
+  write `Software\Classes\<scheme>` for the user
+  (`windows/include/winapk/url_schemes.h`), whose command is `Win.apk.exe --run
+  <apk> --view <url>`. Only for an app of the library, and never a scheme another
+  program has. Test: `winapk-host-url-test`.
 - `runtime/java/com/macapk/gms/NativeSignIn.java` and `GmsCli.java`: a
   sign-in window that ends without a token says why, as a code
   (`signInWindowError`, a native only Windows has: the WebView2 HRESULT, the
@@ -4099,6 +4210,22 @@ every such change is listed here:
   vendor's framework relies on it: Xiaomi's miuix (Mi Fitness) calls MIUI's `MenuBuilder()`, which AOSP's
   `MenuBuilder` does not have, and the welcome screen died with NoSuchMethodError. Test:
   `windows/test/java/com/macapk/dex/InitLibraryAncestorTest.java` (CI). Not Windows-specific.
+- `runtime/java/com/macapk/dex/InitRepointPlan.java` (`looksLikeMissingClassStub`): only a class whose
+  `<clinit>` never returns is R8's stand-in for a missing class. A class of the app's own of which R8 left
+  only a `<clinit>` (`kotlinx.coroutines.ExecutorCoroutineDispatcher` in AOSP 14's EasterEgg) was taken for
+  one, did not get back its deleted constructor, and its first subclass died with NoSuchMethodError. Test:
+  the same. Not Windows-specific.
+- `runtime/java/com/macapk/loader/Manifest.java`, `Boot.java`, `MacApkPackageManager.java`: an authority two
+  `<provider>`s of an app declare belongs to the first, and one left with none is no provider, as in AOSP's
+  `ComponentResolver.addProvidersLocked`. AOSP's Gallery2 gives its FileProvider and its GalleryProvider the
+  same one; the FileProvider was given the other's ProviderInfo, with no paths, and the app died at start
+  (#469). Not Windows-specific.
+- What AOSP's own apps call that the framework lacked (#469): `ContentResolver.getTypeInfo` answers from
+  AOSP's `MimeIconUtils` (it threw for every type), over AOSP's `MimeMap`, `getCache`/`putCache`, `ContentProviderClient.releaseQuietly` and `setDetectNotResponding`,
+  `ShortcutManager.getMaxShortcutCountForActivity`, `DocumentsContract.buildDocumentUriAsUser`,
+  `ContactsContract.Contacts.getLookupUri(ContentResolver, Uri)`, `PhoneNumberUtils.formatNumber(Editable,
+  int)`. `android.content.om` is AOSP's (`windows/scripts/aosp_app_take.sh`), with no `OverlayManager` handed
+  out. Not Windows-specific.
 - `runtime/java/com/macapk/loader/Boot.java` (`writeProcStatus`): the fixed
   part of `/proc/<pid>/status` (Name, Umask, State, the ids, Uid, Gid) beside
   `cmdline`; `windows/src/bionic/paths.cpp` adds VmSize, VmHWM, VmRSS and
@@ -4298,6 +4425,33 @@ every such change is listed here:
   `android/app/backup/BackupManager.java`: AOSP's members, each answering as AOSP does with no backup
   service (no transport, backup off, `requestRestore` -1): Play services' d2d `MigrateCleaner` died on
   `getCurrentTransport` and the device checkin it ran with never finished.
+  `android/location/LocationRequest.java`: AOSP's hidden `createFromDeprecatedProvider` (the provider picks
+  the deprecated quality), `setInterval`, `setHideFromAppOps`, `setLocationSettingsIgnored`, `setWorkSource`,
+  the builder's `setHiddenFromAppOps`, `setLocationSettingsIgnored`, `setLowPower`, `setWorkSource` and their
+  getters; `android/location/LocationManager.java`: the provider-less `requestLocationUpdates` (the provider
+  the request names), the extra location controller package, `getGnssBatchSize` (0: no GNSS chip) and
+  `setProviderEnabledForUser` (false, as AOSP since Android 11). Play services' fused provider died on them
+  on its `FlpThread`, and two such deaths in two minutes made the broker hold Play services as a bad
+  process, its device checkin with it.
+  `android/security/keystore/recovery/` (`RecoveryController`, `RecoverySession`, `KeyChainSnapshot`,
+  `KeyChainProtectionParams`, `KeyDerivationParams`, `WrappedApplicationKey`): the recoverable keystore,
+  `isRecoverableKeyStoreEnabled` as AOSP's (a secure lock screen) and every call to the service failing with
+  `InternalRecoveryServiceException`, as a failing service's calls do on a device (Win.apk has none); Play
+  services' Folsom module died on the missing class when it started.
+  Its location service and Nearby died the same way at every start, and with them the checkin, on system
+  members Win.apk lacked, each now answering as AOSP does on a device of this kind:
+  `android/app/BroadcastOptions.java` `setTemporaryAppWhitelistDuration`, `setDontSendToRestrictedApps`;
+  `android/bluetooth/BluetoothAdapter.java` `isBleScanAlwaysAvailable` (false), `isLeEnabled` (the radio's
+  state), `enableBLE`/`disableBLE` (false: Windows' radio is on or off as a whole);
+  `android/net/wifi/WifiManager.java` `getMaxSignalLevel`, `startScan(WorkSource)`;
+  `android/telephony/TelephonyManager.java` `getDataEnabled`; `android/os/UserManager.java` `isGuestUser`,
+  `isRestrictedProfile`, `removeUser`, `someUserHasAccount`, `getUserRestrictionSource`, the seed account;
+  `android/app/usage/UsageStatsManager.java` `getAppStandbyBucket(String)`;
+  `android/content/pm/PackageManager.java` `queryBroadcastReceiversAsUser`, `getApplicationInfoAsUser`;
+  `android/net/TrafficStats.java` `setThreadStatsTagBackup`/`Restore`;
+  `android/net/ConnectivityManager.java` `isTetheringSupported` (false). AOSP's `android.compat.Compatibility`
+  (in `aosp-resources.jar`) calls libcore's hidden `System.logW`, which `AospResRewrite` sends to `Compat`:
+  `SharedPreferences`' listeners died on it on the main thread.
   `android/content/ContentProvider.java`: AOSP's `getUriWithoutUserId` and `validateIncomingUri` (the
   slice provider checks each uri with them; `android/provider/DocumentsProvider.java`'s private copy of the
   latter is gone). `android/os/Bundle.java`: `setDefusable(Bundle, boolean)` (no effect outside the
@@ -4458,14 +4612,15 @@ every such change is listed here:
 - `runtime/java/com/macapk/loader/UserVerificationBridge.java`: `available()` asks the host (`nativeBound`)
   instead of answering false, so `BiometricManager`, `BiometricPrompt`, `KeyguardManager.isDeviceSecure`, the
   confirm-credential screen (`DeviceCredentialHandler.java`, its comment) and the Keystore's keys that need the
-  user reach Windows Hello (`windows/host/native_user_verification.cpp`; what its answers mean,
-  `windows/host/user_verification.h`, `winapk-user-verification-test`). Every prompt used to end in
+  user reach the PC's fingerprint reader (`windows/host/fingerprint.h`, asked by `Win.apk.exe fingerprint`) and
+  Windows Hello, the screen lock (`windows/host/native_user_verification.cpp`; what their answers mean,
+  `windows/host/user_verification.h`, `winapk-user-verification-test`). `onNativeFailed` tells the app of each
+  finger that did not match (`BiometricPrompt.java`: `onAuthenticationFailed`). Every prompt used to end in
   "Host user verification is not enabled in this runtime". `android/hardware/biometrics/BiometricManager.java`:
   `Strings`' labels are Android's ("Use biometrics", "Use screen lock") instead of upstream's Touch ID and Mac
   password. `android/security/keystore/AndroidKeyStoreAuthPolicy.java`: a key with
   `setInvalidatedByBiometricEnrollment` (Android's default) is made and the flag kept for `KeyInfo`, instead of
-  refused, which refused nearly every biometric key; no enrollment change invalidates it (the Hello PIN, needed
-  to enroll, passes the prompt anyway).
+  refused, which refused nearly every biometric key; no enrollment change invalidates it.
 - `runtime/java/android/bluetooth/BluetoothGatt.java`: one callback per read, notification and descriptor read,
   the API 33 one, as Android 13+ calls it (its default in `BluetoothGattCallback` reaches the deprecated one): an
   app that overrides only `onCharacteristicRead(gatt, c, status)` or `onCharacteristicChanged(gatt, c)` used to get
@@ -4492,6 +4647,63 @@ every such change is listed here:
   ask them when an app asks (`hostFeature`). With Windows' Smart Card service stopped (its usual state on a PC
   without a card reader) the NFC answer took 5 s, measured in a clean Windows Sandbox, and every app's start waited
   for it; `host/native_nfc.cpp` also asks `SCardAccessStartedEvent` first and treats a stopped service as no reader.
+- `runtime/java/android/view/SurfaceView.java`, `Surface.java`: every `lockCanvas` and `lockHardwareCanvas` gives a
+  canvas in its initial state, as AOSP's does (a canvas on the next buffer). It kept the last frame's matrix and clip,
+  so an app that scales its canvas once a frame (Pou, #429) shrank out of sight. `FrameworkStubsTest`.
+
+- `runtime/java/com/macapk/loader/NativeCocoa.java`: `setPointerIconType` and `setPointerIconBitmap`, an app's
+  `PointerIcon` as the window's cursor (`InputManagerService` in `windows/java/aosp_views`, #333).
+- `runtime/java/com/macapk/loader/HostWakeLocks.java` (new, over `windows/host/native_wake_locks.cpp`): wake locks and
+  `FLAG_KEEP_SCREEN_ON` reach Windows as the process's power request (`powercfg /requests`), #332.
+  `android/os/PowerManager.java`: a `WakeLock` keeps its level, tells the host when it is held, and is let go when it
+  is dropped while held (AOSP's `finalize`). `android/media/MediaPlayer.java`: `setWakeMode` and
+  `setScreenOnWhilePlaying` are AOSP's (both did nothing); `android/view/SurfaceView.java`: the holder's
+  `setKeepScreenOn` is the view's; `android/widget/VideoView.java` asks for the screen while it plays, as AOSP's.
+  `windows/test/java/com/macapk/loader/HostWakeLocksTest.java` (CI).
+- What Robolectric's tests of the framework found (#392, `windows/test/ctesque/`, `docs/research/core-compat.md`
+  section 10). None Windows-specific but the last:
+  - `android/util/Rational.java`, `android/text/SpannableString.java`, `SpannedString.java`,
+    `android/webkit/MimeTypeMap.java` and `libcore/content/type/MimeMap.java` are gone: AOSP's are taken
+    (`windows/scripts/aosp_app_take.sh`), with the platform's lists of types; `Boot.java` gives `MimeMap` its factory.
+  - `android/text/format/Time.java` formats as AOSP's `TimeFormatter`; `android/util/TimeFormatException.java`.
+  - `android/database/sqlite/` (`SQLiteStatement.java`, `SQLiteDatabase.java`, `SQLiteRawStatement.java`,
+    `SQLiteCursorImpl.java`), `com/macapk/loader/NativeSqlite.java`, `runtime/src/native_sqlite.cpp`: an SQLite error
+    is the exception and the message AOSP's `throw_sqlite3_exception` makes; a query that fails midway throws instead
+    of ending its results; `REGEXP` works. SQLite is built with Android's options (`windows/CMakeLists.txt`).
+  - `android/view/MotionEvent.java`: no window offset for a joystick, a touchpad or a relative mouse, a second
+    `recycle()` throws, a parcel's counts are checked; `KeyCharacterMap.java`: `getEvents`.
+  - `android/content/ContentResolver.java`: `openInputStream`, `openOutputStream` and `open*AssetFileDescriptor` throw
+    `FileNotFoundException` for an address no provider serves, where they gave null, and open `android.resource:`.
+  - `android/webkit/CookieManager.java`: a cookie with no `=` has no name.
+  - `com/macapk/loader/MacApkPackageManager.java`: `ApplicationInfo.enabled` follows
+    `setApplicationEnabledSetting`; a package's empty component lists are null.
+  - `windows/host/sqlite_paths.cpp`: a database is opened so that it can be deleted while open, as on Android.
+
+- Text to speech. `android.speech.tts` is AOSP's whole package now (`lib/aosp-app.jar`, `aosp_app_take.sh`; Win.apk's
+  own, silent, is deleted), its engine Windows' voices:
+  - `runtime/java/com/macapk/loader/HostSpeechService.java` (new, a `TextToSpeechService` of `com.macapk.host`) and
+    `HostSpeech.java`, its natives: `windows/host/speech.cpp` over `Windows.Media.SpeechSynthesis`, with the rate, the
+    pitch and the words' places (`onRangeStart`). `com/macapk/loader/MacApkPackageManager.java` resolves the engine for
+    `TTS_SERVICE`; `ActivityHost.java` answers `ACTION_CHECK_TTS_DATA` with the voices and opens Windows' Speech page
+    for `TTS_SETTINGS` and `INSTALL_TTS_DATA`.
+  - `ITextToSpeechManager` in the process (`windows/java/aosp_app/com/winapk/aospapp/TextToSpeechManagerService.java`)
+    binds the engine for `TextToSpeech`, as the system server's does; an app's own engine the same way.
+  - `android/os/Binder.java`: `allowBlocking`; `android/media/AudioFormat.java`: `getBytesPerSample`, both of which
+    AOSP's service calls.
+
+- App shortcuts, requests with a `PendingIntent`, trigger sensors. AOSP's `ShortcutManager`, `ShortcutInfo`,
+  `Capability` and `CapabilityParams` (`lib/aosp-app.jar`, `aosp_app_take.sh`; Win.apk's own, which had no shortcuts,
+  are deleted) over `windows/java/aosp_app/com/winapk/aospapp/ShortcutService.java`:
+  - `runtime/java/com/macapk/loader/NdkBinder.java` (new): a libbinder_ndk binder as Java's `Binder`, and what native
+    code asks of a Java one (`windows/host/ndk_binder.cpp`).
+  - `runtime/java/com/macapk/loader/ShortcutStore.java` (new): the declared shortcuts (AOSP's `ShortcutParser`), the
+    published ones kept in `apps\<name>\shortcuts.parcel`, and the jump list (`windows/host/native_shortcuts.cpp`);
+    `HostUrlIntake.java` starts the intents of a `winapk-shortcut:` link, `Boot.java` hands it the app's resources,
+    `android/content/Context.java` makes the manager.
+  - `android/os/Bundle.java`: `Bundle(PersistableBundle)` copies the entries (it gave an empty bundle).
+  - `android/net/ConnectivityManager.java`: `requestNetwork` and `registerNetworkCallback` with a `PendingIntent` send
+    it when a network is there, with `EXTRA_NETWORK` and `EXTRA_NETWORK_REQUEST`; `NetworkRequest.java` is Parcelable.
+  - `android/hardware/SensorManager.java`: `requestTriggerSensor` refuses what is no one-shot sensor, as AOSP's does.
 
 ## License
 

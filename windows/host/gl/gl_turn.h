@@ -51,7 +51,8 @@ private:
 using GlMakeCurrentFn = EGLBoolean(EGLAPIENTRY*)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
 
 // eglMakeCurrent through `fn`, in turn: remembers what this thread made current, and that the
-// display's renderer now holds `ctx`'s state.
+// display's renderer now holds `ctx`'s state. Of what the thread has current already, which ANGLE
+// takes for nothing to do, it is made current again when another took the display since.
 EGLBoolean gl_turn_make_current(GlMakeCurrentFn fn, EGLDisplay dpy, EGLSurface draw, EGLSurface read,
                                 EGLContext ctx);
 

@@ -289,6 +289,20 @@ public final class AospWindows {
             System.err.println(TAG + "FLAG_SECURE not mirrored on the host window: " + t);
         }
     }
+
+    /** FLAG_KEEP_SCREEN_ON (RootWindowContainer's mHoldScreenWindow): while a shown window of the app has it,
+     *  the PC's display stays on. ViewRootImpl sets the flag for a view's setKeepScreenOn too. */
+    static synchronized void keepScreenOnChanged() {
+        boolean on = false;
+        for (Win w : sWindows.values()) {
+            if (w.visible && w.attrs != null
+                    && (w.attrs.flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) {
+                on = true;
+                break;
+            }
+        }
+        com.macapk.loader.HostWakeLocks.windowKeepsScreenOn(on);
+    }
     static final Map<android.os.IBinder, Win> sWindows = new ConcurrentHashMap<>();
 
     /** The windows a screen reader reads (com.macapk.loader.HostAccessibility), bottom to top as
@@ -305,6 +319,37 @@ public final class AospWindows {
                 .thenComparingLong(e -> ((Win) e[0]).added));
         java.util.List<android.view.View> out = new java.util.ArrayList<>(shown.size());
         for (Object[] e : shown) out.add((android.view.View) e[1]);
+        return out;
+    }
+
+    /** ViewHost.windowsAbove: the shown windows the compositor stacks above the window of `root`,
+     *  bottom to top, as flags and frame (display pixels). A WebView's page is a host child window
+     *  over the app's, so the windows over the WebView's own must cut it, as their layers cover the
+     *  page's on a device. Main thread. */
+    static int[] windowsAbove(android.view.View root) {
+        android.os.IBinder mineToken = root != null ? root.getWindowToken() : null;
+        Win mine = mineToken != null ? sWindows.get(mineToken) : null;
+        java.util.List<Win> shown = new java.util.ArrayList<>();
+        for (Win w : sWindows.values()) {
+            if (w.visible && w.attrs != null) shown.add(w);
+        }
+        java.util.Comparator<Win> order = java.util.Comparator.comparingInt((Win w) -> Compositor.band(w.attrs.type))
+                .thenComparingLong(w -> w.added);
+        shown.sort(order);
+        java.util.List<Win> above = new java.util.ArrayList<>();
+        for (Win w : shown) {
+            if (mine == null || (w != mine && order.compare(w, mine) > 0)) above.add(w);
+        }
+        if (mine == null) above.clear();  // a window this manager does not know: nothing is known above it
+        int[] out = new int[above.size() * 5];
+        for (int i = 0; i < above.size(); i++) {
+            Win w = above.get(i);
+            out[i * 5] = w.attrs.flags;
+            out[i * 5 + 1] = w.frame.left;
+            out[i * 5 + 2] = w.frame.top;
+            out[i * 5 + 3] = w.frame.right;
+            out[i * 5 + 4] = w.frame.bottom;
+        }
         return out;
     }
 
@@ -349,7 +394,7 @@ public final class AospWindows {
                 });
             }
             insetsChanged();
-            fillInsets(outInsetsState);
+            fillInsets(outInsetsState, w);
             if (outAttachedFrame != null) outAttachedFrame.set(0, 0, -1, -1);  // not valid: no parent frame
             if (outSizeCompatScale != null && outSizeCompatScale.length > 0) outSizeCompatScale[0] = 1f;
             // The app is visible (WindowManagerService: its activity token is), so ViewRootImpl
@@ -372,6 +417,7 @@ public final class AospWindows {
             System.err.println(TAG + "window removed: " + w.attrs.getTitle());
             if (w.surface != null) { Compositor.detach(w); w.surface.release(); }
             secureChanged();
+            keepScreenOnChanged();
             // What was under it shows again.
             main().post(() -> { insetsChanged(); Compositor.compose(); });
         }
@@ -413,7 +459,7 @@ public final class AospWindows {
             w.seq = seq;
             insetsChanged();
             InsetsState state = new InsetsState();
-            fillInsets(state);
+            fillInsets(state, w);
             Rect bounds = new Rect(0, 0, widthPx(), heightPx());
             ClientWindowFrames frames = outFrames != null ? outFrames : new ClientWindowFrames();
             // WindowManagerService lays a window out with WindowLayout, the client's own class.
@@ -435,6 +481,7 @@ public final class AospWindows {
             boolean wasVisible = w.visible;
             w.visible = viewVisibility == android.view.View.VISIBLE;
             secureChanged();
+            keepScreenOnChanged();
             if (w.visible && (outSurfaceControl != null || w.surface != null)) {
                 // The layer's size: WindowLayout.computeSurfaceSize, the frame and the surface insets
                 // (a floating window's room for its shadow).
@@ -482,6 +529,11 @@ public final class AospWindows {
         public void updateRequestedVisibleTypes(IWindow window, int requestedVisibleTypes) {
             Win w = sWindows.get(window.asBinder());
             if (w == null) return;
+            int ime = android.view.WindowInsets.Type.ime();
+            // The window that had the keyboard asks for it no more (WindowInsetsController.hide(ime())).
+            if ((w.requestedVisibleTypes & ime) != 0 && (requestedVisibleTypes & ime) == 0) {
+                main().post(OnScreenKeyboard::hide);
+            }
             w.requestedVisibleTypes = requestedVisibleTypes;
             insetsChanged();
         }
@@ -597,13 +649,19 @@ public final class AospWindows {
         return cfg;
     }
 
-    /** The display's frame and the system bars on it (Bars: none unless Win.apk paints them,
-     *  MACAPK_SYSTEM_BARS=1); no IME yet (V2). */
-    static void fillInsets(InsetsState state) {
+    /** The display's frame, the system bars on it (Bars: none) and the on-screen keyboard over it, for
+     *  the windows under the keyboard's (InsetsPolicy: not its own, nor those above it). */
+    static void fillInsets(InsetsState state, Win w) {
         if (state == null) return;
         Rect display = new Rect(0, 0, widthPx(), heightPx());
         state.setDisplayFrame(display);
         Bars.addSources(state);
+        if (OnScreenKeyboard.ENABLED && (w == null || w.attrs == null || Compositor.band(w.attrs.type) < 2)) {
+            android.view.InsetsSource ime = state.getOrCreateSource(android.view.InsetsSource.ID_IME,
+                    android.view.WindowInsets.Type.ime());
+            ime.setFrame(OnScreenKeyboard.frame());
+            ime.setVisible(OnScreenKeyboard.shown());
+        }
     }
 
     /** A window came, went or changed what it asks of the bars: when the bars' state is now
@@ -612,9 +670,13 @@ public final class AospWindows {
     static void insetsChanged() {
         if (!Bars.update()) return;
         configurationChanged();
+        sendInsets();
+    }
+
+    static void sendInsets() {
         for (Win w : sWindows.values()) {
             InsetsState state = new InsetsState();
-            fillInsets(state);
+            fillInsets(state, w);
             try {
                 w.window.insetsControlChanged(state, new InsetsSourceControl[0]);
             } catch (Throwable t) {
@@ -712,11 +774,12 @@ public final class AospWindows {
         sHeightPx = h;
         sDensityDpi = dpi;
         configurationChanged();
+        if (OnScreenKeyboard.shown()) main().post(OnScreenKeyboard::displayChanged);
         for (Win win : sWindows.values()) {
             try {
                 ClientWindowFrames frames = new ClientWindowFrames();
                 InsetsState state = new InsetsState();
-                fillInsets(state);
+                fillInsets(state, win);
                 Rect bounds = new Rect(0, 0, w, h);
                 new WindowLayout().computeFrames(win.attrs, state, bounds, bounds,
                         android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN,

@@ -460,7 +460,50 @@ public final class Boot {
         // launcher then found a link where the new label.txt should be, the update
         // counted as failed, and the Play Store was gone from the library.
         "label.txt", "package.txt", "icon.png.previous", "classes.jar.tmp",
-        "AndroidManifest.txt", "aot-guard.txt", "notifications");
+        "AndroidManifest.txt", "aot-guard.txt", "notifications",
+        // The app's run files the system keeps for it (RUN_FILES below).
+        "task-state.parcel", "task-state.parcel.part", "applinks.txt", "applinks.txt.tmp",
+        "host-urls", "last-crash");
+
+    /** Run files Win.apk keeps in the code dir, which older builds took for the app's: the
+     *  migration below moved them to the data dir and left a link, and ensureCodeDirLinks made
+     *  the link again at every start. The task kept across the process's end
+     *  (SavedTask, AppHost.Start.savedTask) was then written through the link while the window's
+     *  close deleted only the link, so every start restored the task of the day it moved (soundcore
+     *  came back on its login screen alone, where its Skip has nothing to close). */
+    static final java.util.Set<String> RUN_FILES = java.util.Set.of(
+        "task-state.parcel", "task-state.parcel.part", "applinks.txt", "applinks.txt.tmp",
+        "host-urls", "last-crash");
+
+    /** Undo what older builds did to RUN_FILES: drop the code dir's link, and delete the data dir's
+     *  copy it led to, which is stale. A copy no link leads to is deleted only for the task, a name
+     *  only Win.apk writes, sealed for the user. Never throws. */
+    static void repairRunFilesMovedToDataDir(File codeDir, File dataDir) {
+        if (codeDir == null || dataDir == null || codeDir.equals(dataDir)) return;
+        int fixed = 0;
+        for (String name : RUN_FILES) {
+            java.nio.file.Path at = new File(codeDir, name).toPath();
+            java.nio.file.Path moved = new File(dataDir, name).toPath();
+            try {
+                boolean linked = java.nio.file.Files.isSymbolicLink(at);
+                if (linked) {
+                    java.nio.file.Files.delete(at);
+                    fixed++;
+                }
+                if ((linked || name.startsWith("task-state.parcel"))
+                        && java.nio.file.Files.exists(moved, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    deleteTree(moved.toFile());
+                    fixed++;
+                }
+            } catch (Throwable t) {
+                NativeLog.w(TAG, "run files: could not repair " + name + ": " + t);
+            }
+        }
+        if (fixed > 0) {
+            NativeLog.i(TAG, "run files: removed " + fixed + " link(s) and moved copies of Win.apk's "
+                + "run files (an older build took them for the app's)");
+        }
+    }
 
     static boolean isCodeDirArtifact(String name) {
         return CODE_DIR_OURS.contains(name) || name.startsWith(".macapk");
@@ -1056,6 +1099,8 @@ public final class Boot {
         // classesN.dex, so "capable" is the true answer. The JDK reads its own
         // version from VersionProps / java.version, never from this property.
         System.setProperty("java.vm.version", HttpAgent.ART_VM_VERSION);
+        // RuntimeInit.preForkInit's: the platform's MIME types, for libcore and MimeTypeMap.
+        libcore.content.type.MimeMap.setDefaultSupplier(android.content.type.DefaultMimeMapFactory::create);
         // AOSP RuntimeInit.commonInit sets the default HTTP User-Agent here.
         HttpAgent.install();
         // java.time's zone rules are the platform's alone, as on Android: an
@@ -1204,6 +1249,7 @@ public final class Boot {
                                         stubLibrary, new File(appDir),
                                         translator, apkPath);
             Thread.currentThread().setContextClassLoader(appCl);
+            ActivityHost.appClassLoaderBuilt(appCl);
 
             // v1.0.173: eagerly create the HotSpot ClassLoaderData (and its
             // unnamed java.lang.Module) for the AppClassLoader and the system
@@ -1565,6 +1611,9 @@ public final class Boot {
         File appDataDir = winApkAppDataDir(manifest.packageName, persistentDataDir);
         File filesDir = new File(appDataDir, "files"); filesDir.mkdirs();
         File cacheDir = new File(appDataDir, "cache"); cacheDir.mkdirs();
+        // Its device-protected storage, /data/user_de/0/<package>, which installd makes beside
+        // the credential-protected one: ContextImpl makes the folders in it but not it.
+        new File(androidRoot, "data/user_de/0/" + manifest.packageName).mkdirs();
         NativeLog.i(TAG, "data dir: " + persistentDataDir.getAbsolutePath()
                 + (appDataDir != persistentDataDir ? " (the app sees " + appDataDir.getPath() + ")" : ""));
         // v1.0.1641: ApplicationInfo.dataDir now names THIS directory (AOSP:
@@ -1575,6 +1624,7 @@ public final class Boot {
         // lib-main/lib-compressed, crash logs -- wrote into a directory an update
         // or reinstall replaces. Move what apps already wrote there home, once,
         // before any app code (or SoLoader lookup below) runs.
+        repairRunFilesMovedToDataDir(new File(appDir), persistentDataDir);
         migrateAppDataOutOfCodeDir(new File(appDir), persistentDataDir);
         ensureCodeDirLinks(new File(appDir), persistentDataDir);
         if (appCl instanceof AppClassLoader aclData) aclData.macapkSetDataDir(persistentDataDir);
@@ -1909,7 +1959,7 @@ public final class Boot {
     private static void startOnAospActivityThread(com.macapk.loader.app.AppHost appHost, Manifest manifest,
             ClassLoader appCl, String apkPath, String appDir, File appDataDir, Resources resources,
             java.util.concurrent.SynchronousQueue<Runnable> activityTask) {
-        java.util.Map<String, Manifest.ProviderEntry> providerMap = new java.util.HashMap<>();
+        java.util.Map<String, Manifest.ProviderEntry> providerMap = new java.util.LinkedHashMap<>();
         for (Manifest.ProviderEntry p : manifest.providers) providerMap.put(p.name, p);
         File nativeLibDir = resolveNativeLibraryDir(apkPath, appDir);
         MacApkPackageManager pm = new MacApkPackageManager(manifest.packageName, apkPath, appDir,
@@ -1974,6 +2024,7 @@ public final class Boot {
             NativeLog.w(TAG, "another app's start waiting at start was unreadable (" + t + "); launching normally");
         }
         try {
+            ShortcutStore.setBootResources(resources);
             Intent url = HostUrlIntake.bootTakeRoot(manifest.packageName, pm);
             if (first == null && url != null) {
                 first = url;
@@ -2014,11 +2065,16 @@ public final class Boot {
                 NativeLog.w(TAG, "post-attachBaseContext superpack exposure skipped: " + t);
             }
             ActivityHost.init(application, appCl);
+            // The system is there before the app's providers run, as on a device: its providers,
+            // and the broker the package manager asks about other packages through (Play
+            // services' DynamiteModule asks once per process, often from a provider such as
+            // FirebaseInitProvider, and keeps a "no" for the whole run).
+            installSystemProviders(application);
+            SystemClient.attach(application, manifest.packageName);
         };
         start.beforeApplicationOnCreate = application -> {
-            installSystemProviders(application);
             startPushChannel(application, manifest);
-            SystemClient.attach(application, manifest.packageName);
+            SystemClient.bound();
         };
         start.taskEmpty = () -> {
             NativeLog.i(TAG, "task is empty (last activity finished) -> hiding the app; the launcher activity"

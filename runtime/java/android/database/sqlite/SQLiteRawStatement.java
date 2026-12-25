@@ -98,8 +98,7 @@ public final class SQLiteRawStatement implements Closeable {
         }
         final long stmt = NativeSqlite.nativePrepare(dbHandle, sql);
         if (stmt == 0) {
-            throw new SQLiteException("error preparing statement: "
-                    + NativeSqlite.nativeLastExecError() + " [" + sql + "]");
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         mStatement = stmt;
         mParameterCount = probeParameterCount(stmt);
@@ -299,7 +298,7 @@ public final class SQLiteRawStatement implements Closeable {
             case SQLITE_BUSY:
                 throw new SQLiteDatabaseLockedException("database " + mDatabase + " busy");
             case SQLITE_LOCKED:
-                throw new SQLiteDatabaseLockedException("database " + mDatabase + " locked");
+                throw new SQLiteTableLockedException("database " + mDatabase + " locked");
             default:
                 throw new SQLiteException("error " + err + ": "
                         + NativeSqlite.nativeErrmsg(mDatabase.macapkDbHandle())

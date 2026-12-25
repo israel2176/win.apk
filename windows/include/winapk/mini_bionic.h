@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace winapk {
@@ -56,6 +57,11 @@ int open_proc_auxv(bool arm64);
 // is the caller's comparator, callable as a System V function.
 using FtsStatFill = void (*)(const void* x86_64_stat, void* out);
 void* fts_open_with_stat(char* const* argv, int options, void* compar, FtsStatFill fill);
+// ftw (`nftw_fn` null) and nftw for the same caller; the callback is callable as a System V function.
+int ftw_with_stat(const char* path, void* ftw_fn, void* nftw_fn, int nfds, int flags, FtsStatFill fill);
+// glob for it: `result` is a glob_t whose functions are callable as System V ones, and `mode_at` where
+// its struct stat keeps st_mode.
+int glob_with_stat(const char* pattern, int flags, void* errfunc, void* result, size_t mode_at);
 
 // The guest's system properties (__system_property_get). The Java framework
 // pushes its values here (NativeCocoa.setSystemProperty); null erases.
@@ -102,6 +108,10 @@ void set_app_code(const char* base_apk);
 // The host file an Android path names (host_path), for the runtime's own
 // natives (java.io, java.nio); a host path comes back as it is.
 std::wstring android_host_path(const char* path);
+
+// The network interfaces as getifaddrs names them to a guest (lo, eth0, wlan0), by Windows' interface
+// index, IPv4's and IPv6's: java.net.NetworkInterface takes the same names (src/bionic/socket.cpp).
+std::vector<std::pair<unsigned, std::string>> guest_interface_names();
 // The Android name of a file as a listing of its host directory names it: an
 // Android name's characters that Windows forbids (< > : " | ? *, control
 // characters, a final dot or space) are stored as U+F000 + the character
@@ -130,6 +140,10 @@ struct GuestThread {
     const void* start;
 };
 size_t guest_threads(GuestThread* out, size_t max);
+
+// The calling thread's record, pthread_self's answer, which begins as Bionic's pthread_internal_t does
+// (the process's thread list, then the tid): what TLS_SLOT_THREAD_ID holds for arm64 code.
+void* bionic_thread_self();
 
 // set_tid_address(2) for the calling thread: when it ends, 0 is written to `clear_child_tid` and one
 // futex waiter on it woken, as the kernel does (null: nothing). Returns the caller's tid. The raw

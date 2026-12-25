@@ -30,6 +30,15 @@ public final class ActivityHost {
         appCl = cl;
     }
 
+    /** Win.apk: the app's class loader as soon as Boot has built it. On Android the process's
+     *  loader is the app's from its start, before the Application exists: a packer that loads a
+     *  library from its attachBaseContext (ITSME's, from a class of a loader of its own) must
+     *  find it here, or MacApkNativeLoad falls back to a plain System.load whose JNI_OnLoad
+     *  finds none of that loader's classes (GitHub #359). */
+    public static void appClassLoaderBuilt(ClassLoader cl) {
+        appCl = cl;
+    }
+
     /** v1.0.572: the APK's class loader, for the shim's JNI FindClass
      *  fallback. On Android an app process's "system class loader" IS the
      *  app's PathClassLoader, so native FindClass from ANY thread (even an
@@ -519,6 +528,7 @@ public final class ActivityHost {
         if (act.kind == HostAction.Kind.IMAGE_CAPTURE) {
             return CameraCaptureHandler.handle(intent, real, hostCover(true));
         }
+        if (act.kind == HostAction.Kind.CHECK_TTS_DATA) return HostSpeechService.handleDataCheck(intent);
         // SHARE_TEXT's payload lives in the EXTRAS, which the predicate is not
         // allowed to read (see hostActionFor). Compose it HERE, where the
         // intent is being performed and is fully populated.
@@ -673,6 +683,9 @@ public final class ActivityHost {
              *  CameraCaptureHandler shows the host's camera screen and writes the
              *  picture to EXTRA_OUTPUT. MACAPK_IMAGE_CAPTURE. */
             IMAGE_CAPTURE,
+            /** The speech engine's data check (TextToSpeech.Engine.ACTION_CHECK_TTS_DATA):
+             *  HostSpeechService answers with the voices there are. */
+            CHECK_TTS_DATA,
             /** Real macOS password verification for Android Keyguard's
              * confirm-device-credential activity. */
             DEVICE_CREDENTIAL
@@ -733,6 +746,9 @@ public final class ActivityHost {
         return hostActionForDirect(unwrapChooser(intent));
     }
 
+    /** Windows' Wi-Fi settings page (Settings' ACTION_WIFI_SETTINGS); none on the Mac. */
+    static final String WIFI_SETTINGS_PAGE = HostAppSupport.windowsHost() ? "ms-settings:network-wifi" : null;
+
     /** hostActionFor for an intent that is NOT a chooser wrapper (unwrapChooser
      *  asks this about each candidate, so it must not unwrap again). */
     private static HostAction hostActionForDirect(Intent intent) {
@@ -768,6 +784,20 @@ public final class ActivityHost {
         if (android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS.equals(action)) {
             String settings = LocationBridge.hostSettingsUrl();
             if (settings != null) return new HostAction(HostAction.Kind.OPEN_URL, settings);
+        }
+        // Settings' Wi-Fi screen (a device-setup flow's "change the network"):
+        // Windows' own Wi-Fi page. A phone always has an activity for it;
+        // without one startActivity threw ActivityNotFoundException and
+        // Dreamehome's router-password screen died on the click (#409).
+        if (WIFI_SETTINGS_PAGE != null
+                && android.provider.Settings.ACTION_WIFI_SETTINGS.equals(action)) {
+            return new HostAction(HostAction.Kind.OPEN_URL, WIFI_SETTINGS_PAGE);
+        }
+        // Settings' text to speech screen, and an engine's own for more voices (HostSpeechService):
+        // Windows' Speech page, where its voices are chosen and added.
+        if (HostAppSupport.windowsHost() && ("com.android.settings.TTS_SETTINGS".equals(action)
+                || android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA.equals(action))) {
+            return new HostAction(HostAction.Kind.OPEN_URL, "ms-settings:speech");
         }
         // The package installer's surface. On a device these resolve to the
         // platform packageinstaller app (android-9.0.0_r1 packages/apps/
@@ -822,6 +852,9 @@ public final class ActivityHost {
         }
         if (CameraCaptureHandler.isCaptureIntent(intent)) {
             return new HostAction(HostAction.Kind.IMAGE_CAPTURE, null);
+        }
+        if (HostSpeechService.isDataCheck(intent)) {
+            return new HostAction(HostAction.Kind.CHECK_TTS_DATA, null);
         }
         return null;
     }

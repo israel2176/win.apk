@@ -25,6 +25,8 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <windows.h>
@@ -253,6 +255,22 @@ void add(Stats& to, const Stats& s) {
 // The stack size the thread's creator asked for (set_stack_request), read
 // when the thread first enters guest code.
 thread_local size_t t_stack_request = 0;
+thread_local uint8_t* t_made_stack = nullptr;  // the stack its creator made (make_stack), until then
+
+size_t guest_stack_size(size_t request) {
+    return std::max(kGuestStack, std::min(kMaxGuestStack, (request + 0xffff) & ~size_t{0xffff}));
+}
+
+// The guard, then guest_stack_size(request) bytes of stack; null when there is no memory for it.
+uint8_t* new_guest_stack(size_t request) {
+    const size_t size = guest_stack_size(request);
+    auto* stack = static_cast<uint8_t*>(VirtualAlloc(nullptr, kStackGuard + size, MEM_RESERVE, PAGE_NOACCESS));
+    if (stack && !VirtualAlloc(stack + kStackGuard, size, MEM_COMMIT, PAGE_READWRITE)) {
+        VirtualFree(stack, 0, MEM_RELEASE);
+        stack = nullptr;
+    }
+    return stack;
+}
 
 struct ThreadState {
     Cpu cpu;
@@ -268,7 +286,8 @@ struct ThreadState {
     size_t jits_running = 0;
     bool jit_failed = false;  // no exclusive-monitor slot left: interpret
     // bionic's TLS slots for arm64 start at index -1 (TLS_SLOT_BIONIC_TLS);
-    // TPIDR_EL0 points at slot 0, the stack guard is slot 5.
+    // TPIDR_EL0 points at slot 0, the thread's record is slot 1
+    // (TLS_SLOT_THREAD_ID, bionic_thread_self), the stack guard is slot 5.
     uint64_t tls[24] = {};
     // This thread's counts and times (the JIT keeps its own), and the time
     // spent in guest callbacks under the host call now running, which that
@@ -286,9 +305,9 @@ struct ThreadState {
     }
 
     ThreadState() {
-        stack_size = std::max(kGuestStack, std::min(kMaxGuestStack, (t_stack_request + 0xffff) & ~size_t{0xffff}));
-        stack = static_cast<uint8_t*>(VirtualAlloc(nullptr, kStackGuard + stack_size, MEM_RESERVE, PAGE_NOACCESS));
-        if (!stack || !VirtualAlloc(stack + kStackGuard, stack_size, MEM_COMMIT, PAGE_READWRITE)) {
+        stack_size = guest_stack_size(t_stack_request);
+        stack = t_made_stack ? std::exchange(t_made_stack, nullptr) : new_guest_stack(t_stack_request);
+        if (!stack) {
             std::fprintf(stderr, "[win.apk] arm64: cannot allocate a guest stack\n");
             std::abort();
         }
@@ -303,6 +322,7 @@ struct ThreadState {
             const uint64_t size = high - low;
             cpu.stack_floor = low + std::min<uint64_t>(size / 2, std::max<uint64_t>(kAotStackReserve, size / 8));
         }
+        tls[1 + 1] = reinterpret_cast<uint64_t>(bionic_thread_self());
         tls[1 + 5] = 0x5eed5eedc0ffee00ull ^ (reinterpret_cast<uint64_t>(this) << 8);
         thread_id = GetCurrentThreadId();
         std::lock_guard<std::mutex> hold(g_stats_lock);
@@ -443,7 +463,14 @@ struct AapcsVaList {
     int32_t vr_offs;        // the same for the FP/SIMD registers, 16 bytes each
 };
 
-constexpr size_t kOverflowWords = 32;
+// Stack words a converted va_list carries: JNI's limit of 255 method arguments,
+// all of them on the stack. WhatsApp's simplejni passes 79 to
+// CallStaticLongMethodV; with 32 here, arguments past the 37th were read from
+// past the copy and the JVM died on a garbage reference (#412).
+constexpr size_t kOverflowWords = 256;
+// When the va_list's stack area is not on this thread's guest stack, the copy
+// cannot be bounded by its top: the old fixed amount.
+constexpr size_t kOverflowWordsUnbounded = 32;
 
 // A System V va_list holding the same remaining arguments, with the storage
 // it points into.
@@ -453,8 +480,23 @@ struct SysvVaStorage {
     uint64_t overflow[2 + kOverflowWords];
 };
 
+// How many words of the guest's stack arguments to copy from `stack`: up to
+// the top of this thread's guest stack (its slack included, which is mapped),
+// at most kOverflowWords. The argument count is not known here, so this reads
+// what may follow the arguments, never past the stack's end.
+size_t overflow_words(const uint8_t* stack) {
+    const ThreadState* ts = t_state.get();
+    const auto p = reinterpret_cast<uint64_t>(stack);
+    if (ts && ts->stack && p >= reinterpret_cast<uint64_t>(ts->stack) + kStackGuard &&
+        p < ts->stack_top + kStackSlack) {
+        return std::min<size_t>(kOverflowWords, (ts->stack_top + kStackSlack - p) / 8);
+    }
+    return kOverflowWordsUnbounded;
+}
+
 void convert_va_list(const AapcsVaList* a, SysvVaStorage* s) {
-    std::memset(s, 0, sizeof(*s));
+    std::memset(&s->va, 0, sizeof(s->va));
+    std::memset(s->reg_save, 0, sizeof(s->reg_save));
     const int gp_left = a->gr_offs < 0 ? -a->gr_offs / 8 : 0;   // at most 8
     const int fp_left = a->vr_offs < 0 ? -a->vr_offs / 16 : 0;  // at most 8
     const int gp_in_regs = std::min(gp_left, 6);
@@ -467,7 +509,9 @@ void convert_va_list(const AapcsVaList* a, SysvVaStorage* s) {
     // for (the 7th and 8th GP ones) come first in the overflow area.
     const int extra = gp_left - gp_in_regs;
     std::memcpy(s->overflow, gp + 8 * gp_in_regs, 8 * static_cast<size_t>(extra));
-    if (a->stack) std::memcpy(s->overflow + extra, a->stack, 8 * kOverflowWords);
+    const size_t words = a->stack ? overflow_words(a->stack) : 0;
+    if (words) std::memcpy(s->overflow + extra, a->stack, 8 * words);
+    std::memset(s->overflow + extra + words, 0, 8 * (kOverflowWords - words));
     s->va.overflow_arg_area = reinterpret_cast<uint8_t*>(s->overflow);
     s->va.reg_save_area = s->reg_save;
 }
@@ -507,15 +551,83 @@ HostFunction host_function(uint64_t fn) {
 // The TLSDESC resolver is one too: AArch64's TLSDESC call may change only x0
 // (and lr, flags), where a host call also writes x1 and v0.
 
-enum Intrinsic { kSetjmp, kSigsetjmp, kLongjmp, kStrtold, kTlsDesc, kMallinfo, kIntrinsicCount };
+// And <fenv.h> (#334): the floating-point environment arm64 code computes under
+// is its own FPCR and FPSR, not the host's x87 and MXCSR the shim's functions
+// read, and bionic's arm64 fenv_t is 8 bytes, {FPCR, FPSR}, where the shim's
+// x86_64 one is 32: fegetenv wrote 24 bytes past the caller's. These do what
+// bionic's libm/arm64/fenv.c does, with arm64's values: FE_INVALID 0x01 ...
+// FE_INEXACT 0x10 are FPSR's cumulative bits, the rounding modes 0..3 are
+// FPCR.RMode (bits 22-23); no exception traps.
+
+enum Intrinsic {
+    kSetjmp, kSigsetjmp, kLongjmp, kStrtold, kTlsDesc, kMallinfo,
+    kFeClearExcept, kFeGetExceptFlag, kFeSetExceptFlag, kFeRaiseExcept, kFeTestExcept, kFeGetRound, kFeSetRound,
+    kFeGetEnv, kFeSetEnv, kFeHoldExcept, kFeUpdateEnv, kFeEnableExcept, kFeDisableExcept, kFeGetExcept,
+    kIntrinsicCount
+};
 const uint8_t g_intrinsics[kIntrinsicCount] = {};
 constexpr uint64_t kJmpBufMagic = 0x77696e61706b6a62ull;  // "winapkjb"
+
+constexpr uint32_t kFeAllExcept = 0x1f;
+constexpr int kRModeShift = 22;
+constexpr uint32_t kRModeMask = 3u << kRModeShift;
+struct A64Fenv {  // bionic's arm64 fenv_t
+    uint32_t control, status;
+};
+
+// One <fenv.h> function on the caller's FPCR and FPSR; its result in x0.
+int64_t run_fenv(Cpu& c, Intrinsic kind) {
+    const int excepts = static_cast<int>(c.x[0]) & static_cast<int>(kFeAllExcept);
+    auto* env = reinterpret_cast<A64Fenv*>(c.x[0]);
+    switch (kind) {
+        case kFeClearExcept: c.fpsr &= ~static_cast<uint32_t>(excepts); return 0;
+        case kFeRaiseExcept: c.fpsr |= static_cast<uint32_t>(excepts); return 0;
+        case kFeTestExcept: return static_cast<int64_t>(c.fpsr & static_cast<uint32_t>(excepts));
+        case kFeGetExceptFlag: {  // (fexcept_t* flagp, int excepts): fexcept_t is 32 bits
+            const uint32_t e = static_cast<uint32_t>(c.x[1]) & kFeAllExcept;
+            *reinterpret_cast<uint32_t*>(c.x[0]) = c.fpsr & e;
+            return 0;
+        }
+        case kFeSetExceptFlag: {  // (const fexcept_t* flagp, int excepts)
+            const uint32_t e = static_cast<uint32_t>(c.x[1]) & kFeAllExcept;
+            c.fpsr = (c.fpsr & ~e) | (*reinterpret_cast<const uint32_t*>(c.x[0]) & e);
+            return 0;
+        }
+        case kFeGetRound: return static_cast<int64_t>((c.fpcr & kRModeMask) >> kRModeShift);
+        case kFeSetRound: {
+            const uint32_t round = static_cast<uint32_t>(c.x[0]);
+            if (round > 3) return -1;
+            c.fpcr = (c.fpcr & ~kRModeMask) | (round << kRModeShift);
+            return 0;
+        }
+        case kFeGetEnv: *env = {c.fpcr, c.fpsr}; return 0;
+        case kFeSetEnv: c.fpcr = env->control; c.fpsr = env->status; return 0;
+        case kFeHoldExcept:
+            *env = {c.fpcr, c.fpsr};
+            c.fpsr &= ~kFeAllExcept;
+            return 0;
+        case kFeUpdateEnv: {
+            const uint32_t raised = c.fpsr & kFeAllExcept;
+            c.fpcr = env->control;
+            c.fpsr = env->status | raised;
+            return 0;
+        }
+        case kFeEnableExcept: return -1;  // arm64 Android has no trapping exceptions
+        case kFeDisableExcept: case kFeGetExcept: default: return 0;
+    }
+}
 
 bool run_intrinsic(Cpu& c, uint64_t target) {
     const uint64_t base = reinterpret_cast<uint64_t>(g_intrinsics);
     if (target < base || target >= base + kIntrinsicCount) return false;
+    const auto kind = static_cast<Intrinsic>(target - base);
+    if (kind >= kFeClearExcept) {
+        c.x[0] = static_cast<uint64_t>(run_fenv(c, kind));
+        c.pc = c.x[30];
+        return true;
+    }
     uint64_t* buf = reinterpret_cast<uint64_t*>(c.x[0]);
-    switch (static_cast<Intrinsic>(target - base)) {
+    switch (kind) {
         case kTlsDesc: {
             // x0 = the descriptor ElfImage filled: {this resolver, &(module,
             // offset)}. The answer is the variable's address minus TPIDR_EL0,
@@ -784,8 +896,9 @@ void register_shim_functions() {
         unsigned index;
     } kVaList[] = {
         {"vsnprintf", 3}, {"vsprintf", 2}, {"vasprintf", 2}, {"vfprintf", 2}, {"vprintf", 1},
-        {"vdprintf", 2}, {"__vsprintf_chk", 4}, {"__vsnprintf_chk", 5}, {"__android_log_vprint", 3},
+        {"vswprintf", 3}, {"vfwprintf", 2}, {"vwprintf", 1}, {"vdprintf", 2}, {"__vsprintf_chk", 4}, {"__vsnprintf_chk", 5}, {"__android_log_vprint", 3},
         {"vsscanf", 2}, {"vfscanf", 2}, {"vscanf", 1}, {"vsyslog", 2},
+        {"vwarn", 1}, {"vwarnx", 1}, {"verr", 2}, {"verrx", 2},
     };
     // The rewrite goes by address, so a shim function that also stands for
     // a name outside the list (a shared no-op) would have every call under
@@ -818,7 +931,7 @@ void register_shim_functions() {
         unsigned index;
     } kCallbacks[] = {
         {"qsort", 3}, {"bsearch", 4}, {"pthread_create", 2}, {"pthread_once", 1}, {"pthread_key_create", 1},
-        {"__cxa_atexit", 0}, {"__system_property_read_callback", 1}, {"ALooper_addFd", 4},
+        {"__cxa_atexit", 0}, {"at_quick_exit", 0}, {"__system_property_read_callback", 1}, {"ALooper_addFd", 4},
         {"__pthread_cleanup_push", 1}, {"scandir", 2}, {"scandir", 3}, {"scandir64", 2}, {"scandir64", 3},
         {"scandirat", 3}, {"scandirat", 4}, {"scandirat64", 3}, {"scandirat64", 4},
     };
@@ -839,9 +952,10 @@ void register_shim_functions() {
 }
 
 // A host call that reads or writes more of the guest's registers than the
-// argument and result ones: setjmp and longjmp (and the null-pointer fault,
-// which reports them). The JIT stops for these and makes every other host
-// call from inside its generated code (Hooks::full_state_call).
+// argument and result ones: setjmp and longjmp, <fenv.h>'s on FPCR and FPSR
+// (and the null-pointer fault, which reports them). The JIT stops for these
+// and makes every other host call from inside its generated code
+// (Hooks::full_state_call).
 bool full_state_call(uint64_t target) {
     const uint64_t base = reinterpret_cast<uint64_t>(g_intrinsics);
     return target == 0 || (target >= base && target < base + kIntrinsicCount);
@@ -977,6 +1091,11 @@ void* guest_intrinsic(const char* name) {
         {"longjmp", kLongjmp}, {"_longjmp", kLongjmp}, {"siglongjmp", kLongjmp},
         {"strtold", kStrtold}, {"strtold_l", kStrtold},
         {"mallinfo", kMallinfo},
+        {"feclearexcept", kFeClearExcept}, {"fegetexceptflag", kFeGetExceptFlag},
+        {"fesetexceptflag", kFeSetExceptFlag}, {"feraiseexcept", kFeRaiseExcept}, {"fetestexcept", kFeTestExcept},
+        {"fegetround", kFeGetRound}, {"fesetround", kFeSetRound}, {"fegetenv", kFeGetEnv}, {"fesetenv", kFeSetEnv},
+        {"feholdexcept", kFeHoldExcept}, {"feupdateenv", kFeUpdateEnv}, {"feenableexcept", kFeEnableExcept},
+        {"fedisableexcept", kFeDisableExcept}, {"fegetexcept", kFeGetExcept},
         {"__winapk_tlsdesc", kTlsDesc},  // ElfImage's R_AARCH64_TLSDESC, never an import
     };
     for (const auto& n : kNames) {
@@ -1016,7 +1135,12 @@ uint64_t call(const void* fn, const uint64_t* args, size_t nargs) {
     return x0;
 }
 
-void set_stack_request(size_t bytes) { t_stack_request = bytes; }
+void set_stack_request(size_t bytes, void* stack) {
+    t_stack_request = bytes;
+    t_made_stack = static_cast<uint8_t*>(stack);
+}
+void* make_stack(size_t bytes) { return new_guest_stack(bytes); }
+void free_stack(void* stack) { VirtualFree(stack, 0, MEM_RELEASE); }
 
 bool current_guest_stack(uint64_t* lo, uint64_t* hi) {
     // depth > 0: a guest run is under way on this thread, so the caller is
@@ -1029,17 +1153,42 @@ bool current_guest_stack(uint64_t* lo, uint64_t* hi) {
 
 uint64_t guest_return_address() { return t_state && t_state->depth > 0 ? t_state->cpu.x[30] : 0; }
 
+bool interrupted_registers(Registers* r) {
+    if (!t_state || t_state->depth == 0) return false;
+    const Cpu& c = t_state->cpu;
+    std::memcpy(r->x, c.x, sizeof r->x);
+    r->sp = c.sp;
+    r->pc = c.x[30];
+    r->nzcv = c.nzcv;
+    r->fpsr = c.fpsr;
+    r->fpcr = c.fpcr;
+    static_assert(sizeof c.v == sizeof r->v, "32 vector registers");
+    std::memcpy(r->v, c.v, sizeof r->v);
+    return true;
+}
+
+namespace {
+std::mutex g_entries_lock;
+std::unordered_map<void*, void*> g_entries;   // guest function -> its host_callable entry
+std::unordered_set<const void*> g_entry_set;  // those entries
+}  // namespace
+
 void* host_callable(void* fn) {
     if (!is_guest_code(fn)) return fn;
-    static std::mutex lock;
-    static std::unordered_map<void*, void*> entries;
-    std::lock_guard<std::mutex> hold(lock);
-    auto it = entries.find(fn);
-    if (it != entries.end()) return it->second;
+    std::lock_guard<std::mutex> hold(g_entries_lock);
+    auto it = g_entries.find(fn);
+    if (it != g_entries.end()) return it->second;
     void* entry = make_r10_jump(reinterpret_cast<void*>(&winapk_arm64_sysv_entry), reinterpret_cast<uint64_t>(fn));
     if (!entry) return fn;  // the fault path still works
-    entries.emplace(fn, entry);
+    g_entries.emplace(fn, entry);
+    g_entry_set.insert(entry);
     return entry;
+}
+
+bool enters_guest_code(const void* fn) {
+    if (is_guest_code(fn)) return true;
+    std::lock_guard<std::mutex> hold(g_entries_lock);
+    return g_entry_set.count(fn) != 0;
 }
 
 void register_va_list_function(const void* host_fn, unsigned index) {

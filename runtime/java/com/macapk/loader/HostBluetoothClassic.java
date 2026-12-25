@@ -62,6 +62,19 @@ public final class HostBluetoothClassic {
         }
     }
 
+    /** The paired devices the host is connected to now that offer an audio
+     *  profile, four strings each: name, address, class of device, and the
+     *  profiles as a mask (1 << BluetoothProfile.HEADSET | 1 << A2DP), all
+     *  decimal. Null when not known. */
+    public static String[] connectedAudio() {
+        try {
+            return nativeConnectedAudio();
+        } catch (UnsatisfiedLinkError e) {
+            return null;
+        }
+    }
+
+    private static native String[] nativeConnectedAudio();
     private static native String[] nativeInquiry(int units);
     private static native int nativePair(String address);
     private static native String[] nativeInstalledServices(String address);

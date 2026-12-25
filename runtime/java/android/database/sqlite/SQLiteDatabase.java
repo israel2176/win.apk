@@ -275,8 +275,7 @@ public class SQLiteDatabase extends SQLiteClosable {
         }
         long stmt = NativeSqlite.nativePrepare(dbHandle, sql);
         if (stmt == 0) {
-            throw new SQLiteException("prepare failed: "
-                + NativeSqlite.nativeLastExecError() + " sql=" + truncate(sql));
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         SQLiteStatement statement = new SQLiteStatement(this, stmt, sql);
         try {
@@ -301,7 +300,8 @@ public class SQLiteDatabase extends SQLiteClosable {
     private void execInternal(String sql) throws SQLiteException {
         int rc = NativeSqlite.nativeExec(dbHandle, sql);
         if (rc != NativeSqlite.SQLITE_OK) {
-            throw SQLiteStatement.exceptionForRc(rc, NativeSqlite.nativeLastExecError());
+            throw SQLiteStatement.exceptionForRc(NativeSqlite.nativeErrcode(dbHandle),
+                    NativeSqlite.nativeLastExecError(), null);
         }
     }
 
@@ -375,8 +375,7 @@ public class SQLiteDatabase extends SQLiteClosable {
             // missing table, a bad column) throws out of the SQLiteStatement
             // constructor. insert() catches it and answers -1; insertOrThrow()
             // does not -- which is the entire distinction between them.
-            throw new SQLiteException("prepare failed: "
-                + NativeSqlite.nativeLastExecError() + " sql=" + truncate(sql));
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         // Routed through SQLiteStatement so this shares executeInsert's
         // contract with the compileStatement path: SQLITE_ROW is an error, the
@@ -434,8 +433,7 @@ public class SQLiteDatabase extends SQLiteClosable {
             // missing table or an unknown column is a thrown SQLiteException
             // rather than a returned 0. There is no updateOrThrow, so 0 has
             // to keep meaning "matched nothing".
-            throw new SQLiteException("prepare failed: "
-                + NativeSqlite.nativeLastExecError() + " sql=" + truncate(sql));
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         SQLiteStatement statement = new SQLiteStatement(this, stmt, sql);
         try {
@@ -461,8 +459,7 @@ public class SQLiteDatabase extends SQLiteClosable {
         if (stmt == 0) {
             // Same reasoning as updateWithOnConflict: AOSP's delete() has no
             // swallow, so 0 means "no row matched" and nothing else.
-            throw new SQLiteException("prepare failed: "
-                + NativeSqlite.nativeLastExecError() + " sql=" + truncate(sql));
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         SQLiteStatement statement = new SQLiteStatement(this, stmt, sql);
         try {
@@ -556,8 +553,7 @@ public class SQLiteDatabase extends SQLiteClosable {
             // rows -- silently, forever, on every subsequent call. Kotlin "!!"
             // callers are not a reason to swallow it: on real Android they get
             // the exception too.
-            throw new SQLiteException("prepare failed: "
-                + NativeSqlite.nativeLastExecError() + " sql=" + truncate(sql));
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         if (selectionArgs != null) {
             for (int i = 0; i < selectionArgs.length; i++) {
@@ -592,8 +588,7 @@ public class SQLiteDatabase extends SQLiteClosable {
         if (stmt == 0) {
             // See rawQuery: AOSP lets the prepare failure out as a
             // SQLiteException rather than degrading to an empty cursor.
-            throw new SQLiteException("prepare failed: "
-                + NativeSqlite.nativeLastExecError() + " sql=" + truncate(sql));
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         // Bind any string args first (legacy convenience parameter).
         if (selectionArgs != null) {
@@ -674,8 +669,7 @@ public class SQLiteDatabase extends SQLiteClosable {
         throwIfNotOpen();
         long stmt = NativeSqlite.nativePrepare(dbHandle, sql);
         if (stmt == 0) {
-            throw new SQLiteException("compileStatement prepare failed: "
-                + NativeSqlite.nativeLastExecError() + " sql=" + truncate(sql));
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         return new SQLiteStatement(this, stmt, sql);
     }
@@ -947,8 +941,7 @@ public class SQLiteDatabase extends SQLiteClosable {
     private long macapkScalar(String sql) {
         long stmt = NativeSqlite.nativePrepare(dbHandle, sql);
         if (stmt == 0) {
-            throw new SQLiteException("error preparing '" + sql + "': "
-                    + NativeSqlite.nativeLastExecError());
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         try {
             if (NativeSqlite.nativeStep(stmt) == NativeSqlite.SQLITE_ROW) {
@@ -1243,8 +1236,7 @@ public class SQLiteDatabase extends SQLiteClosable {
         throwIfNotOpen();
         long stmt = NativeSqlite.nativePrepare(dbHandle, sql);
         if (stmt == 0) {
-            throw new SQLiteException("validateSql failed: "
-                + NativeSqlite.nativeLastExecError() + " sql=" + truncate(sql));
+            throw SQLiteStatement.prepareFailure(dbHandle, sql);
         }
         NativeSqlite.nativeFinalize(stmt);
     }

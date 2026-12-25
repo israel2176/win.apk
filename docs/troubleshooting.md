@@ -151,10 +151,10 @@ before it is `run-<app>.1.log`). The most useful lines:
 | `not implemented on Windows yet, called this run (<n>):` | At the end of the log: every missing piece the app reached in this run, with how many times it called it, the busiest first. The lines above name each one once, when it is first called; this list says which ones the app kept asking for. Include it when you report a problem. An app that was stopped by force (Task Manager, Stop) ends without it |
 | `there is no /system/bin/sh on Windows` | The app's native code ran a shell command (`popen`, `system`). There is no Android shell, so the command reports "not found" (exit status 127), as on a phone without one |
 | `fork(): the app tried to start a child process` (also `posix_spawn()`, `exec()`, `clone()`) | The app's native code tried to run part of itself in another process (Firefox-family browsers do). Win.apk does not support that yet, so such an app usually ends at start |
-| `[win.apk] <call>(): ... the call fails with <error>` | The app's native code used a C library call Win.apk does not do yet: a pseudo-terminal (`openpty()`), watching files (`inotify_init()`), `signalfd()`, `iconv_open()`, `regcomp()`, `symlink()`, `mremap()` of a file's mapping, `mlockall()`, `glob()`, `nftw()`, `splice()`, `shmget()`, `gethostbyname_r()`. The call fails the way Android reports such a failure, and the line is written once. Most apps carry on another way; when the feature that needs it does not work, this line says why |
+| `[win.apk] <call>(): ... the call fails with <error>` | The app's native code used a C library call Win.apk does not do yet: a pseudo-terminal (`openpty()`), `symlink()`, `mremap()` of a file's mapping, `mlockall()`, `shmget()`. The call fails the way Android reports such a failure, and the line is written once. Most apps carry on another way; when the feature that needs it does not work, this line says why |
 | `sendmsg(): ancillary data ... is not sent` | The app's native code passed a file descriptor or credentials over a socket; only the message's bytes arrive |
-| `the app set an alarm timer; its signal (SIGALRM) is not delivered yet`, `guest created a POSIX timer; timers do not fire yet` | The app's native code set a timer that would interrupt it with a signal. The timer is accepted and never fires, so something that waits for it does not happen |
-| `TextToSpeech: there is no speech engine here yet` | The app asked Android to read text aloud. Nothing is spoken; the app is told that the utterance failed |
+| `[win.apk] shortcuts: the jump list was not made (<code>)` | Windows refused the app's shortcuts for the menu of its taskbar button; the app itself is not affected. Windows shows no such menu while **Show recommended files in Start, recent files in File Explorer, and items in Jump Lists** is off in Settings > Personalization > Start |
+| `HostSpeech: <voice> could not speak a text of <n> characters` | An app asked Android to read text aloud and Windows' voice failed. The app is told that the utterance failed; try the voice in Windows Settings > Time & language > Speech |
 | `MidiManager: there are no MIDI devices here yet` | The app tried to open a MIDI device; it is told that the open failed |
 | `[win.apk] cannot load <library>` or `UnsatisfiedLinkError` | A native library did not load: 32-bit ARM only (`this is a 32-bit ARM library`), packed or encrypted, or for another CPU |
 | `FATAL EXCEPTION: <thread>` | The app crashed: an exception nothing caught, on that thread; the lines after it say what and where. The app then ends, as on a phone, and the launcher shows **Wiz has stopped** |
@@ -182,9 +182,19 @@ The [user guide](USER_GUIDE.md#logs) lists every log file.
 
 The quickest way is **Report a problem**: under the error in the launch window
 or a failed install, and on the app's details page (Troubleshooting) for a
-problem met inside the app. It first asks, with a link to the open reports
-that name the same app, so you can add to one instead of opening a second.
-Then:
+problem met inside the app. It asks what went wrong, with a link to the open
+reports that name the same app.
+
+**Send report** needs no GitHub account. What you wrote, the app's name, version
+and package, Win.apk's and Windows' versions, the graphics adapter and the log's
+error lines (below) go to the project's report server, which opens a **public**
+issue on GitHub; **See what is sent** shows the text first. The same error, while
+its issue is open, joins that issue. Your address is not in the issue; the server
+keeps a scrambled form of it for the day, to limit how many reports one sender
+opens (five a day). Replies are on the issue's page, whose link you get.
+
+**Open on GitHub** is for those with an account, who can then answer and attach
+files:
 
 - your browser opens GitHub's **An app does not work** form with Win.apk's
   version, the Windows version, the graphics adapter and the app's name,
@@ -197,7 +207,7 @@ Then:
 - Explorer opens the logs folder with the app's log selected, and its newest
   crash dump when there is one, ready to drag into the form.
 
-Nothing is uploaded by itself. Look the lines over before you post; the whole
+Nothing is sent before you press one of the two. Look the lines over first; the whole
 log, if you attach it, still has your user name and file names in it.
 
 What makes a report useful:

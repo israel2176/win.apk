@@ -35,6 +35,10 @@
 //
 // Exit code: the number of failed checks.
 
+#include <windows.h>
+#include <psapi.h>
+
+#include "winapk/abi_thunk.h"
 #include "winapk/aot_files.h"
 #include "winapk/arm64_aot.h"
 #include "winapk/arm64_guest.h"
@@ -151,6 +155,14 @@ WINAPK_GUEST_ABI int64_t host_many_args(int64_t a, int64_t b, int64_t c, int64_t
            static_cast<int64_t>(x * 100 + y * 1000);
 }
 
+// The host function arm64_va_many hands its va_list to (registered as taking a va_list, as the
+// JNI ...V entry points are): the sum of k * the k-th argument.
+WINAPK_GUEST_ABI int64_t host_va_sum(int64_t n, winapk::SysVVaList* va) {
+    int64_t r = 0;
+    for (int64_t k = 1; k <= n; ++k) r += k * static_cast<int64_t>(winapk::sysv_va_next_gp(va));
+    return r;
+}
+
 // Host code an arm64 library tries to protect (arm64_bridge_guest.c, arm64_host_code): a function in this
 // exe's .text and a string in its .rdata, like the one gai_strerror returns.
 __attribute__((noinline)) int host_code_probe(int x) { return 3 * x + 1; }
@@ -177,6 +189,7 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
         check("stack-protected function (guard in TPIDR_EL0[5])",
               static_cast<int>(winapk::arm64::call(fn("arm64_stack_guard"), &seed, 1)) == want);
     }
+    check("TPIDR_EL0[1] is pthread_self's record, Bionic's thread list and tid", call0("arm64_thread_slot") == 15);
     check("libc through the shim (malloc, memcpy, strlen, strcmp, errno)", call0("arm64_libc") == 36);
 
     char buf[256] = {};
@@ -198,6 +211,30 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     const int64_t threads = static_cast<int64_t>(winapk::arm64::call(fn("arm64_threads")));
     check("pthread_create with a guest start routine, four threads", threads == want_threads,
           std::to_string(threads));
+    // No memory for the thread's guest stack: pthread_create says EAGAIN, the process goes on. The
+    // memory runs out by a job's limit, 32 MB above what the process has now.
+    const uint64_t stack = 64 << 20;
+    check("a thread with a 64 MB stack starts", winapk::arm64::call(fn("arm64_thread_error"), &stack, 1) == 0);
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    memory.cb = sizeof memory;
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof memory);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limit.ProcessMemoryLimit = memory.PrivateUsage + (32 << 20);
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    void* probe = nullptr;
+    if (job && AssignProcessToJobObject(job, GetCurrentProcess()) &&
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit) &&
+        !(probe = VirtualAlloc(nullptr, stack, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) {
+        const auto error = static_cast<int>(winapk::arm64::call(fn("arm64_thread_error"), &stack, 1));
+        check("with no memory for its stack, pthread_create answers EAGAIN", error == 11, std::to_string(error));
+    } else {
+        std::printf("  (no job memory limit here: pthread_create's EAGAIN not checked)\n");  // Wine
+    }
+    if (probe) VirtualFree(probe, 0, MEM_RELEASE);
+    limit.BasicLimitInformation.LimitFlags = 0;
+    if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
+    if (job) CloseHandle(job);
 
     using ManyFn = int64_t(WINAPK_GUEST_ABI*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
                                                int64_t, int64_t, double, double);
@@ -222,6 +259,14 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     const uint64_t host_fn = reinterpret_cast<uint64_t>(&host_many_args);
     check("guest -> host: 10 integer + 2 double arguments",
           static_cast<int64_t>(winapk::arm64::call(fn("arm64_call_host"), &host_fn, 1)) == 685);
+    {
+        // 79 arguments through a va_list, 74 of them on the stack: WhatsApp's
+        // CallStaticLongMethodV (#412). Each is k, so the sum of k * k for k <= 79.
+        winapk::arm64::register_va_list_function(reinterpret_cast<const void*>(&host_va_sum), 1);
+        const uint64_t va_fn = reinterpret_cast<uint64_t>(&host_va_sum);
+        const int64_t got = static_cast<int64_t>(winapk::arm64::call(fn("arm64_va_many"), &va_fn, 1));
+        check("guest va_list with 79 arguments (74 on the stack) to the host", got == 167480, std::to_string(got));
+    }
     using ParseFn = double(WINAPK_GUEST_ABI*)(const char*);
     if (auto* parse = reinterpret_cast<ParseFn>(fn("arm64_parse"))) {
         check("double result from the host (strtod) back to the host", parse("1.25") == 2.5);
@@ -237,6 +282,8 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
         const uint64_t a[2] = {reinterpret_cast<uint64_t>(dir.c_str()), reinterpret_cast<uint64_t>(name)};
         check("fts_read fills arm64's struct stat", static_cast<int>(winapk::arm64::call(fn("arm64_fts"), a, 2)) == 1,
               dir);
+        const int walks = static_cast<int>(winapk::arm64::call(fn("arm64_walks"), a, 2));
+        check("nftw, scandir and glob call back into arm64 code", walks == 7, std::to_string(walks));
     }
     {
         const std::string lib = g_lib_dir + "/libwinapk_arm64_bridge.so";
@@ -247,6 +294,12 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     }
     check("fdsan's error level from dlsym(dlopen(\"libc.so\")): set returns the previous one (#360)",
           call0("arm64_fdsan") == 3, std::to_string(call0("arm64_fdsan")));
+    {
+        const auto r = call0("arm64_signal_handlers");
+        check("signal handlers in an arm64 library run: raise, SA_SIGINFO with arm64's ucontext_t, the mask, a "
+              "blocked one later, a sleep ended by pthread_kill (#391)",
+              r == 63, std::to_string(r));
+    }
     {
         // WebRTC's rtc::getifaddrs on Android: an RTM_GETADDR dump over NETLINK_ROUTE, then SIOCGIFFLAGS (#360).
         int unsupported = 0;
@@ -261,6 +314,9 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
     // AAPCS64's indirect result (x8): mallinfo's struct is written there, and the caller's x0 is left alone.
     check("mallinfo returns its struct through x8 and writes nothing at x0", call0("arm64_mallinfo") == 3,
           std::to_string(call0("arm64_mallinfo")));
+    // <fenv.h> on arm64's 8-byte fenv_t and its values, on the guest's own FPCR and FPSR (#334).
+    check("fenv: arm64's fenv_t and FE_* values on the guest's FPCR/FPSR, nothing written past fenv_t (#334)",
+          call0("arm64_fenv") == 255, std::to_string(call0("arm64_fenv")));
 
     // The bridge converts a va_list by the host function's address: a shim
     // function shared with another name would have that name's calls

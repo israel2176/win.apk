@@ -43,4 +43,8 @@ public final class NativeLinker {
      *  now: a protector may unmap or protect the memory it handed over once
      *  ART has copied it. */
     public static native boolean isReadable(java.nio.ByteBuffer b);
+
+    /** The app's targetSdkVersion for its native code (android_get_application_target_sdk_version),
+     *  which ART gives Bionic from VMRuntime.setTargetSdkVersion. */
+    public static native void setTargetSdkVersion(int version);
 }

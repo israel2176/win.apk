@@ -36,6 +36,14 @@ struct HostMethods {
 // profile it leaves (runtime_main.cpp, "arm64 translation, in the background").
 void aot_app_exiting();
 
+// Arm the pairip integrity-gate capture (native_log.cpp): a JVMTI
+// NativeMethodBind callback that records com.pairip.VMRunner.executeVM's real
+// bound address, so the in-layer gate can run it for the benign resolver /
+// method-body calls while bypassing the integrity program. Must run before the
+// app loads libpairipcore, so register_host_natives calls it at JVM setup.
+// Idempotent; a no-op for a non-pairip app (executeVM is just never bound).
+void arm_pairip_gate_capture(JNIEnv* env);
+
 // The implementations, one file per Java class.
 HostMethods native_log_methods();    // native_log.cpp
 HostMethods native_cocoa_methods();  // native_cocoa.cpp
@@ -52,6 +60,7 @@ HostMethods native_audio_input_methods(); // native_audio_input.cpp
 HostMethods native_nsd_methods();       // native_nsd.cpp
 HostMethods native_printing_methods();  // native_printing.cpp
 HostMethods native_volume_methods();    // native_volume.cpp
+HostMethods native_wake_locks_methods();     // native_wake_locks.cpp
 HostMethods native_photos_methods();    // native_photos.cpp
 HostMethods native_gl_methods();        // gl/gl_bridges.cpp
 HostMethods native_egl10_methods();     // gl/egl10_window.cpp
@@ -74,6 +83,9 @@ HostMethods native_binder_methods();    // binder_win.cpp (MacApkBinderTransport
 HostMethods native_accessibility_methods(); // native_accessibility.cpp (HostAccessibility: screen readers)
 HostMethods native_text_input_methods();    // native_text_input.cpp (WindowsTextInput: input methods, touch keyboard)
 HostMethods native_data_protection_methods(); // native_data_protection.cpp (DataProtection: DPAPI, secrets at rest)
+HostMethods native_speech_methods();             // native_speech.cpp (HostSpeech: text to speech with Windows' voices)
+HostMethods ndk_binder_methods();                // ndk_binder.cpp (NdkBinder: libbinder_ndk's binders in Java)
+HostMethods native_shortcuts_methods();          // native_shortcuts.cpp (ShortcutStore: app shortcuts as the jump list)
 HostMethods native_user_verification_methods(); // native_user_verification.cpp (UserVerificationBridge: Windows Hello)
 
 // The app's directory under the data directory, where Boot renders the
@@ -88,6 +100,7 @@ std::wstring app_dir();
 // app's Start menu shortcut with the same id, which is where Windows takes the
 // name and icon from. native_notifications.cpp.
 void set_app_user_model_id(const std::wstring& app_name);
+std::wstring process_app_user_model_id();
 
 // A URL the host hands to the app (NativeCocoa.takeHostUrls): queued, then
 // HostUrlIntake.macapkOnHostUrl is called on `env`'s thread so the intake
@@ -99,6 +112,10 @@ void queue_host_url(JNIEnv* env, const std::wstring& url);
 // start of the app (WINAPK_VIEW_URL): HostUrlIntake.macapkOnHostUrl drains it. Any thread; nothing before
 // the JVM exists (Boot reads the folder then). native_cocoa.cpp.
 void ring_host_url_intake();
+// This run is of the library's app `apk`: its URL schemes are registered with Windows for it
+// (winapk/url_schemes.h). Before the JVM. native_cocoa.cpp.
+void set_library_apk(const std::wstring& apk);
+const std::wstring& library_apk();  // empty: a file from anywhere else
 
 // The App Link sign-in window (native_browser_tab.cpp): `url` in a WebView2
 // window whose navigation to `return_prefix` (AppLinks' redirect_uri without

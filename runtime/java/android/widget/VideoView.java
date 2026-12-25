@@ -75,6 +75,7 @@ public class VideoView extends SurfaceView
             // is live from the start, so right away rather than on
             // surfaceCreated); the host's video player shows its pictures there.
             mMediaPlayer.setDisplay(getHolder());
+            mMediaPlayer.setScreenOnWhilePlaying(true);
             mMediaPlayer.setDataSource(getContext(), mUri);
             mMediaPlayer.prepareAsync();
             mPrepared = false;

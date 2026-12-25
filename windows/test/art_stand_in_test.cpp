@@ -189,6 +189,21 @@ int main() {
     }
     check("LoadClass exported", winapk::art_stand_in_symbol(kLoadClass) != 0);
 
+    std::printf("arm64 image (Virbox)\n");
+    {
+        const std::vector<uint8_t> a64 = winapk::art_stand_in_arm64_image();
+        check("arm64: ELF64 aarch64 ET_DYN", a64.size() > 64 && std::memcmp(a64.data(), "\x7f" "ELF", 4) == 0 &&
+                                                 a64[16] == 3 && (a64[18] | a64[19] << 8) == 183);
+        const std::string bytes(a64.begin(), a64.end());
+        for (const char* name : {"_ZN3art11ClassLinker11DefineClassEPNS_6ThreadEPKcmNS_6HandleINS_6mirror11ClassLoaderEEERKNS_7DexFileERKNS_3dex8ClassDefE",
+                                 "_ZN3art7Runtime19GetRuntimeCallbacksEv",
+                                 "_ZN3art16RuntimeCallbacks20AddClassLoadCallbackEPNS_17ClassLoadCallbackE",
+                                 "_ZN3art7Runtime9instance_E"}) {
+            check(name, bytes.find(std::string(name) + '\0') != std::string::npos);
+        }
+        check("arm64: the x86_64 image is unchanged", winapk::art_stand_in_image() == image);
+    }
+
     std::printf("loaded\n");
     winapk::art_stand_in_load(&linker);
     const std::string maps = linker.proc_maps();

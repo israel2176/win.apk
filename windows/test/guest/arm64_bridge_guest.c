@@ -27,11 +27,14 @@ int __android_log_write(int prio, const char* tag, const char* text);
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
 int __cxa_atexit(void (*)(void*), void*, void*);
 typedef long pthread_t;
+typedef struct { long opaque[7]; } pthread_attr_t;
 typedef long jmp_buf[32];
 int setjmp(jmp_buf);
 void longjmp(jmp_buf, int) __attribute__((noreturn));
 int pthread_create(pthread_t*, const void*, void* (*)(void*), void*);
 int pthread_join(pthread_t, void**);
+int pthread_attr_init(pthread_attr_t*);
+int pthread_attr_setstacksize(pthread_attr_t*, unsigned long);
 long strtol(const char*, char**, int);
 double strtod(const char*, char**);
 int vasprintf(char**, const char*, va_list);
@@ -79,6 +82,86 @@ EXPORT int arm64_mallinfo(void) {
     return zeros | canary << 1;
 }
 
+// ---- <fenv.h>: arm64's fenv_t and FPCR/FPSR --------------------------------------
+// Bionic's arm64 fenv_t is 8 bytes, {FPCR, FPSR}; x86_64's is 32. The values are arm64's too:
+// FE_INVALID 0x01 ... FE_INEXACT 0x10 (FPSR's cumulative bits), rounding 0..3 (FPCR.RMode, bits
+// 22-23). The state is the guest's own FPCR and FPSR, which MRS reads back. A global holds the
+// fenv_t with a canary after it, so a write past it is seen here rather than over the stack.
+typedef struct { unsigned int control, status; } a64_fenv_t;
+typedef unsigned int a64_fexcept_t;
+int feclearexcept(int);
+int fegetexceptflag(a64_fexcept_t*, int);
+int fesetexceptflag(const a64_fexcept_t*, int);
+int feraiseexcept(int);
+int fetestexcept(int);
+int fegetround(void);
+int fesetround(int);
+int fegetenv(a64_fenv_t*);
+int fesetenv(const a64_fenv_t*);
+int feholdexcept(a64_fenv_t*);
+int feupdateenv(const a64_fenv_t*);
+int feenableexcept(int);
+int fedisableexcept(int);
+int fegetexcept(void);
+extern const a64_fenv_t __fe_dfl_env;
+static struct {
+    a64_fenv_t env;
+    unsigned char tail[24];
+} g_fenv;
+static struct {
+    a64_fexcept_t flags;
+    unsigned char tail[4];
+} g_fexcept;
+
+static unsigned long read_fpcr(void) {
+    unsigned long v;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+    return v;
+}
+static unsigned long read_fpsr(void) {
+    unsigned long v;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(v));
+    return v;
+}
+static int fenv_tail_intact(void) {
+    int ok = 1;
+    for (int i = 0; i < 24; ++i) ok &= g_fenv.tail[i] == 0x5a;
+    return ok;
+}
+
+EXPORT int arm64_fenv(void) {
+    enum { kInvalid = 0x01, kOverflow = 0x04, kAll = 0x1f, kDownward = 2 };
+    int r = 0;
+    memset(&g_fenv, 0x5a, sizeof g_fenv);
+    fesetenv(&__fe_dfl_env);
+    if (fegetenv(&g_fenv.env) == 0 && fenv_tail_intact() && g_fenv.env.control == 0 && g_fenv.env.status == 0)
+        r |= 1 << 0;
+    memset(&g_fenv, 0x5a, sizeof g_fenv);
+    if (feholdexcept(&g_fenv.env) == 0 && fenv_tail_intact()) r |= 1 << 1;
+    fesetenv(&__fe_dfl_env);
+    if (fesetround(kDownward) == 0 && fegetround() == kDownward && ((read_fpcr() >> 22) & 3) == kDownward)
+        r |= 1 << 2;
+    if (fegetenv(&g_fenv.env) == 0 && g_fenv.env.control == kDownward << 22 && fesetenv(&__fe_dfl_env) == 0 &&
+        fegetround() == 0 && ((read_fpcr() >> 22) & 3) == 0)
+        r |= 1 << 3;
+    if (feraiseexcept(kInvalid | kOverflow) == 0 && fetestexcept(kAll) == (kInvalid | kOverflow) &&
+        (read_fpsr() & kAll) == (kInvalid | kOverflow) && fetestexcept(kOverflow) == kOverflow)
+        r |= 1 << 4;
+    if (feholdexcept(&g_fenv.env) == 0 && g_fenv.env.status == (kInvalid | kOverflow) && fetestexcept(kAll) == 0 &&
+        feupdateenv(&g_fenv.env) == 0 && fetestexcept(kAll) == (kInvalid | kOverflow))
+        r |= 1 << 5;
+    memset(&g_fexcept, 0x5a, sizeof g_fexcept);
+    if (fegetexceptflag(&g_fexcept.flags, kAll) == 0 && g_fexcept.flags == (kInvalid | kOverflow) &&
+        g_fexcept.tail[0] == 0x5a && feclearexcept(kAll) == 0 && fetestexcept(kAll) == 0 &&
+        fesetexceptflag(&g_fexcept.flags, kOverflow) == 0 && fetestexcept(kAll) == kOverflow &&
+        fesetround(4) != 0 && fegetround() == 0)
+        r |= 1 << 6;
+    // Bionic's arm64 libm: no trapping exceptions, so feenableexcept fails and none is enabled.
+    if (feenableexcept(kInvalid) == -1 && fegetexcept() == 0 && fedisableexcept(kInvalid) == 0) r |= 1 << 7;
+    feclearexcept(kAll);
+    return r;
+}
+
 // Built with -fstack-protector-all: every function here reads the guard from
 // TPIDR_EL0 slot 5. A local array keeps the check meaningful.
 EXPORT int arm64_stack_guard(int seed) {
@@ -87,6 +170,37 @@ EXPORT int arm64_stack_guard(int seed) {
     int sum = 0;
     for (int i = 0; i < 100; ++i) sum += buf[i];
     return sum;
+}
+
+// TPIDR_EL0 slot 1 (TLS_SLOT_THREAD_ID) is the thread's record, pthread_self's answer, which begins
+// as Bionic's pthread_internal_t: next, prev, then the tid. A thread started later is linked in front
+// of its creator, and gone from the list once joined. Bits: 1 slot == pthread_self, 2 tid at 16,
+// 4 the new thread's record is first with this one next, 8 unlinked after the join.
+int gettid(void);
+pthread_t pthread_self(void);
+struct thread_head { struct thread_head* next; struct thread_head* prev; int tid; };
+static struct thread_head* thread_slot(void) {
+    void** tls;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(tls));
+    return (struct thread_head*)tls[1];
+}
+static void* slot_thread(void* arg) {
+    struct thread_head* self = thread_slot();
+    struct thread_head* creator = (struct thread_head*)arg;
+    return (void*)(long)(self->next == creator && creator->prev == self);
+}
+EXPORT int arm64_thread_slot(void) {
+    struct thread_head* self = thread_slot();
+    int r = 0;
+    if ((void*)self == (void*)pthread_self()) r |= 1;
+    if (self && self->tid == gettid()) r |= 2;
+    pthread_t t;
+    void* linked = 0;
+    if (pthread_create(&t, 0, slot_thread, self) == 0 && pthread_join(t, &linked) == 0) {
+        if (linked) r |= 4;
+        if (self->prev == 0) r |= 8;
+    }
+    return r;
 }
 
 // ---- plain libc calls ---------------------------------------------------------
@@ -123,6 +237,28 @@ static int my_format(char* out, size_t cap, const char* fmt, ...) {
 EXPORT int arm64_vsnprintf(char* out, int cap) {
     return my_format(out, (size_t)cap, "%s|%d|%.3f|%ld|%d|%d|%d|%d|%d|%.1f|%s", "va", 1, 2.5, 3L, 4, 5, 6, 7, 8, 9.5,
                      "end");
+}
+
+// Three named arguments and a va_list over the rest, handed to a host function: the shape of
+// facebook::simplejni::callStaticLongMethod(env, cls, mid, ...), which calls
+// CallStaticLongMethodV with WhatsApp's 79 arguments (#412). Five arrive in registers, the
+// other 74 on the stack.
+typedef long (*VaSumFn)(long n, va_list ap);
+static long va_forward(VaSumFn fn, long unused, long n, ...) {
+    (void)unused;
+    va_list ap;
+    va_start(ap, n);
+    long r = fn(n, ap);
+    va_end(ap);
+    return r;
+}
+
+EXPORT long arm64_va_many(VaSumFn fn) {
+    return va_forward(fn, 0, 79, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11L, 12L, 13L, 14L, 15L, 16L, 17L, 18L,
+                      19L, 20L, 21L, 22L, 23L, 24L, 25L, 26L, 27L, 28L, 29L, 30L, 31L, 32L, 33L, 34L, 35L, 36L, 37L,
+                      38L, 39L, 40L, 41L, 42L, 43L, 44L, 45L, 46L, 47L, 48L, 49L, 50L, 51L, 52L, 53L, 54L, 55L, 56L,
+                      57L, 58L, 59L, 60L, 61L, 62L, 63L, 64L, 65L, 66L, 67L, 68L, 69L, 70L, 71L, 72L, 73L, 74L, 75L,
+                      76L, 77L, 78L, 79L);
 }
 
 EXPORT int arm64_log_print(void) {
@@ -178,6 +314,17 @@ static void* thread_main(void* arg) {
     char buf[32];
     snprintf(buf, sizeof buf, "%ld", sum);  // the new thread calls the host too
     return (void*)strtol(buf, 0, 10);
+}
+
+// pthread_create's answer for a thread with a stack of `stack` bytes, joined when there is one.
+EXPORT int arm64_thread_error(long stack) {
+    pthread_attr_t attr;
+    pthread_t t;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (unsigned long)stack);
+    const int error = pthread_create(&t, &attr, thread_main, (void*)1);
+    if (!error) pthread_join(t, 0);
+    return error;
 }
 
 EXPORT long arm64_threads(void) {
@@ -306,6 +453,70 @@ EXPORT int arm64_fts(const char* dir, const char* name) {
     return found && g_fts_compares > 0;
 }
 
+// nftw, scandir and glob call back into arm64 code: nftw with arm64's struct stat, glob through the
+// functions of a glob_t (GLOB_ALTDIRFUNC). 7 when all three found `name` in `dir`.
+struct dirent { unsigned long ino; long off; unsigned short reclen; unsigned char type; char name[256]; };
+struct FTW { int base, level; };
+typedef struct {
+    size_t pathc, matchc, offs;
+    int flags;
+    char** pathv;
+    int (*errfunc)(const char*, int);
+    void (*closedir)(void*);
+    struct dirent* (*readdir)(void*);
+    void* (*opendir)(const char*);
+    int (*lstat)(const char*, struct a64_stat*);
+    int (*stat)(const char*, struct a64_stat*);
+} glob_t;
+int nftw(const char*, int (*)(const char*, const struct a64_stat*, int, struct FTW*), int, int);
+int scandir(const char*, struct dirent***, int (*)(const struct dirent*),
+            int (*)(const struct dirent**, const struct dirent**));
+int glob(const char*, int, int (*)(const char*, int), glob_t*);
+void globfree(glob_t*);
+char* strcpy(char*, const char*);
+static const char* g_wanted;
+static int g_walked, g_listed;
+static int walk_one(const char* path, const struct a64_stat* st, int kind, struct FTW* at) {
+    if (kind == 0 && at->level == 1 && !strcmp(path + at->base, g_wanted)) {
+        g_walked = st->size > 0 && (st->mode & 0170000) == 0100000;
+    }
+    return 0;
+}
+static int only_wanted(const struct dirent* e) { return !strcmp(e->name, g_wanted); }
+static int by_name(const struct dirent** a, const struct dirent** b) { return strcmp((*a)->name, (*b)->name); }
+static void* list_open(const char* path) { return g_listed = 0, (void*)path; }
+static struct dirent* list_read(void* d) {
+    static struct dirent e;
+    if (!d || g_listed++) return 0;
+    strcpy(e.name, "made-up");
+    return &e;
+}
+static void list_close(void* d) { (void)d; }
+static int list_stat(const char* path, struct a64_stat* st) {
+    (void)path;
+    memset(st, 0, sizeof *st);
+    st->mode = 0040700;
+    return 0;
+}
+EXPORT int arm64_walks(const char* dir, const char* name) {
+    g_wanted = name;
+    int found = nftw(dir, walk_one, 8, 1) == 0 && g_walked;
+    struct dirent** list = 0;
+    const int n = scandir(dir, &list, only_wanted, by_name);
+    if (n == 1 && !strcmp(list[0]->name, name)) found |= 2;
+    for (int i = 0; i < n; ++i) free(list[i]);
+    free(list);
+    glob_t g;
+    memset(&g, 0, sizeof g);
+    g.closedir = list_close, g.readdir = list_read, g.opendir = list_open, g.lstat = g.stat = list_stat;
+    if (glob("/x/made*", 0x40 | 0x8, 0, &g) == 0 && g.pathc == 1 && !strcmp(g.pathv[0], "/x/made-up/") &&
+        g.opendir == list_open) {
+        found |= 4;
+    }
+    globfree(&g);
+    return found;
+}
+
 // stat looked up with dlsym, as libraries that avoid import hooks do (Alibaba's SecurityGuard): it must
 // be the same arm64 wrapper the import binds to, which writes 128 bytes, not the shim's x86_64 one (144).
 void* dlsym(void*, const char*);
@@ -339,9 +550,84 @@ EXPORT int arm64_fdsan(void) {
     return ok;
 }
 
+// Handlers in an arm64 library: a signal the thread sends itself runs one at once, with arm64's
+// ucontext_t; one sent while it is blocked, when it is unblocked; one from another thread ends a
+// sleep. A bit for each step that is right.
+struct a64_sigaction { int flags; void* handler; unsigned long mask; void* restorer; };
+struct a64_ucontext {
+    unsigned long flags;
+    void* link;
+    struct { void* sp; int flags; unsigned long size; } stack;
+    unsigned long sigmask;
+    char padding[120];
+    __attribute__((aligned(16))) unsigned long fault_address;
+    unsigned long regs[31], sp, pc, pstate;
+    __attribute__((aligned(16))) unsigned records[4];
+};
+int sigaction(int, const struct a64_sigaction*, struct a64_sigaction*);
+int sigprocmask(int, const unsigned long*, unsigned long*);
+int raise(int);
+int pthread_kill(pthread_t, int);
+pthread_t pthread_self(void);
+int usleep(unsigned);
+void* signal(int, void*);
+static volatile int g_sig_plain, g_sig_info, g_sig_code_ok, g_sig_blocked, g_sig_sp_ok;
+static unsigned long g_sig_sp;
+static void on_plain(int sig) { g_sig_plain += sig; }
+static void on_info(int sig, void* info, struct a64_ucontext* uc) {
+    unsigned long now;
+    g_sig_info += sig == 12 && *(int*)info == 12;
+    g_sig_code_ok = uc->pc >= (unsigned long)&arm64_ctor_ran - 0x100000 &&
+                    uc->pc < (unsigned long)&arm64_ctor_ran + 0x100000 && uc->records[0] == 0x46508001;
+    g_sig_sp_ok = uc->sp <= g_sig_sp && uc->sp > g_sig_sp - 4096 && (unsigned long)&now < uc->sp;
+    sigprocmask(0, 0, &now);
+    g_sig_blocked = (now & 0x800) != 0;
+}
+static volatile int g_sig_slept;
+static void* sig_sleeper(void* started) {
+    *(volatile int*)started = 1;
+    g_sig_slept = usleep(20000000) == -1 && *__errno() == 4;
+    return 0;
+}
+EXPORT int arm64_signal_handlers(void) {
+    int ok = 0;
+    g_sig_plain = g_sig_info = g_sig_code_ok = g_sig_blocked = g_sig_sp_ok = g_sig_slept = 0;  // once an engine
+    signal(10, (void*)on_plain);
+    raise(10);
+    ok |= (g_sig_plain == 10) << 0;
+    struct a64_sigaction act = {4, (void*)on_info, 0, 0};  // SA_SIGINFO
+    sigaction(12, &act, 0);
+    g_sig_sp = (unsigned long)__builtin_frame_address(0);
+    raise(12);
+    ok |= (g_sig_info == 1 && g_sig_code_ok) << 1;
+    ok |= g_sig_sp_ok << 2;
+    unsigned long set = 0x800, now = 0;
+    sigprocmask(0, 0, &now);
+    ok |= (g_sig_blocked && !(now & 0x800)) << 3;
+    sigprocmask(0, &set, 0);
+    raise(12);
+    const int waited = g_sig_info == 1;
+    sigprocmask(1, &set, 0);
+    ok |= (waited && g_sig_info == 2) << 4;
+    volatile int started = 0;
+    pthread_t t;
+    struct a64_sigaction plain = {0, (void*)on_plain, 0, 0};
+    sigaction(10, &plain, 0);
+    pthread_create(&t, 0, sig_sleeper, (void*)&started);
+    while (!started) usleep(1000);
+    usleep(50000);
+    pthread_kill(t, 10);
+    pthread_join(t, 0);
+    ok |= (g_sig_slept && g_sig_plain == 20) << 5;
+    signal(10, 0);
+    signal(12, 0);
+    return ok;
+}
+
 // WebRTC's interface listing on Android (rtc::getifaddrs, ifaddrs_android.cc), as Provision Home's
-// libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent with send() over a
-// NETLINK_ROUTE socket and read with recv() in 4096-byte reads, then if_indextoname and SIOCGIFFLAGS
+// libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent over a
+// NETLINK_ROUTE socket and read in 4096-byte reads (with sendto() and recvfrom(), what Bionic's fortified
+// send() and recv() are, #431; the second request uses the plain calls), then if_indextoname and SIOCGIFFLAGS
 // for each address. Returns the number of addresses when every step worked, each name resolved, each
 // interface is up and running and the count is libc getifaddrs' count; a negative step number
 // otherwise. *unsupported is 1 when another request got NLMSG_ERROR EOPNOTSUPP.
@@ -349,6 +635,8 @@ typedef long ssize_t;
 int socket(int, int, int);
 ssize_t send(int, const void*, size_t, int);
 ssize_t recv(int, void*, size_t, int);
+ssize_t sendto(int, const void*, size_t, int, const void*, unsigned);
+ssize_t recvfrom(int, void*, size_t, int, void*, unsigned*);
 int ioctl(int, int, ...);
 int close(int);
 char* if_indextoname(unsigned, char*);
@@ -397,11 +685,11 @@ EXPORT int arm64_netlink_ifaddrs(int* unsupported) {
     req.h.type = 22;      // RTM_GETADDR
     req.h.flags = 0x301;  // NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH, as WebRTC asks
     req.h.seq = 1;
-    if (send(fd, &req, req.h.len, 0) != (ssize_t)req.h.len) return -2;
+    if (sendto(fd, &req, req.h.len, 0, 0, 0) != (ssize_t)req.h.len) return -2;
     static char buf[4096];
     int addresses = 0, done = 0;
     while (!done) {
-        const ssize_t n = recv(fd, buf, sizeof buf, 0);
+        const ssize_t n = recvfrom(fd, buf, sizeof buf, 0, 0, 0);
         if (n <= 0) return -3;
         for (ssize_t at = 0; at + (ssize_t)sizeof(struct nl_hdr) <= n && !done;) {
             const struct nl_hdr* h = (const struct nl_hdr*)(buf + at);

@@ -1336,6 +1336,61 @@ void test_app_links() {
                                                    !al::is_extension_origin("C:\\x\\chrome-extension://"));
 }
 
+// What a store's interrupted session left in staging\, and what is still being written there.
+// App details' Clear storage and Clear cache: which folders of the Android filesystem are the package's.
+void test_saved_folders() {
+    using namespace winapk::launcher;
+    namespace fs = std::filesystem;
+    std::printf("saved folders\n");
+    const fs::path a = "android";
+    const auto has = [](const std::vector<fs::path>& v, const fs::path& p) {
+        return std::find(v.begin(), v.end(), p) != v.end();
+    };
+    const std::vector<fs::path> clear = data_folders(a, "x 1", "com.x.y", false),
+                                all = data_folders(a, "x 1", "com.x.y", true);
+    const fs::path obb = a / "sdcard" / "Android" / "obb" / "com.x.y";
+    check("Clear storage takes the data folder, by the library's name", has(clear, a / "data" / "data" / "x 1"));
+    check("and the device-protected one", has(clear, a / "data" / "user_de" / "0" / "com.x.y"));
+    check("the obb folder goes only at an uninstall", !has(clear, obb) && has(all, obb));
+    for (const fs::path& c : cache_folders(a, "x 1", "com.x.y")) {  // each inside a data folder, never one itself
+        check("a cache is inside a data folder", std::any_of(clear.begin(), clear.end(), [&](const fs::path& d) {
+            return c != d && c.generic_string().rfind(d.generic_string() + "/", 0) == 0;
+        }));
+    }
+    std::vector<std::string> names = {"", ".", "..", "../x"};
+#ifdef _WIN32
+    names.insert(names.end(), {"a\\b", "C:"});  // a folder's name like any other elsewhere
+#endif
+    for (const std::string& bad : names) {
+        check("no folder for a name that is not one", data_folders(a, "x", bad, true).empty() &&
+              data_folders(a, bad, "com.x.y", true).empty() && cache_folders(a, bad, "com.x.y").empty());
+    }
+}
+
+void test_leftovers() {
+    using namespace winapk::launcher;
+    namespace fs = std::filesystem;
+    std::printf("leftovers\n");
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path() / "winapk-leftovers-test";
+    fs::remove_all(dir, ec);
+    const auto now = fs::file_time_type::clock::now();
+    const auto old = now - std::chrono::hours(4 * 24);
+    fs::create_directories(dir / "session-1-ab");
+    fs::create_directories(dir / "session-2-cd");
+    for (const char* f : {"session-1-ab/base.apk", "session-2-cd/base.apk", "helper-x.log", "new.apk"})
+        std::ofstream(dir / f) << "x";
+    for (const char* f : {"session-1-ab/base.apk", "session-1-ab", "session-2-cd", "helper-x.log"})
+        fs::last_write_time(dir / f, old);
+    remove_older_than(dir, kSessionMaxAge);
+    check("an old session and an old log are removed",
+          !fs::exists(dir / "session-1-ab") && !fs::exists(dir / "helper-x.log"));
+    check("a session written to since stays, and a new file",
+          fs::exists(dir / "session-2-cd/base.apk") && fs::exists(dir / "new.apk"));
+    remove_older_than(dir / "none", kSessionMaxAge);  // no folder: nothing to do
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     test_runs();
     test_settings();
@@ -1348,6 +1403,8 @@ int main() {
     test_store_setup();
     test_debug_threads();
     test_library_files();
+    test_saved_folders();
+    test_leftovers();
     test_maintenance();
     test_update_signer();
     test_third_party_stores();

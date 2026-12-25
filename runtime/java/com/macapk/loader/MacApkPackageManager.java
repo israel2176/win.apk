@@ -395,7 +395,8 @@ public final class MacApkPackageManager extends PackageManager {
                             new ComponentName(this.packageName, e.name), flags));
                     } catch (NameNotFoundException ignored) {}
                 }
-                info.services = out.toArray(new ServiceInfo[0]);
+                // Null when none matched, as AOSP's ArrayUtils.trimToSize leaves it (componentArray too).
+                if (!out.isEmpty()) info.services = out.toArray(new ServiceInfo[0]);
             }
             if ((flags & GET_PROVIDERS) != 0 && !providers.isEmpty()) {
                 java.util.List<ProviderInfo> out = new java.util.ArrayList<>();
@@ -405,7 +406,7 @@ public final class MacApkPackageManager extends PackageManager {
                             new ComponentName(this.packageName, e.name), flags));
                     } catch (NameNotFoundException ignored) {}
                 }
-                info.providers = out.toArray(new ProviderInfo[0]);
+                if (!out.isEmpty()) info.providers = out.toArray(new ProviderInfo[0]);
             }
             // GET_PERMISSIONS. AOSP fills BOTH the permissions the package
             // DEFINES (<permission>) and the ones it REQUESTS
@@ -574,7 +575,7 @@ public final class MacApkPackageManager extends PackageManager {
             if (!macapkIsComponentEnabled(e.name, e.enabled, flags)) continue;
             out.add(toActivityInfo(e, flags));
         }
-        return out.toArray(new android.content.pm.ActivityInfo[0]);
+        return out.isEmpty() ? null : out.toArray(new android.content.pm.ActivityInfo[0]);
     }
 
     // The APK's signing certificate(s), as a device's PackageManager reports
@@ -1437,14 +1438,15 @@ public final class MacApkPackageManager extends PackageManager {
             // know them. Additive, null for a package without any.
             fillSplitFields(ai, info, apk);
         }
-        // Win.apk: another installed package's APKs by their Android names too, as
-        // this package's own (makeAppInfo).
+        // Win.apk: another installed package's APKs and library directory by their
+        // Android names too, as this package's own (makeAppInfo).
         ApplicationInfo pai = info != null ? info.applicationInfo : null;
         if (pai != null) {
             pai.sourceDir             = InstalledSplits.androidPath(pai.sourceDir);
             pai.publicSourceDir       = InstalledSplits.androidPath(pai.publicSourceDir);
             pai.splitSourceDirs       = InstalledSplits.androidPaths(pai.splitSourceDirs);
             pai.splitPublicSourceDirs = InstalledSplits.androidPaths(pai.splitPublicSourceDirs);
+            pai.nativeLibraryDir      = InstalledSplits.androidPath(pai.nativeLibraryDir);
         }
         return info;
     }
@@ -3896,6 +3898,7 @@ public final class MacApkPackageManager extends PackageManager {
         if (providers.isEmpty()) return Collections.emptyList();
         java.util.List<ProviderInfo> out = new java.util.ArrayList<>();
         for (Manifest.ProviderEntry e : providers.values()) {
+            if (e.authorities.isEmpty()) continue;   // AOSP ComponentResolver.queryProviders
             try {
                 out.add(getProviderInfo(
                     new ComponentName(this.packageName, e.name), flags));
@@ -4715,6 +4718,21 @@ public final class MacApkPackageManager extends PackageManager {
         {
             Manifest m = manifest();
             info.enabled = (m == null) || m.applicationEnabled;
+            // PackageInfoUtils.updateApplicationInfo: setApplicationEnabledSetting's value over it.
+            switch (applicationEnabledSetting) {
+                case COMPONENT_ENABLED_STATE_ENABLED:
+                    info.enabled = true;
+                    break;
+                case COMPONENT_ENABLED_STATE_DISABLED:
+                case COMPONENT_ENABLED_STATE_DISABLED_USER:
+                    info.enabled = false;
+                    break;
+                case COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED:
+                    info.enabled = (flags & MATCH_DISABLED_UNTIL_USED_COMPONENTS) != 0;
+                    break;
+                default:
+                    break;
+            }
         }
         // AOSP reports the INSTALLED apk's absolute path. Ours is whatever path
         // the launcher was handed, which can be relative -- and a relative
@@ -4784,23 +4802,17 @@ public final class MacApkPackageManager extends PackageManager {
         // AOSP's ApplicationInfo.dataDir is the directory getDataDir() returns.
         String ddir = reportedDataDir != null ? reportedDataDir : dataDir;
         info.dataDir          = ddir;
-        // AOSP always sets these; an app that opts into direct-boot storage
-        // reads them, and a null is a NullPointerException in the caller rather
-        // than a graceful "no such storage".
-        //
-        // DELIBERATE DIVERGENCE, and it is honest: on a device these are three
-        // DIFFERENT directories (/data/user/0/<pkg>, /data/user_de/0/<pkg>)
-        // because file-based encryption splits credential- from device-
-        // protected storage. Mac.apk has exactly one storage area -- which is
-        // also what Context.isDeviceProtectedStorage() (false) and
-        // Context.createDeviceProtectedStorageContext() (returns `this`) already
-        // say -- so pointing all three at the same real directory is the answer
-        // that agrees with the rest of the framework. Splitting them would need
-        // the Context side to split too, or an app would write through the
-        // device-protected Context and read back through a path that does not
-        // contain the file.
-        info.deviceProtectedDataDir     = ddir;
+        // Two directories, as on a device: credential-protected storage is the
+        // data dir (/data/user/0/<pkg>), device-protected storage its sibling
+        // /data/user_de/0/<pkg> (the file remap puts it under the android root,
+        // data/user_de/0/<pkg>). AOSP's ContextImpl takes a device-protected
+        // context's files from here, and code that keeps each storage's copy
+        // apart relies on it: Play services' Chimera writes its module config in
+        // device-protected storage and then deletes the credential-protected
+        // copy, which was the file just written while both were one directory.
         info.credentialProtectedDataDir = ddir;
+        info.deviceProtectedDataDir     = ddir != null && ddir.startsWith("/data/user/0/")
+            ? "/data/user_de/0/" + ddir.substring("/data/user/0/".length()) : ddir;
         // NOT the raw loader value -- see nativeLibraryPath(): on a device this
         // directory lives under the INSTALL tree, never under the data tree.
         info.nativeLibraryDir = nativeLibraryPath();
@@ -5186,8 +5198,10 @@ public final class MacApkPackageManager extends PackageManager {
     // there, and that is the device's own answer, not a degradation: the
     // golden AVD reads PM.aipath.nativeLibraryDir.{exists,isDirectory,canRead}
     // = 0/0/0 for the probe app.
+    //
+    // Win.apk: by its Android name, as sourceDir is and as /proc/self/maps names it.
     private String nativeLibraryPath() {
-        return nativeLibraryDir;
+        return InstalledSplits.androidPath(nativeLibraryDir);
     }
 
     /** AOSP reports installed paths absolutely; a relative apkPath resolves
@@ -5894,6 +5908,7 @@ public final class MacApkPackageManager extends PackageManager {
         if (ri == null && macapkStandInsActive()) ri = macapkResolveGmsLegacySignInService(intent);
         if (ri == null && macapkStandInsActive()) ri = macapkResolveGmsLocationService(intent);
         if (ri == null) ri = macapkResolveCustomTabsService(intent);
+        if (ri == null) ri = macapkResolveSpeechService(intent);
         if (ri != null) out.add(ri);
         if (intent == null) return out;
 
@@ -6013,6 +6028,7 @@ public final class MacApkPackageManager extends PackageManager {
         if (ri == null && macapkStandInsActive()) ri = macapkResolveGmsLegacySignInService(intent);
         if (ri == null && macapkStandInsActive()) ri = macapkResolveGmsLocationService(intent);
         if (ri == null) ri = macapkResolveCustomTabsService(intent);
+        if (ri == null) ri = macapkResolveSpeechService(intent);
         if (ri != null) return ri;
         // Fall through to the hosted package's own services (v1.0.1177). This
         // is the call firebase-messaging's ServiceStarter makes to locate the
@@ -6048,6 +6064,37 @@ public final class MacApkPackageManager extends PackageManager {
         si.applicationInfo = app;
         android.content.IntentFilter f = new android.content.IntentFilter();
         f.addAction(HostCustomTabsService.ACTION);
+        ResolveInfo ri = new ResolveInfo();
+        ri.serviceInfo = si;
+        ri.filter = f;
+        ri.resolvePackageName = MACAPK_HOST_PACKAGE;
+        ri.isDefault = true;
+        ri.match = android.content.IntentFilter.MATCH_CATEGORY_EMPTY;
+        return ri;
+    }
+
+    /** The host's text to speech engine (HostSpeechService): a system app's
+     *  service, which TtsEngines ranks and names. */
+    private ResolveInfo macapkResolveSpeechService(Intent intent) {
+        if (intent == null || !android.speech.tts.TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE
+                .equals(intent.getAction())) return null;
+        String want = intent.getPackage();
+        if (want != null && !MACAPK_HOST_PACKAGE.equals(want)) return null;
+        ComponentName explicit = intent.getComponent();
+        if (explicit != null && !MACAPK_HOST_PACKAGE.equals(explicit.getPackageName())) return null;
+        android.content.pm.ServiceInfo si = new android.content.pm.ServiceInfo();
+        si.packageName = MACAPK_HOST_PACKAGE;
+        si.name = HostSpeechService.class.getName();
+        si.nonLocalizedLabel = "Windows";
+        si.exported = true;
+        si.enabled = true;
+        android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.packageName = MACAPK_HOST_PACKAGE;
+        app.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM;
+        app.enabled = true;
+        si.applicationInfo = app;
+        android.content.IntentFilter f = new android.content.IntentFilter();
+        f.addAction(intent.getAction());
         ResolveInfo ri = new ResolveInfo();
         ri.serviceInfo = si;
         ri.filter = f;
