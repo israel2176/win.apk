@@ -331,7 +331,7 @@ int dequeue_buffer(ANativeWindow*, ANativeWindowBuffer**, int* fence) {
 int queue_buffer(ANativeWindow*, ANativeWindowBuffer*, int) { return -ENOSYS; }
 int cancel_buffer(ANativeWindow*, ANativeWindowBuffer*, int) { return -ENOSYS; }
 
-// Every live layer, for a pbuffer going away (windowSurfaceDestroyed).
+// Every live layer, for a pbuffer going away (windowSurfaceReleased).
 std::mutex g_layers_lock;
 std::vector<Layer*> g_layers;
 

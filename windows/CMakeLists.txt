@@ -571,7 +571,7 @@ if(WINAPK_JNI_INCLUDE)
 
   # libvulkan as an app's native code calls it (test/vulkan_test.cpp), on the loader and driver
   # beside it: run from the staged bin\, where SwiftShader stands in for a GPU.
-  add_executable(winapk-vulkan-test test/vulkan_test.cpp host/vk/guest_vk.cpp)
+  add_executable(winapk-vulkan-test test/vulkan_test.cpp host/vk/guest_vk.cpp host/vsync_clock.cpp)
   target_include_directories(winapk-vulkan-test PRIVATE host include third_party/khronos "${WINAPK_JNI_INCLUDE}"
                              "${WINAPK_JNI_INCLUDE}/win32")
   target_link_options(winapk-vulkan-test PRIVATE -static)
