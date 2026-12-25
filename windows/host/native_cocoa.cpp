@@ -1630,9 +1630,10 @@ void phone_size_dp(int* w, int* h) {
     *h = g_phone_h.load();
 }
 
-void guest_frame_present(const uint32_t* argb, int w, int h) {
-    // A child process of the app has no window: its frames go to the window process's.
-    if (guest_remote_sender() && guest_remote_send(argb, w, h)) return;
+namespace {
+
+// A frame of the app's native window: where it goes, and that the other place holds none.
+bool guest_frame_above(int w, int h) {
     if (g_guest_last_ms.exchange(GetTickCount64()) == 0) {
         std::fprintf(stderr, "[win.apk] native window: first frame from the app's native code (%dx%d)\n", w, h);
     }
@@ -1645,15 +1646,23 @@ void guest_frame_present(const uint32_t* argb, int w, int h) {
     static std::atomic<int> last_z{-1};
     const int z = g_guest_layer_z.load() == 1 ? 1 : 0;
     const int was = last_z.exchange(z);
-    if (z == 1) {
-        if (was == 0) hwui_host_layer_above(nullptr, 0, 0);
-        hwui_host_layer(argb, w, h);
-    } else {
-        if (was == 1) hwui_host_layer(nullptr, 0, 0);
-        hwui_host_layer_above(argb, w, h);
-    }
+    if (z == 1 && was == 0) hwui_host_layer_above(nullptr, 0, 0);
+    if (z == 0 && was == 1) hwui_host_layer(nullptr, 0, 0);
+    return z == 0;
 }
 
+}  // namespace
+
+void guest_frame_present(const uint32_t* argb, int w, int h) {
+    // A child process of the app has no window: its frames go to the window process's.
+    if (guest_remote_sender() && guest_remote_send(argb, w, h)) return;
+    if (guest_frame_above(w, h)) hwui_host_layer_above(argb, w, h);
+    else hwui_host_layer(argb, w, h);
+}
+
+void guest_frame_present_shared(int id, int index, int w, int h) {
+    hwui_shared_queue(id, index, w, h, guest_frame_above(w, h));
+}
 
 namespace {
 

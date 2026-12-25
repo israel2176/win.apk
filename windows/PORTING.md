@@ -869,16 +869,6 @@ Still open:
   size changed. Native engines (NativeActivity, a GL game's surface) are
   relaunched too unless they declare `density`; untried on a real GL game
   under Windows.
-- The window is painted with GDI from a readback of every frame (the GL views
-  and the app's native frames included) and DWM composites it: no tearing,
-  but a copy per frame and no vsync. A DXGI swap chain on the window with
-  ANGLE rendering into it would remove the copy; the letterbox, the overlay
-  and the stale-frame rule would move into it.
-- An invalidation costs a redraw, a copy and a blit of the whole window: one
-  small animating view (a spinner, a caret, a pulsing hint) is a whole-window
-  frame 60 times a second. Win.apk's own views had a partial redraw behind a
-  switch, removed with them; AOSP's software renderer redraws its dirty area,
-  but the frame is still read back and blitted whole.
 - An app that fixed its orientation and runs in a maximized window gets a
   centred box; Android also offers a user-aspect-ratio override there, which
   the record's own orientation stands in for (`windowOverrideOrientation`).
@@ -1055,11 +1045,9 @@ and `egl*` calls land in forwarders generated from the Khronos headers
 (`tools/gen_gl_stubs.py`, headers in `third_party/khronos`) that look ANGLE up
 on first use, so the runtime still starts without it.
 
-The framework context is ANGLE on Direct3D 11, falling back to WARP and then
-to SwiftShader. Each GL
-view renders into its own pbuffer; after a frame the pixels are read back and
-shown, with the Java UI composited on top as the overlay layer. A swap chain
-on the window would skip the copy; that is left for later.
+An app's GL is ANGLE on Direct3D 11, falling back to WARP and then
+to SwiftShader, on a display of its own. The graphics DLL's compositor draws its frames into the
+window's swap chain, under the app's windows (`windows/README.md`, "AOSP graphics").
 
 An app's native code gets the same display (`host/gl/guest_gl.cpp`): every
 GLES 1.1-3.2, GLES 2 extension and EGL 1.5 function wrapped for the System V
@@ -1071,14 +1059,15 @@ coordinate generation; `ANGLE_GLES1_EXT`: SDL 1.2's renderer draws with
 that need a window by hand. Its `ANativeWindow` (`host/native_window.cpp`) is a
 size and a format; a window surface on it is a square pbuffer as long as the
 window's longer side, so the app can turn to landscape after making it, and
-`eglSwapBuffers` reads the window's corner back and presents it as the guest
+`eglSwapBuffers` presents the window's corner as the guest
 layer (`ANativeWindow_unlockAndPost` presents the same way for apps that draw
 in software). The view tree goes over the guest layer through the hole the
 owning SurfaceView punches (`SurfaceView.macapkNativeWindowLayerZ`), as
 upstream composites its CAMetalLayer.
 
-The read-back on a presenting swap is synchronous (`glReadPixels` into client
-memory, as since the window surface was added): the GL thread stalls on the
+A presenting swap copies the frame on the GPU into a texture the compositor has
+opened (`host/gl/shared_frames.h`). Where the GPU does not share it, it is read
+back (`glReadPixels` into client memory): the GL thread then stalls on the
 GPU->CPU copy (~2.5-3 ms/frame on WARP at 474x630), but every app draws.
 
 An asynchronous read through two pixel pack buffers (each swap issuing its
@@ -1089,9 +1078,8 @@ pipeline is wrong for an app that renders on demand: a Flutter UI (Impeller on
 OpenGL ES) draws a startup burst then idles, and its last, settled frame was
 issued into a buffer but never mapped, there being no next swap to map it and
 no later tick on the app's own GL thread, so the window stayed blank
-(`org.localsend.localsend_app` in the sweep). The fix that removes the stall
-for every app is a swap chain on the window that skips the CPU copy entirely,
-a separate planned issue.
+(`org.localsend.localsend_app` in the sweep). The texture has no such frame
+left behind: a swap returns once its own frame is with the compositor.
 `winapk-gl-test` draws, reads back and checks a frame on CI's software backends.
 
 Exit: Java-only apps from the compatibility list draw and respond to input

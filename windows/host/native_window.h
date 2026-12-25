@@ -32,6 +32,8 @@ const void* native_window_handle();
 // A frame from the app's native code for the window, 0xAARRGGBB rows, top row
 // first. Any thread (native_cocoa.cpp).
 void guest_frame_present(const uint32_t* argb, int w, int h);
+// The same of a frame that is the bottom left w x h px of buffer `index` of the stream `id` (hwui_host.h, hwui_shared_open).
+void guest_frame_present_shared(int id, int index, int w, int h);
 
 // The window's content area in pixels, once the render thread has run; else
 // false (native_cocoa.cpp).

@@ -612,7 +612,7 @@ checked against its SHA-256.
   can call and the ANGLE loaded resolves (`host/gl/guest_gl_extensions.cpp`):
   Skia and Flutter give up on GL when a listed one's function is missing. An app's `ANativeWindow` (`host/native_window.cpp`) is
   a size and a format; a window surface on it is a pbuffer that grows with
-  the window, and `eglSwapBuffers` reads it back and presents it. A Surface
+  the window, and `eglSwapBuffers` presents its frame. A Surface
   built on a SurfaceTexture (a TextureView's: libpag's `PAGView`, a video or
   camera preview) gets a window of its own, one per stream, of the stream's
   default buffer size: its frames (`eglSwapBuffers`, `ANativeWindow_unlockAndPost`,
@@ -652,14 +652,17 @@ checked against its SHA-256.
 All of an app's GL, from Java or native code, is on one ANGLE display of the
 app's own (`host/gl/gl_surface.cpp`), drawn by the app's own threads; the host
 draws nothing on it, because ANGLE takes no lock between contexts that share
-nothing on one Direct3D 11 device. A window surface's frame is read back at
-the app's swap, on its thread, and becomes a layer under the app's windows
+nothing on one Direct3D 11 device. At the app's swap, on its thread, a
+window surface's frame is copied on the GPU into one of three textures that the
+compositor's own device has opened by their Direct3D share handles
+(`host/gl/shared_frames.h`), or read back as pixels where the GPU does not share
+them (Wine) and for a child process's window, and becomes a layer under the app's windows
 (below); until a SurfaceView's producer has drawn, the render tick shows black
 in its place, as AOSP's SurfaceView shows its background layer.
 The app's GL threads share one ANGLE display, whose Direct3D 11 renderer holds one context's state at a time, so each GL call takes the
 display's turn (`host/gl/gl_turn.h`): one call at a time, and a context
 another thread displaced is made current again before its thread's next call.
-Vulkan (`host/vk/guest_vk.cpp`) reaches the screen as a GL window surface does: an app's native code calls the PC's
+Vulkan (`host/vk/guest_vk.cpp`) reaches the screen as the guest layer: an app's native code calls the PC's
 Vulkan (the loader beside the runtime and the GPU's driver, or SwiftShader on a
 PC with none) through System V wrappers generated from `vulkan_core.h`
 (`tools/gen_vk_thunks.py`), each dispatching on the instance's or device's
@@ -694,7 +697,7 @@ magnifier's popup, a drag shadow) is a layer as well, which Win.apk's
 `SurfaceControl` keeps in SurfaceFlinger's tree (parent, position, z, shown, as
 Transactions set them) and `Compositor` draws over its window. A
 window drawn in software (`hardwareAccelerated="false"`) posts its bitmap to
-its layer. What the host has as pixels (an EGL window surface read back, a SurfaceView's
+its layer. What the host has (an EGL window surface's frame, as a texture; as pixels a SurfaceView's
 `lockCanvas`, an app's native window, a video frame) is a host layer under the
 windows, seen through the hole a SurfaceView punches (from `draw`, or from
 `dispatchDraw` when the view will not draw and has no background, as AOSP's
