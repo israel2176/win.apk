@@ -52,7 +52,7 @@ for act in PlatformActivity ForkActivity Fork14Activity; do
             check "$log" "its loader uploaded on its own thread" \
                 "GLPROBE: $name loader uploaded #300 on GLThread $name loader"
             colour=$([[ "$act" == ForkActivity ]] && echo 0000ff || echo ff0000)
-            python3 "$(dirname "$0")/../frame_pixels.py" "$OUT/$act.bmp" "the left=$colour@2,33" \
+            "${PYTHON:-python3}" "$(dirname "$0")/../frame_pixels.py" "$OUT/$act.bmp" "the left=$colour@2,33" \
                 "the middle=$colour@50,50" "bottom right=$colour@98,99" "bottom left=00ff00@2,99" || fail=1
             if command -v cygpath > /dev/null 2>&1; then
                 check "$log" "its frames stayed on the GPU" "the window surface's [0-9x]+ frames stay on the GPU"
