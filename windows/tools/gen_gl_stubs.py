@@ -73,7 +73,8 @@ ANGLE_GLES1_EXT = {
 }
 
 # The calls whose forwarder hands its function to gl_turn.h's own code instead of taking a plain
-# turn: what a thread has current is remembered there. gl_configs.h's two take the turn themselves.
+# turn: what a thread has current is remembered there. gl_configs.h's two and gl_images.h's two take
+# the turn themselves.
 TURN_CALLS = {
     "eglMakeCurrent": "gl_turn_make_current",
     "eglReleaseThread": "gl_turn_release_thread",
@@ -81,6 +82,8 @@ TURN_CALLS = {
     "eglDestroySurface": "gl_turn_destroy_surface",
     "eglGetConfigs": "gl_get_configs",
     "eglChooseConfig": "gl_choose_config",
+    "glEGLImageTargetTexture2DOES": "gl_image_target_texture",
+    "glCopyTexSubImage2D": "gl_copy_tex_sub_image_2d",
 }
 # The calls that take no turn: they read the thread's own EGL state or look a name up, and touch no
 # context's state and no device.
@@ -103,7 +106,7 @@ GUEST_OVERRIDES = {
     "eglGetDisplay", "eglGetPlatformDisplay", "eglInitialize", "eglTerminate", "eglChooseConfig",
     "eglCreateWindowSurface", "eglCreatePlatformWindowSurface", "eglDestroySurface", "eglSwapBuffers", "eglQuerySurface",
     "eglMakeCurrent", "eglGetCurrentSurface", "eglSurfaceAttrib", "eglBindTexImage", "eglReleaseTexImage",
-    "eglCopyBuffers", "eglSwapInterval", "eglDestroyContext",
+    "eglCopyBuffers", "eglSwapInterval", "eglDestroyContext", "eglCreateImage", "eglDestroyImage",
     "eglGetProcAddress", "glDebugMessageCallback", "glDebugMessageCallbackKHR",
     # The extension lists, which name only what the guest can call (EXTENSION_SOURCES).
     "glGetString", "glGetStringi", "glGetIntegerv", "eglQueryString",
@@ -115,7 +118,7 @@ GUEST_OVERRIDES = {
 GUEST_OWN = {
     "eglGetPlatformDisplayEXT", "eglCreatePlatformWindowSurfaceEXT", "eglSwapBuffersWithDamageKHR",
     "eglSwapBuffersWithDamageEXT", "eglPresentationTimeANDROID", "eglSetDamageRegionKHR",
-    "eglDupNativeFenceFDANDROID",
+    "eglDupNativeFenceFDANDROID", "eglGetNativeClientBufferANDROID",
 }
 # ... and those that forward to ANGLE's function of the same name.
 GUEST_FORWARDED = {

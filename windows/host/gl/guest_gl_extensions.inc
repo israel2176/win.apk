@@ -395,6 +395,7 @@
     {"EGL_ANDROID_GLES_layers", ""}, \
     {"EGL_ANDROID_framebuffer_target", ""}, \
     {"EGL_ANDROID_front_buffer_auto_refresh", ""}, \
+    {"EGL_ANDROID_get_native_client_buffer", ""}, \
     {"EGL_ANDROID_image_native_buffer", ""}, \
     {"EGL_ANDROID_native_fence_sync", ""}, \
     {"EGL_ANDROID_presentation_time", ""}, \

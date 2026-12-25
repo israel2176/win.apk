@@ -32,6 +32,7 @@
 #include "native_media.h"
 #include "ndk_binder.h"
 #include "ndk_camera.h"
+#include "ndk_hardware_buffer.h"
 #include "ndk_image_decoder.h"
 #include "ndk_neural_networks.h"
 #include "native_sensor.h"
@@ -510,6 +511,8 @@ void* resolve_system(const char* name) {
     if (void* p = winapk::host::ndk_camera_resolve(name)) return p;
     if (void* p = winapk::host::native_sensor_resolve(name)) return p;
     if (void* p = winapk::host::native_opensles_resolve(name)) return p;
+    if (void* p = winapk::host::ndk_hardware_buffer_resolve(name)) return p;
+    if (void* p = winapk::host::native_hardware_buffer_resolve(name)) return p;
     if (void* p = winapk::host::ndk_image_decoder_resolve(name)) return p;
     if (void* p = winapk::host::ndk_binder_resolve(name)) return p;
     if (void* p = winapk::host::ndk_neural_networks_resolve(name)) return p;
