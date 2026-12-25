@@ -1469,6 +1469,23 @@ WINAPK_GUEST_ABI int g_tgkill(int tgid, int tid, int sig) {
     return 0;
 }
 WINAPK_GUEST_ABI int g_tkill(int tid, int sig) { return g_tgkill(-1, tid, sig); }
+// The process group is the app's process: Win.apk gives it no other.
+WINAPK_GUEST_ABI int g_killpg(int group, int sig) {
+    if (group < 0) return *guest_errno() = kEINVAL, -1;
+    return g_kill(-group, sig);
+}
+// rt_sigqueueinfo and rt_tgsigqueueinfo: the sender writes the whole siginfo_t. `tid` 0: the process.
+int64_t queue_info(int tgid, int tid, int sig, const void* info) {
+    if (tgid != g_getpid()) return *guest_errno() = kESRCH, -1;
+    if (!info) return *guest_errno() = kEFAULT, -1;
+    SignalInfo with{0, 0, 0};
+    std::memcpy(&with.code, static_cast<const char*>(info) + 8, sizeof with.code);
+    std::memcpy(&with.value, static_cast<const char*>(info) + 24, sizeof with.value);
+    const int err = tid ? signal_send(static_cast<uint32_t>(tid), sig, &with)
+                        : signal_send_process(sig, &with, GetCurrentThreadId());
+    if (err) return *guest_errno() = err, -1;
+    return 0;
+}
 
 // fork, vfork and waitpid. Windows cannot copy a running process, and an app
 // here has no other process it could have started, so a fork fails as a
@@ -1998,6 +2015,11 @@ WINAPK_GUEST_ABI int64_t g_syscall(int64_t nr, int64_t a, int64_t b, int64_t c, 
         case 39: return g_getpid();
         case 200: return g_tkill(static_cast<int>(a), static_cast<int>(b));
         case 234: return g_tgkill(static_cast<int>(a), static_cast<int>(b), static_cast<int>(c));
+        case 129:
+            return queue_info(static_cast<int>(a), 0, static_cast<int>(b), reinterpret_cast<const void*>(c));
+        case 297:
+            return queue_info(static_cast<int>(a), static_cast<int>(b), static_cast<int>(c),
+                              reinterpret_cast<const void*>(d));
         case 24: SwitchToThread(); signal_take_posted(); return 0;  // sched_yield
         case 204: return affinity_syscall(static_cast<int>(a), static_cast<size_t>(b), reinterpret_cast<void*>(c));
         case 318: return g_getrandom(reinterpret_cast<void*>(a), static_cast<size_t>(b), 0);
@@ -3648,11 +3670,11 @@ WINAPK_GUEST_ABI int g_getloadavg(double* averages, int n) {
     return n;
 }
 
-// Signal names: sys_signame[SIGSEGV] is "segv", sys_siglist and strsignal give the description.
+// Signal names: sys_signame[SIGSEGV] is "SEGV", sys_siglist and strsignal give the description.
 const char* kSigNames[65] = {
-    nullptr, "hup", "int", "quit", "ill", "trap", "abrt", "bus", "fpe", "kill", "usr1", "segv", "usr2", "pipe",
-    "alrm", "term", "stkflt", "chld", "cont", "stop", "tstp", "ttin", "ttou", "urg", "xcpu", "xfsz", "vtalrm",
-    "prof", "winch", "io", "pwr", "sys"};
+    nullptr, "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE",
+    "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM",
+    "PROF", "WINCH", "IO", "PWR", "SYS"};
 const char* kSigList[65] = {
     nullptr, "Hangup", "Interrupt", "Quit", "Illegal instruction", "Trap", "Aborted", "Bus error",
     "Floating point exception", "Killed", "User signal 1", "Segmentation fault", "User signal 2", "Broken pipe",
@@ -3962,7 +3984,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("adjtimex", g_adjtimex),
     WINAPK_SHIM("clock_adjtime", g_clock_adjtime),
     WINAPK_SHIM("setpgid", g_ok0),
-    WINAPK_SHIM("killpg", g_ok0),
+    WINAPK_SHIM("killpg", g_killpg),
     WINAPK_SHIM("nice", g_ok0),
     WINAPK_SHIM("setuid", g_ok0),
     WINAPK_SHIM("setgid", g_ok0),

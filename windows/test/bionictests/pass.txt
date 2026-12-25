@@ -216,6 +216,7 @@ ctype.toupper_l
 dirent.fdopendir_invalid
 dirent.scandir64_ENOENT
 dirent.scandir_ENOENT
+dirent.scandir_filter
 dirent.scandirat64_ENOENT
 dirent.scandirat_ENOENT
 elf.have_ELF_ST_INFO_macros
@@ -235,14 +236,23 @@ eventfd.smoke
 execinfo.backtrace
 execinfo.backtrace_cutoff_frames
 execinfo.backtrace_errors
+execinfo.backtrace_symbols
 execinfo.backtrace_symbols_errors
+execinfo.backtrace_symbols_fd
 execinfo.backtrace_symbols_fd_errors
 fcntl.creat_creat64
+fcntl.f_getlk
+fcntl.f_getlk64
+fcntl.f_getlk_FOB64
 fcntl.falloc_punch
 fcntl.fallocate
 fcntl.fallocate_EINVAL
 fcntl.fcntl_smoke
+fcntl.open_open64
+fcntl.openat_openat64
 fcntl.splice
+fcntl.tee
+fcntl.vmsplice
 fdsan.overflow
 fdsan.owned_tagged_close
 fdsan.unique_fd_move
@@ -281,6 +291,8 @@ getcwd.auto_too_small
 getcwd.manual_path_max
 getcwd.manual_too_small
 getcwd.manual_zero
+glob.glob_GLOB_APPEND
+glob.glob_GLOB_DOOFFS
 glob.glob_GLOB_ERR
 glob.glob_GLOB_MAGCHAR
 glob.glob_GLOB_MARK
@@ -1054,6 +1066,7 @@ netdb.freeaddrinfo_NULL
 netdb.getaddrinfo_NULL_host
 netdb.getaddrinfo_NULL_service
 netdb.getaddrinfo_hints
+netdb.getaddrinfo_ip6_localhost
 netdb.gethostbyaddr
 netdb.gethostbyaddr_r
 netdb.gethostbyaddr_r_ERANGE
@@ -1063,6 +1076,7 @@ netdb.gethostbyname2_r_HOST_NOT_FOUND
 netdb.gethostbyname_r_ERANGE
 netdb.gethostbyname_r_HOST_NOT_FOUND
 netdb.getnameinfo_ip6_localhost
+netdb.getnameinfo_localhost
 netdb.getnameinfo_salen
 netdb.getnetbyaddr
 netdb.getnetbyname
@@ -1193,7 +1207,9 @@ pwd.vendor_prefix_users
 regex.match_offsets
 regex.regerror_NULL_0
 regex.smoke
+resolv.__b64_ntop
 resolv.__res_randomid
+resolv.b64_pton_28035006
 resolv.res_init
 sched.cpu_alloc_big
 sched.cpu_alloc_small
@@ -1224,12 +1240,14 @@ setjmp._setjmp_signal_mask
 setjmp._setjmp_smoke
 setjmp.bug_152210274
 setjmp.setjmp_fp_registers
+setjmp.setjmp_signal_mask
 setjmp.setjmp_smoke
 setjmp.setjmp_stack
 setjmp.sigsetjmp_0_signal_mask
 setjmp.sigsetjmp_0_smoke
 setjmp.sigsetjmp_1_signal_mask
 setjmp.sigsetjmp_1_smoke
+signal.killpg_EINVAL
 signal.limits
 signal.pthread_sigmask64_block_filter
 signal.pthread_sigmask64_setmask_filter
@@ -1238,8 +1256,10 @@ signal.pthread_sigmask_block_filter
 signal.pthread_sigmask_setmask_filter
 signal.pthread_sigmask_unblock_filter
 signal.pthread_sigqueue_other
+signal.pthread_sigqueue_self
 signal.raise_in_signal_handler
 signal.raise_invalid
+signal.rt_tgsigqueueinfo
 signal.sigaction
 signal.sigaction64_SIGRTMIN
 signal.sigaction64_filter
@@ -1256,6 +1276,7 @@ signal.sigfillset_invalid
 signal.sighold_EINVAL
 signal.sighold_filter
 signal.sighold_sigpause_sigrelse
+signal.sighold_sigpause_sigrelse_RT
 signal.sigignore
 signal.sigignore_EINVAL
 signal.sigismember64_invalid
@@ -1267,8 +1288,11 @@ signal.sigprocmask64_unblock_filter
 signal.sigprocmask_block_filter
 signal.sigprocmask_setmask_filter
 signal.sigprocmask_unblock_filter
+signal.sigqueue
 signal.sigrelse_EINVAL
+signal.sigset
 signal.sigset_EINVAL
+signal.sigset_RT
 signal.sigset_filter
 signal.sigset_size
 signal.sigsetmask_filter
@@ -1282,6 +1306,7 @@ signal.sigwait_SIGALRM
 signal.sigwaitinfo
 signal.sigwaitinfo64_SIGRTMIN
 signal.sys_siglist
+signal.sys_signame
 spawn.posix_spawnattr_init_posix_spawnattr_destroy
 spawn.posix_spawnattr_setflags_posix_spawnattr_getflags
 spawn.posix_spawnattr_setpgroup_posix_spawnattr_getpgroup
@@ -1389,6 +1414,7 @@ stdio.printf_m
 stdio.printf_m_does_not_clobber_strerror
 stdio.printf_ssize_t
 stdio.putc
+stdio.remove
 stdio.rename
 stdio.renameat
 stdio.renameat2
@@ -1570,6 +1596,7 @@ stdio_nofortify.printf_m
 stdio_nofortify.printf_m_does_not_clobber_strerror
 stdio_nofortify.printf_ssize_t
 stdio_nofortify.putc
+stdio_nofortify.remove
 stdio_nofortify.rename
 stdio_nofortify.renameat
 stdio_nofortify.renameat2
@@ -1696,6 +1723,9 @@ stdlib.random
 stdlib.realpath
 stdlib.realpath__ENOENT
 stdlib.realpath__NULL_filename
+stdlib.realpath__deleted
+stdlib.realpath__dot
+stdlib.realpath__dot_dot
 stdlib.realpath__empty_filename
 stdlib.setprogname
 stdlib.strtod
@@ -1966,6 +1996,8 @@ sys_stat.fchmodat_nonexistant_file
 sys_stat.futimens
 sys_stat.futimens_EBADF
 sys_stat.mkfifoat_failure
+sys_stat.stat64_lstat64_fstat64
+sys_stat.statx
 sys_sysinfo.smoke
 sys_sysmacros.major
 sys_sysmacros.makedev
@@ -2093,6 +2125,11 @@ time.timer_create_EINVAL
 time.timer_create_NULL
 time.timer_create_SIGEV_SIGNAL
 time.timer_create_multiple
+time.timer_delete_from_timer_thread
+time.timer_delete_terminates
+time.timer_disarm_terminates
+time.timer_settime_0
+time.timer_settime_repeats
 time.timespec_get
 uchar.c16rtomb
 uchar.c16rtomb_invalid
@@ -2117,7 +2154,9 @@ unistd.alarm
 unistd.brk
 unistd.brk_ENOMEM
 unistd.clearenv
+unistd.close_range
 unistd.copy_file_range
+unistd.dup2_same
 unistd.dup3
 unistd.execvp_libcore_test_55017
 unistd.execvpe_failure
@@ -2137,6 +2176,7 @@ unistd.lockf_smoke
 unistd.lockf_zero
 unistd.pathconf_fpathconf
 unistd.pause
+unistd.read
 unistd.read_EBADF
 unistd.sbrk_ENOMEM
 unistd.setdomainname
@@ -2166,7 +2206,9 @@ unistd_nofortify.alarm
 unistd_nofortify.brk
 unistd_nofortify.brk_ENOMEM
 unistd_nofortify.clearenv
+unistd_nofortify.close_range
 unistd_nofortify.copy_file_range
+unistd_nofortify.dup2_same
 unistd_nofortify.dup3
 unistd_nofortify.execvp_libcore_test_55017
 unistd_nofortify.execvpe_failure
@@ -2186,6 +2228,7 @@ unistd_nofortify.lockf_smoke
 unistd_nofortify.lockf_zero
 unistd_nofortify.pathconf_fpathconf
 unistd_nofortify.pause
+unistd_nofortify.read
 unistd_nofortify.read_EBADF
 unistd_nofortify.sbrk_ENOMEM
 unistd_nofortify.setdomainname

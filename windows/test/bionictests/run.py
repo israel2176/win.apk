@@ -3,7 +3,8 @@
 
   run.py <out dir> <bionic-tests> <android root> -- <command that answers --exec>...
 
-A suite's process that ends or hangs in a test marks that test CRASH or TIMEOUT and the rest of the
+A test that fails there is run again in a process of its own, as Android's runner runs every one: some
+leave a signal blocked or a handler set for the next. A suite's process that ends or hangs in a test marks that test CRASH or TIMEOUT and the rest of the
 suite runs in a new process. Death tests need fork() and are left out. Writes <out>/results.txt,
 one "<STATE> <suite>.<test>" line per test, sorted.
 """
@@ -85,6 +86,12 @@ with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
         allres.update(results)
         with open(os.path.join(out, "logs", suite.replace("/", "_") + ".log"), "w", encoding="utf-8", errors="replace") as f:
             f.write(log)
+failed = [t for t in sorted(allres) if allres[t] == "FAIL"]
+with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
+    alone = pool.map(lambda t: run(["--gtest_filter=" + t, "--gtest_color=no"], TIMEOUT)[0], failed)
+    for t, text in zip(failed, alone):
+        if re.search(r"^\[\s+OK\s+\] ", text, re.M):
+            allres[t] = "PASS"
 with open(os.path.join(out, "results.txt"), "w", encoding="utf-8", errors="replace") as f:
     for t in sorted(allres):
         f.write(f"{allres[t]} {t}\n")
