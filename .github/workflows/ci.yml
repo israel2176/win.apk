@@ -168,6 +168,9 @@ jobs:
         run: windows/test/build_guest.sh "$RUNNER_TEMP/guest"
       - name: Build end-to-end guest library and Java class
         run: windows/test/build_e2e.sh "$JAVA_HOME/include" "$JAVA_HOME/bin/javac" "$RUNNER_TEMP/guest/e2e"
+      # Its native library needs clang, which the runtime tests' job has none of.
+      - name: Build the NDK libraries test
+        run: windows/test/ndklibs/build.sh "$RUNNER_TEMP/guest/ndklibs"
       - uses: actions/upload-artifact@v7
         with:
           name: guest-libs
@@ -182,6 +185,7 @@ jobs:
             ${{ runner.temp }}/guest/e2e/libwinapk_jni_guest.so
             ${{ runner.temp }}/guest/e2e/arm64/libwinapk_jni_guest.so
             ${{ runner.temp }}/guest/e2e/classes/**
+            ${{ runner.temp }}/guest/ndklibs/ndklibs.apk
 
   launcher:
     # A minute to a compile error or a new warning in the launcher, before the
@@ -1062,16 +1066,16 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/apache-http-test)" \
             com.macapk.loader.ApacheHttpLegacyTest | tee apache-http-test.log
           grep -q "ALL PASSED" apache-http-test.log
-      - name: Run the GMS device oracle test
+      - name: Run the GMS own copy test
         run: |
-          # GooglePlayServicesUtilLight is Win.apk's unless the app's own copy has members ours lacks
-          # (R8 renamed them): Baseus died with NoSuchFieldError on its renamed version code field.
+          # An app that bundles play-services-basement runs its own copy, whatever R8 named its members;
+          # Win.apk's class answers only for an app with none.
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
-          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/gms-oracle-test windows/test/java/com/macapk/loader/GmsDeviceOracleTest.java
-          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/gms-oracle-test)" \
-            com.macapk.loader.GmsDeviceOracleTest | tee gms-oracle-test.log
-          grep -q "ALL PASSED" gms-oracle-test.log
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/gms-own-copy-test windows/test/java/com/macapk/loader/GmsOwnCopyTest.java
+          MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/gms-own-copy-test)" \
+            com.macapk.loader.GmsOwnCopyTest | tee gms-own-copy-test.log
+          grep -q "ALL PASSED" gms-own-copy-test.log
       - name: Run the call screening test
         run: |
           # android.telecom's CallScreeningService, InCallService and Call link, and answer as
@@ -1752,10 +1756,7 @@ jobs:
           # own copy of its GLThread, on EGL10 and on EGL14 -- must be created, sized and drawn on
           # its GL thread, and sized again when the window is resized (run.sh says what it checks).
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
-          if ! windows/test/glthread/build.sh glthread; then
-            echo "::warning::the GL thread test was not built (no Android SDK on the runner?)"
-            exit 0
-          fi
+          windows/test/glthread/build.sh glthread
           windows/test/glthread/run.sh ./stage/bin/winapk-runtime.exe glthread/glthread.apk glthread-run
       - name: Surfaces (windows/test/surfaces)
         run: |
@@ -1773,32 +1774,21 @@ jobs:
         run: |
           # An app's native code on libbinder_ndk, against Java's binders and parcels and a binder of another
           # process, and on libjnigraphics and libneuralnetworks.
-          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
-          if ! windows/test/ndklibs/build.sh ndklibs; then
-            echo "::warning::the NDK libraries test was not built (no Android SDK on the runner?)"
-            exit 0
-          fi
-          windows/test/ndklibs/run.sh ./stage/bin/winapk-runtime.exe ndklibs/ndklibs.apk ndklibs-run
+          windows/test/ndklibs/run.sh ./stage/bin/winapk-runtime.exe guest/ndklibs/ndklibs.apk ndklibs-run
       - name: Frame time (the frame bench, in a window)
-        id: framebench
         run: |
           # windows/README.md, "Frame time": windows/test/framebench's APK scrolls a list on every
           # frame; 25 s of it in a window on the staged JRE, on AOSP's graphics, resources and views,
           # ending with its `[win.apk] frame times` line (host/frame_times.h). The next step puts the
           # numbers in the run's summary.
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
-          if ! windows/test/framebench/build.sh framebench; then
-            echo "::warning::the frame bench was not built (no Android SDK on the runner?); no frame times"
-            exit 0
-          fi
+          windows/test/framebench/build.sh framebench
           data="$(cygpath -w "$PWD/benchdata")"
           WINAPK_HEADLESS_EXIT_AFTER_FRAMES=1500 timeout 600 ./stage/bin/winapk-runtime.exe \
             --apk framebench/framebench.apk --data "$data" > frames-aosp.log 2>&1 \
             || { tail -n 200 frames-aosp.log; exit 1; }
           grep -a "frame times (" frames-aosp.log
-          echo "built=1" >> "$GITHUB_OUTPUT"
       - name: Frame time, in the summary
-        if: steps.framebench.outputs.built == '1'
         shell: pwsh
         run: |
           # Fails when a run has no line, kept drawing for fewer than 300 frames, or took over three

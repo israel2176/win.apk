@@ -111,11 +111,11 @@ public class PrintManagerTest {
             }
             events.add("print " + jobName);
             final String answer = printAnswer;
+            if (answer.equals("hold")) held = l;  // before the app hears it started, and may cancel
             new Thread(() -> {
                 l.onPrintState(HostPrinting.STARTED, null);
                 if (answer.equals("completed")) l.onPrintState(HostPrinting.COMPLETED, null);
                 else if (answer.equals("failed")) l.onPrintState(HostPrinting.PRINT_FAILED, "Paper jam");
-                else held = l;
             }).start();
             return nextPrint++;
         }
