@@ -605,13 +605,13 @@ public class AospAppLifecycleTest {
 
     static final String MANIFEST = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\""
             + " package=\"" + PKG + "\">\n"
-            + "  <application android:name=\"AospAppLifecycleTest$App\">\n"
-            + "    <receiver android:name=\"AospAppLifecycleTest$Static\" android:exported=\"false\">\n"
+            + "  <application android:name=\".AospAppLifecycleTest$App\">\n"
+            + "    <receiver android:name=\".AospAppLifecycleTest$Static\" android:exported=\"false\">\n"
             + "      <intent-filter><action android:name=\"" + STATIC + "\"/></intent-filter>\n"
             + "    </receiver>\n"
-            + "    <provider android:name=\"AospAppLifecycleTest$Provider\" android:authorities=\"" + AUTHORITY
+            + "    <provider android:name=\".AospAppLifecycleTest$Provider\" android:authorities=\"" + AUTHORITY
             + "\" android:exported=\"false\"/>\n"
-            + "    <provider android:name=\"AospAppLifecycleTest$Slices\" android:authorities=\"" + SLICES
+            + "    <provider android:name=\".AospAppLifecycleTest$Slices\" android:authorities=\"" + SLICES
             + "\" android:exported=\"true\"/>\n"
             + "  </application>\n"
             + "</manifest>\n";

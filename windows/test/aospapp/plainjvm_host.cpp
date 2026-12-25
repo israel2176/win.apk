@@ -124,13 +124,19 @@ JNIEXPORT void JNICALL Java_com_winapk_aospviews_HwuiLayers_nRelease(JNIEnv*, jc
     g_layer_sizes.erase(l);
 }
 JNIEXPORT void JNICALL Java_com_winapk_aospviews_HwuiLayers_nPostBitmap(JNIEnv*, jclass, jlong, jlong) {}
-JNIEXPORT void JNICALL Java_com_winapk_aospviews_HwuiLayers_nSetScene(JNIEnv* env, jclass, jlongArray layers, jintArray xy,
-                                                                     jintArray, jint, jint, jboolean) {
+JNIEXPORT void JNICALL Java_com_winapk_aospviews_HwuiLayers_nSetScene(JNIEnv* env, jclass, jlongArray layers,
+                                                                     jfloatArray at, jint, jfloat, jint, jfloatArray,
+                                                                     jint, jint, jboolean) {
     std::lock_guard<std::mutex> hold(g_layers_lock);
     g_scene_layers.resize(env->GetArrayLength(layers));
-    g_scene_xy.resize(env->GetArrayLength(xy));
+    std::vector<jfloat> f(env->GetArrayLength(at));  // 15 a layer, tx and ty the 5th and 6th
     env->GetLongArrayRegion(layers, 0, static_cast<jsize>(g_scene_layers.size()), g_scene_layers.data());
-    env->GetIntArrayRegion(xy, 0, static_cast<jsize>(g_scene_xy.size()), g_scene_xy.data());
+    env->GetFloatArrayRegion(at, 0, static_cast<jsize>(f.size()), f.data());
+    g_scene_xy.clear();
+    for (size_t i = 0; i + 15 <= f.size(); i += 15) {
+        g_scene_xy.push_back(static_cast<jint>(f[i + 4]));
+        g_scene_xy.push_back(static_cast<jint>(f[i + 5]));
+    }
 }
 
 // MagnifierTest's view of the above: the last scene, as {layer, x, y} triples bottom to top, and a layer's

@@ -209,7 +209,7 @@ public final class AospViewHost implements ViewHost {
     /** After a layout of an activity window: the native GL view of the first SurfaceView shown
      *  in it goes under the window's frames (AospWindows.showSurfaceBelow). */
     private void surfacesChanged(View decor) {
-        AospWindows.showSurfaceBelow(shownNativeHandle(decor));
+        AospWindows.showSurfaceBelow(shownNativeHandle(decor), decor.getWindowToken());
     }
 
     private long shownNativeHandle(View v) {

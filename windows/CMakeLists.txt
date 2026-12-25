@@ -278,10 +278,16 @@ target_include_directories(winapk-print-layout-test PRIVATE host)
 add_executable(winapk-swap-pacing-test test/swap_pacing_test.cpp)
 target_include_directories(winapk-swap-pacing-test PRIVATE host)
 
+# The display's vsync grid and whose timing it is (host/vsync_clock.h). No window.
+# test/vsync_clock_test.cpp.
+add_executable(winapk-vsync-clock-test test/vsync_clock_test.cpp)
+target_include_directories(winapk-vsync-clock-test PRIVATE host)
+
 # libandroid's AChoreographer and ASurfaceControl as an app's native code calls them, on the shim's
 # own ALooper, timerfd and eventfd: delivery from the looper, order, the vsync grid, the refresh-rate
 # callback told after registering. No window. test/choreographer_test.cpp.
 add_executable(winapk-choreographer-test test/choreographer_test.cpp host/native_choreographer.cpp
+               host/vsync_clock.cpp
                host/native_surface_control.cpp)
 target_include_directories(winapk-choreographer-test PRIVATE host)
 target_link_libraries(winapk-choreographer-test PRIVATE winapk_loader)
@@ -494,7 +500,7 @@ if(WINAPK_JNI_INCLUDE)
                  host/gl/gl_surface.cpp host/gl/guest_gl.cpp host/gl/guest_gl_extensions.cpp host/vk/guest_vk.cpp
                  host/native_vulkan.cpp
                  host/native_window.cpp host/native_surface_control.cpp
-                 host/native_input_transfer.cpp host/native_choreographer.cpp host/native_asset.cpp
+                 host/native_input_transfer.cpp host/native_choreographer.cpp host/vsync_clock.cpp host/native_asset.cpp
                  host/native_opensles.cpp host/native_aaudio.cpp host/native_media.cpp host/ndk_binder.cpp host/ndk_camera.cpp host/ndk_hardware_buffer.cpp
                  host/native_hardware_buffer.cpp host/ndk_image_decoder.cpp
                  host/ndk_neural_networks.cpp host/native_sensor.cpp
@@ -565,7 +571,7 @@ if(WINAPK_JNI_INCLUDE)
 
   # libvulkan as an app's native code calls it (test/vulkan_test.cpp), on the loader and driver
   # beside it: run from the staged bin\, where SwiftShader stands in for a GPU.
-  add_executable(winapk-vulkan-test test/vulkan_test.cpp host/vk/guest_vk.cpp)
+  add_executable(winapk-vulkan-test test/vulkan_test.cpp host/vk/guest_vk.cpp host/vsync_clock.cpp)
   target_include_directories(winapk-vulkan-test PRIVATE host include third_party/khronos "${WINAPK_JNI_INCLUDE}"
                              "${WINAPK_JNI_INCLUDE}/win32")
   target_link_options(winapk-vulkan-test PRIVATE -static)

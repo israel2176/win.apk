@@ -671,7 +671,8 @@ it runs: `ViewHost`'s defaults keep Win.apk's `TouchDispatcher`.
   The event reaches the window's own `WindowInputEventReceiver` (recorded by
   `NativeInputEventReceiver` per `InputChannel`, set in `addToDisplay`) through
   `InputEventReceiver.dispatchInputEvent`, on the main looper, in the window's
-  coordinates: `ViewRootImpl`'s input stages, the decor, `Activity`'s
+  coordinates, its moves batched for the frame and a finger's resampled
+  (`InputConsumer`, libinput's): `ViewRootImpl`'s input stages, the decor, `Activity`'s
   `Window.Callback` (`dispatchTouchEvent`, `dispatchKeyEvent`... now AOSP's
   bodies under the switch: the window's `superDispatch*` first).
 - **The input method.** `ImeService` answers `IInputMethodManager` as a device
@@ -920,6 +921,44 @@ counted.
   valid image instead of throwing; deleting the files would make it throw, and dropping their
   entries would move the ids after them. 21.2 -> 13.7 MB installed, 19.0 -> 11.6 MB under
   `xz -9e`.
+
+### Window animations (December 2026)
+
+`WindowAnimations.java` is the window manager's part and WM Shell's: until it,
+every window appeared and went at once.
+
+- **A window** (dialog, popup, toast) that has drawn its first frame comes in
+  with `windowEnterAnimation` of its `LayoutParams.windowAnimations`, and one
+  removed or hidden goes with `windowExitAnimation`, as
+  `WindowStateAnimator` does it. The dim behind dialogs is one layer, as
+  `Dimmer`'s, that fades over the window's animation (200 ms without one).
+- **An activity** over another runs `activityOpenEnter`/`OpenExit`, and
+  finished, `activityCloseEnter`/`CloseExit` of its window's style (Android
+  14's own: 450 ms, with the edges extended), its translucent variants, or what
+  the app gave: `overridePendingTransition`, `overrideActivityTransition`,
+  `ActivityOptions.makeCustomAnimation`; `FLAG_ACTIVITY_NO_ANIMATION` runs
+  none. The transition starts when the activity to be on top has drawn (or
+  after 5 s without it), one that comes while another runs follows it, and the
+  activity that stops or is destroyed waits for its end
+  (`Tasks.stopWaiting`), unless the task goes behind.
+- AOSP's `TransitionAnimation` loads them. Each is evaluated at the display's
+  frames on a thread of its own (`android.anim`) and given to the compositor
+  as each layer's matrix, alpha, clip and edge extension
+  (`HwuiLayers.setScene`, `layers.cpp`): the views are not drawn again. An
+  activity's dialogs, child layers and the SurfaceView frames under it move
+  with it. HWUI's surface of a window that is gone stays its layer's until the
+  layer goes (`windowSurfaceReleased`).
+- The scene's order is the task's: an activity's windows together, its main
+  window lowest (it was by the time each was added).
+
+Differences from a device: no predictive back (there is no back gesture), no
+transitions between tasks (there is one, in its own window), black behind a
+transition whatever backdrop colour it asks for, a start with shared elements
+(`makeSceneTransitionAnimation`) changes the windows at once, a window drawn by
+the host itself (a WebView's page) is not moved with its activity, and the
+developer options' animation scales are 1. `windows/test/animations/`
+checks the order of the lifecycle calls and a frame in the middle of a
+transition (CI's "Window animations").
 
 ### Made the default (November 2026)
 

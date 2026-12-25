@@ -853,7 +853,8 @@ How the display path works now, after a review of resizing and presentation
   a surface; the first pbuffer stays alive so that ANGLE never hands its
   address out for another surface. The frame drawn as the window grew is cut
   once; the next is whole.
-- The render tick is a steady 60 Hz on a high-resolution waitable timer.
+- The render tick is a steady 60 Hz on a high-resolution waitable timer (the app's own frames run on the
+  monitor's vsync since #149: `host/vsync_clock.h`).
   `Sleep(16)` ran at the scheduler's 15.6 ms granularity: 40 to 60 frames a
   second, uneven, and a GL game's `onDrawFrame` with it.
 - `WINAPK_TEST_RESIZE=<w>x<h>` resizes the window to a client area of that

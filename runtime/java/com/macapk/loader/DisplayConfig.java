@@ -270,6 +270,12 @@ public final class DisplayConfig {
         return false;
     }
 
+    /** Render thread: the display has another refresh rate (the window went to another monitor, whose
+     *  rate is the display's). Display answers it already; a display change is all an app hears. */
+    public static void macapkNoteRefreshRate() {
+        android.hardware.display.DisplayManager.macapkNotifyDisplayChanged(android.view.Display.DEFAULT_DISPLAY);
+    }
+
     private static android.os.Handler ownerHandler() {
         if (sOwnerHandler == null) {
             android.os.Looper main = android.os.Looper.getMainLooper();
