@@ -87,6 +87,19 @@ public final class NetworkSecurityConfigResTest {
         // A copy keeps it.
         eq("copy constructor", nsc(new ApplicationInfo(ai)), 0x7f150004);
 
+        // So does the record that crosses to another process, alone and in its PackageInfo.
+        android.os.Parcel p = android.os.Parcel.obtain();
+        ai.writeToParcel(p, 0);
+        p.setDataPosition(0);
+        ApplicationInfo crossed = ApplicationInfo.CREATOR.createFromParcel(p);
+        eq("a parcel's copy", nsc(crossed) + " " + crossed.packageName + " " + crossed.uid + " " + crossed.dataDir,
+                0x7f150004 + " com.example.pinned " + ai.uid + " " + ai.dataDir);
+        p = android.os.Parcel.obtain();
+        pm.getPackageInfo("com.example.pinned", 0).writeToParcel(p, 0);
+        p.setDataPosition(0);
+        eq("a parcel's PackageInfo", nsc(android.content.pm.PackageInfo.CREATOR.createFromParcel(p).applicationInfo),
+                0x7f150004);
+
         // 2. No policy: 0 and no line (AOSP prints it only when set), so TrustKit reads its own "none".
         File plain = manifest(root, "plain", "");
         ApplicationInfo ai2 = new MacApkPackageManager("com.example.plain", null, plain.getPath(), null)

@@ -2564,7 +2564,9 @@ public abstract class Context {
     }
     public java.io.File getExternalCacheDir() { return macapkExternalAppDir("data", "cache"); }
     public android.content.pm.ApplicationInfo getApplicationInfo() {
-        return new android.content.pm.ApplicationInfo();
+        android.content.pm.ApplicationInfo info = new android.content.pm.ApplicationInfo();
+        info.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
+        return info;
     }
 
     // No-op resource resolvers; ContextWrapper-style helpers.

@@ -228,6 +228,7 @@ public final class MacApkPackageManager extends PackageManager {
             hi.signingInfo = new android.content.pm.SigningInfo(hi.signatures);
             android.content.pm.ApplicationInfo hai =
                 new android.content.pm.ApplicationInfo();
+            hai.uid = AppUids.SINGLE;
             hai.packageName = MACAPK_HOST_PACKAGE;
             hai.enabled = true;
             hi.applicationInfo = hai;
@@ -2764,6 +2765,7 @@ public final class MacApkPackageManager extends PackageManager {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = AppUids.SINGLE;
         app.packageName = DOCUMENTSUI_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -2779,6 +2781,7 @@ public final class MacApkPackageManager extends PackageManager {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = AppUids.SINGLE;
         app.packageName = MACAPK_HOST_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -2825,6 +2828,7 @@ public final class MacApkPackageManager extends PackageManager {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = AppUids.SINGLE;
         app.packageName = MACAPK_INSTALLER_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -5677,6 +5681,7 @@ public final class MacApkPackageManager extends PackageManager {
             pi.firstInstallTime = pi.lastUpdateTime = macapkInstallTimeMs();
 
             android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
+            ai.uid = AppUids.SINGLE;
             ai.packageName = PLATFORM_PACKAGE;
             ai.processName = "system";
             ai.uid = android.os.Process.SYSTEM_UID;
@@ -5803,6 +5808,7 @@ public final class MacApkPackageManager extends PackageManager {
             pi.firstInstallTime = pi.lastUpdateTime = macapkInstallTimeMs();
 
             android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
+            ai.uid = AppUids.SINGLE;
             ai.packageName = VENDING_PACKAGE;
             ai.enabled = true;
             // FLAG_SYSTEM | FLAG_UPDATED_SYSTEM_APP: on a device the store is a
@@ -6067,6 +6073,7 @@ public final class MacApkPackageManager extends PackageManager {
         si.exported = true;
         si.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = AppUids.SINGLE;
         app.packageName = MACAPK_HOST_PACKAGE;
         app.enabled = true;
         si.applicationInfo = app;
@@ -6097,6 +6104,7 @@ public final class MacApkPackageManager extends PackageManager {
         si.exported = true;
         si.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = AppUids.SINGLE;
         app.packageName = MACAPK_HOST_PACKAGE;
         app.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM;
         app.enabled = true;
@@ -6181,6 +6189,7 @@ public final class MacApkPackageManager extends PackageManager {
             pi.longVersionCode = PlayServices.VERSION_CODE;
             pi.firstInstallTime = pi.lastUpdateTime = macapkInstallTimeMs();
             android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
+            ai.uid = AppUids.SINGLE;
             ai.packageName = GMS_PACKAGE;
             ai.enabled = true;
             ai.flags |= android.content.pm.ApplicationInfo.FLAG_SYSTEM

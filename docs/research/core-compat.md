@@ -274,6 +274,39 @@ the SDK (14, 3, 3, 5, 7).
   hidden members, own classes lack 26,403 of the 69,236 public and protected
   members AOSP's versions declare; reflection reaches those.
 
+### Done, 2026-12-25: classes that hold or format data
+
+The first of the drop-in and closure rows to become AOSP's (`aosp_app_take.sh`,
+`DATA_TAKE`): `org.json`, `ExifInterface`, `AudioFormat`, `MediaFormat`,
+`MediaDescription`, `MidiDeviceInfo`, `BluetoothClass`, `ScanRecord`,
+`MacAddress`, `JobWorkItem`, `BidiFormatter` and `ErrnoException`: 372 SDK
+members Win.apk's lacked. Some of what was wrong showed only in the exchange:
+
+- `JobWorkItem.getExtras()` returned a `Bundle`, not a `PersistableBundle`, so
+  no app's call to it linked; `MacAddress` had no `CREATOR`.
+- `ExifInterface.saveAttributes()` saved nothing.
+- `org.json` run beside AOSP's over 1,288 results: a null name was taken, the
+  error texts differed, `names()` of an empty object was an empty array.
+- `ErrnoException`'s message had no error name: `open failed: ENOENT (No such
+  file or directory)` on a phone.
+
+libcore's `Os` came with that message (`Libcore.os.strerror`): `Libcore`, `Os`,
+`ForwardingOs` and `BlockGuardOs` are taken whole, over Win.apk's `Linux`. The
+closures of `aosp-graphics.jar` and `aosp-resources.jar` each take a part, and
+which part depends on what the framework lacks, so the first build without
+Win.apk's `ErrnoException` had a `Libcore` with no `BlockGuardOs`. In
+`aosp-app.jar` its calls to `BlockGuard`'s VM policy, which Win.apk's has not
+got, are inert, so `Libcore.os.open` opens a file; before, it did not link.
+
+`OsConstants` stays Win.apk's file and has every constant of AOSP's now, 400
+more, computed from Bionic's headers (`SIGRTMIN` and `SIGRTMAX`, calls there, by hand). A device sets them at run time, so an
+app reads the field, and each missing one was a `NoSuchFieldError`; the 138 it
+had were right.
+
+`AutomaticZenRule` was tried and left: Win.apk's has Android 15's members, which
+AOSP 14's lacks. The same holds for any class to come: compare what Win.apk's
+has over AOSP 14's before deleting it.
+
 ## 6. AOSP's manifest parser in place of `Manifest.java`: feasibility
 
 `runtime/java/com/macapk/loader/Manifest.java` (2,813 lines, a DOM reader with
@@ -424,6 +457,15 @@ for `enabled`: it does not.
    needs a newer Android than is presented, it is one split) are Win.apk's own
    reading as before; a phone does not install such a file.
 
+   `windows/test/manifest/` compares them over the 92 apps, every public field
+   of the application's record (`APPINFO-DIFF`) and of each component's
+   (`COMPONENT-DIFF`), with what Win.apk's reading alone gives. What used the
+   old records went with them: `Boot` installs the app's providers from these;
+   `Tasks.finishAffinity` takes an affinity declared empty as none, as
+   `ActivityRecord` does, where the package stood in for it;
+   `startForeground` with no type is the manifest's type (81 services declare
+   one), where `Service.getForegroundServiceType` answered -1.
+
    Found on the way: AOSP's parser refuses the platform's own file, whose
    `minSdkVersion` is 34, in a process that presents a lower API level.
    Win.apk presents each app its own (`PresentedSdk`: the app's targetSdk
@@ -475,7 +517,24 @@ direct buffer's array (`buffer.array()` on a direct buffer throws here), the
 tells the two exceptions apart. The first two are the converter's and the
 core library's known limits; neither is a small fix.
 
-The 592 tests left out need ART's test library (`libarttest`), smali
+**The smali tests, added 2026-12-25.** 107 more tests are written in smali,
+DEX instructions no Java compiler gives: irreducible loops, registers whose
+type depends on the way taken, constants that are zero and null at once, dead
+and odd catch blocks. They are the harder half for a converter. `run.sh`
+assembles them with Google's smali and merges them with `d8`, as ART's build
+does: **97 of 107 pass (90.7%)**, so 486 of 518 together. The 10 that differ:
+
+| Why | Tests |
+|---|---|
+| Code that is wrong on purpose, which ART's verifier refuses with a `VerifyError`; the runtime runs an app's code unverified, so it loads (`142` also reads the class loader's `pathList`) | `135-MirandaDispatch`, `142-classloader2`, `506-verify-aput`, `518-null-array-get`, `600-verifier-fails` |
+| `invoke-super` naming a class that is no superclass: `NoSuchMethodError` on ART, run here | `594-invoke-super` |
+| A broken or missing class that ART only meets when the code using it runs, and HotSpot when the class near it is loaded or reflected on | `595-error-class`, `675-checker-unverified-method`, `803-no-super` |
+| ART's method tracing | `802-deoptimization` |
+
+None is a wrong translation of valid code, and no compiler gives the code of
+the first two rows.
+
+The 485 tests left out need ART's test library (`libarttest`), a second DEX
 or a build script; `139-register-natives`-style JNI tests belong with #389.
 
 ## 8. Bionic's own tests through the shim

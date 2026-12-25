@@ -322,6 +322,7 @@ public final class SpecialAccessHandler {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = AppUids.SINGLE;
         app.packageName = SETTINGS_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -937,6 +938,7 @@ public final class SpecialAccessHandler {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = AppUids.SINGLE;
         app.packageName = SETTINGS_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;

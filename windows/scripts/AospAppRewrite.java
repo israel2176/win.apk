@@ -59,6 +59,7 @@ public class AospAppRewrite {
             "android/app/Instrumentation.callApplicationOnCreate(Landroid/app/Application;)V",
             "android/app/ActivityThread.installContentProviders(Landroid/content/Context;Ljava/util/List;)V",
             "android/app/compat/CompatChanges.isChangeEnabled(J)Z",
+            "android/compat/Compatibility.isChangeEnabled(J)Z",
             "android/graphics/Compatibility.setTargetSdkVersion(I)V",
             "android/app/ActivityManager.isStartResultFatalError(I)Z",
             "android/text/TextUtils.formatSimple(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",
@@ -165,6 +166,9 @@ public class AospAppRewrite {
      *  the parcel hooks of an Intent crossing a process (none crosses here), and the autofill /
      *  content-capture options system_server hands an app (none: no such services). */
     static final Set<String> INERT_METHODS = Set.of(
+            // BlockGuardOs.close asks whether the descriptor is a lingering socket, for BlockGuard's
+            // network policy (inert, above); the JDK's FileDescriptor has no such question.
+            "java/io/FileDescriptor.isSocket$",
             // A service's foreground tracing (Service.startForeground's track events).
             "android/os/Trace.asyncTraceForTrackBegin", "android/os/Trace.asyncTraceForTrackEnd",
             "android/os/Trace.instantForTrack",
@@ -278,7 +282,9 @@ public class AospAppRewrite {
         for (Path f : files) {
             String name = name(root, f);
             if (name.startsWith(PKG)) continue;  // our own classes are written for HotSpot
-            if (!name.startsWith("android/") && !name.startsWith("com/android/")) continue;
+            if (!name.startsWith("android/") && !name.startsWith("com/android/") && !name.startsWith("libcore/")) {
+                continue;
+            }
             byte[] in = Files.readAllBytes(f);
             ClassReader cr = new ClassReader(in);
             ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);

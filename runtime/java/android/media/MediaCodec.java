@@ -208,7 +208,7 @@ public final class MediaCodec {
          || MediaFormat.MIMETYPE_AUDIO_MPEG.equals(mime)
          || MediaFormat.MIMETYPE_AUDIO_OPUS.equals(mime)
          || MediaFormat.MIMETYPE_AUDIO_FLAC.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_ALAC.equals(mime)
+         || MediaCodecInfo.MIMETYPE_AUDIO_ALAC.equals(mime)
          || MediaFormat.MIMETYPE_AUDIO_AC3.equals(mime)
          || MediaFormat.MIMETYPE_AUDIO_EAC3.equals(mime)
          || MediaFormat.MIMETYPE_AUDIO_AMR_NB.equals(mime)
@@ -425,12 +425,13 @@ public final class MediaCodec {
                         + mEncWidth + "x" + mEncHeight + " (even, 16 or more)");
             }
             mEncColor = format.getInteger(MediaFormat.KEY_COLOR_FORMAT, 0);
-            if (mEncColor != MediaFormat.COLOR_FormatSurface && mEncColor != COLOR_PLANAR
-                    && mEncColor != COLOR_SEMI_PLANAR && mEncColor != MediaFormat.COLOR_FormatYUV420Flexible) {
+            if (mEncColor != MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface && mEncColor != COLOR_PLANAR
+                    && mEncColor != COLOR_SEMI_PLANAR
+                    && mEncColor != MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
                 throw new IllegalArgumentException("video/avc encoder: unsupported color format 0x"
                         + Integer.toHexString(mEncColor));
             }
-            mEncSurfaceInput = mEncColor == MediaFormat.COLOR_FormatSurface;
+            mEncSurfaceInput = mEncColor == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface;
             mEncFps = format.getNumber(MediaFormat.KEY_FRAME_RATE, 30).floatValue();
             mEncKeyInterval = format.getNumber(MediaFormat.KEY_I_FRAME_INTERVAL, 1).floatValue();
             mEncProfile = format.getInteger(MediaFormat.KEY_PROFILE, 0);
@@ -441,7 +442,7 @@ public final class MediaCodec {
             } else if (mEncProfile == MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedHigh) {
                 mEncProfile = MediaCodecInfo.CodecProfileLevel.AVCProfileHigh;
             }
-            mEncBitrateMode = format.getInteger(MediaFormat.KEY_BIT_RATE_MODE, 1);
+            mEncBitrateMode = format.getInteger(MediaFormat.KEY_BITRATE_MODE, 1);
             mInCap = Math.max(IN_CAP, mEncWidth * mEncHeight * 3 / 2);
         } else if (MediaFormat.MIMETYPE_AUDIO_AAC.equals(mime) && macapkCanEncode(mime)) {
             mEncVideo = false;
@@ -651,7 +652,7 @@ public final class MediaCodec {
         else if (MediaFormat.MIMETYPE_AUDIO_MPEG.equals(mime)) mFormatId = 2;
         else if (MediaFormat.MIMETYPE_AUDIO_OPUS.equals(mime)) mFormatId = 3;
         else if (MediaFormat.MIMETYPE_AUDIO_FLAC.equals(mime)) mFormatId = 4;
-        else if (MediaFormat.MIMETYPE_AUDIO_ALAC.equals(mime)) mFormatId = 5;
+        else if (MediaCodecInfo.MIMETYPE_AUDIO_ALAC.equals(mime)) mFormatId = 5;
         else if (MediaFormat.MIMETYPE_AUDIO_AC3.equals(mime)) mFormatId = 6;
         else if (MediaFormat.MIMETYPE_AUDIO_EAC3.equals(mime)) mFormatId = 7;
         else if (MediaFormat.MIMETYPE_AUDIO_AMR_NB.equals(mime)) mFormatId = 8;
@@ -1666,8 +1667,9 @@ public final class MediaCodec {
         }
         if (mIsVideo) {
             MediaFormat f = MediaFormat.createVideoFormat(mVidMime, mVidWidth, mVidHeight);
-            f.setInteger(MediaFormat.KEY_COLOR_FORMAT, mHasSurface ? MediaFormat.COLOR_FormatSurface
-                : mVidP010 ? COLOR_FORMAT_P010 : MediaFormat.COLOR_FormatYUV420Flexible);
+            f.setInteger(MediaFormat.KEY_COLOR_FORMAT, mHasSurface
+                ? MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                : mVidP010 ? COLOR_FORMAT_P010 : MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
             if (!mHasSurface && mVidInfo[2] > 0) {
                 // The output buffer's layout (videoOutputLocked), and the
                 // visible picture inside it, as AOSP's codecs report theirs.

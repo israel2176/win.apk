@@ -80,7 +80,8 @@ public final class NativeOs {
 
     /** The raw fd native code can use for `d`, or -1. A handle-only descriptor
      *  gets a descriptor number once; it is cached in `d`'s `fd` field, which
-     *  the JDK on Windows does not use for I/O. */
+     *  the JDK on Windows does not use for I/O, and closed when the stream `d`
+     *  belongs to is: a number left open keeps Windows from deleting the file. */
     public static int fdOf(java.io.FileDescriptor d) {
         if (d == null || FD_INT == null) return -1;
         try {
@@ -92,11 +93,49 @@ public final class NativeOs {
                 n = fdForHandle(h);
                 if (n < 0) return -1;
                 FD_INT.setInt(d, n);
+                if (FD_ATTACH != null) {
+                    final int made = n;
+                    synchronized (MADE) { MADE.put(d, made); }
+                    // What FileInputStream(FileDescriptor) does: the first stream closed closes them all.
+                    FD_ATTACH.invoke(d, (java.io.Closeable) () -> closeMade(d, made));
+                }
                 return n;
             }
         } catch (Throwable t) {
             return -1;
         }
+    }
+
+    /** The numbers fdOf made that go with their FileDescriptor. */
+    private static final java.util.Map<java.io.FileDescriptor, Integer> MADE = new java.util.WeakHashMap<>();
+    private static final java.lang.reflect.Method FD_ATTACH = attachMethod();
+    private static java.lang.reflect.Method attachMethod() {
+        try {
+            java.lang.reflect.Method m = java.io.FileDescriptor.class.getDeclaredMethod("attach",
+                    java.io.Closeable.class);
+            m.setAccessible(true);
+            return m;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void closeMade(java.io.FileDescriptor d, int n) {
+        synchronized (d) {
+            Integer made;
+            synchronized (MADE) { made = MADE.remove(d); }
+            try {
+                // Os.close already closed it, or detachFd gave it away.
+                if (made == null || made != n || FD_INT.getInt(d) != n) return;
+                FD_INT.setInt(d, -1);
+                close(n);
+            } catch (IllegalAccessException e) {}
+        }
+    }
+
+    /** `d`'s number has a new owner (ParcelFileDescriptor.detachFd): closing `d` leaves it open. */
+    public static void disownFd(java.io.FileDescriptor d) {
+        synchronized (MADE) { MADE.remove(d); }
     }
 
     /** A java.io.FileDescriptor for a raw fd, usable by both sides: the number

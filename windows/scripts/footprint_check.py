@@ -33,7 +33,9 @@ BUDGETS = [
     # before them); Win.apk's own android.app classes it shadows left the framework jar. 2.1 MB since the
     # platform classes apps extend that Win.apk had none of (aosp_app_take.sh's PLATFORM_TAKE: app search
     # 0.19 MB, Wi-Fi Aware 0.11, RTT 0.05, slices 0.04).
-    ("AOSP app layer", ["lib/aosp-app.jar"], 3),
+    # 3 until the data classes (org.json, ExifInterface, MediaFormat...: aosp_app_take.sh, DATA_TAKE; 0.15 MB,
+    # 0.05 of it out of android-framework.jar), 3.1 MB then.
+    ("AOSP app layer", ["lib/aosp-app.jar"], 4),
     # 70 until AOSP's ICU4J (android.icu) joined the jar (about 3 MB) and its data the ICU trees ICU4J reads
     # (time zone names, units, spelled-out numbers, transliterators: about 6.5 MB), about 70 MB then.
     ("AOSP graphics (what everything draws with, and ICU)",

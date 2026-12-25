@@ -38,6 +38,12 @@ public class StorageManager {
     public static final UUID UUID_DEFAULT =
             UUID.fromString("41217664-9172-527a-b3d5-edabb50a7d69");
 
+    /** AOSP (hidden) StorageManager.convert(UUID): a volume's UUID as its name, null for private
+     *  internal storage. */
+    public static String convert(UUID storageUuid) {
+        return UUID_DEFAULT.equals(storageUuid) ? null : storageUuid.toString();
+    }
+
     /** AOSP (hidden): a volume's name as its UUID, StorageManager.convert(String). Null is
      *  private internal storage; a FAT volume id XXXX-YYYY is coerced as AOSP coerces it. */
     public static UUID convert(String uuid) {

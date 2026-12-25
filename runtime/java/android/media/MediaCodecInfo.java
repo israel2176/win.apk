@@ -17,6 +17,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 public final class MediaCodecInfo {
+    /** Apple Lossless, which MediaFormat names only from Android 15 on. */
+    static final String MIMETYPE_AUDIO_ALAC = "audio/alac";
+
     private static final int FLAG_IS_ENCODER = (1 << 0);
     private static final int FLAG_IS_VENDOR = (1 << 1);
     private static final int FLAG_IS_SOFTWARE_ONLY = (1 << 2);

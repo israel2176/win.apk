@@ -161,6 +161,19 @@ public class Environment {
     public static String getDataDirectoryPath() {
         return getDataDirectory().getAbsolutePath();
     }
+    // AOSP's hidden directories that ApplicationInfo and PackageInfoUtils name. An app's data
+    // directories by their Android names, /data/user/<user>/<package> and /data/user_de/..., as
+    // ApplicationInfo.dataDir reports them: the host maps the name to the directory (WinApkPaths,
+    // the shim's paths.cpp).
+    public static File getDataSystemDirectory() {
+        return new File(getDataDirectory(), "system");
+    }
+    public static File getDataUserCePackageDirectory(String volumeUuid, int userId, String packageName) {
+        return new File("/data/user/" + userId + "/" + packageName);
+    }
+    public static File getDataUserDePackageDirectory(String volumeUuid, int userId, String packageName) {
+        return new File("/data/user_de/" + userId + "/" + packageName);
+    }
     public static File getRootDirectory() {
         File f = new File(resolveAndroidRoot(), "system");
         f.mkdirs();

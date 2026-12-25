@@ -7,8 +7,10 @@
 //
 //   ManifestCompare <app.apk>...        -Dwinapk.test.host=<libplainjvm_host.so>
 //
-// Prints a DIFF line per field that differs, an APP line per app, a REGISTRY line per answer of the
-// permission registry (registry() below) and a SUMMARY at the end, where
+// Prints a DIFF line per field that differs, an APP line per app, an APPINFO-DIFF line per field of
+// the application's record that differs between the two (appRecord() below), an COMPONENT-DIFF line
+// per field of an activity's, receiver's, service's or provider's (componentRecords() below), a REGISTRY line per
+// answer of the permission registry (registry() below) and a SUMMARY at the end, where
 // representation is set aside: AOSP gives every package android.app.AppDetailsActivity, resolves
 // an absent task affinity to the package name, Win.apk's
 // reader says "" for no application class and keeps a <data> value given as a resource as the
@@ -64,13 +66,83 @@ public class ManifestCompare {
                 if(representation(k,x,y,pkg)) continue;
                 String[] w=k.split(" "); byField.merge(w.length>1? w[0]+"."+w[w.length-1] : k, 1, Integer::sum); real++; }
             System.out.println("APP\t"+app+"\tfields="+keys.size()+"\tsame="+sameHere);
+            appRecord(f, app); componentRecords(f, app);
             apps++; fields+=keys.size(); same+=sameHere;
         }
         registry(args.length>0? args[0] : null);
         System.out.println("SUMMARY\tapps="+apps+"\tnot read="+failed+"\tfields="+fields+"\tsame="+same+"\tdiffer beyond representation="+real);
         for(var e: byField.entrySet()) System.out.println("SUMMARY-FIELD\t"+e.getKey()+"\t"+e.getValue());
+        System.out.println("SUMMARY-APPINFO\trecords="+records+"\tfields that differ="+recordDiffs+"\t"+recordFields);
+        System.out.println("SUMMARY-COMPONENTS\trecords="+componentRecords+"\tfields that differ="+componentDiffs+"\t"+componentFields);
         if(apps==0) System.exit(1);
     }
+    static int records, recordDiffs; static Map<String,Integer> recordFields = new TreeMap<>();
+    /** The application's record of a package manager, getApplicationInfo with GET_META_DATA, made by
+     *  AOSP's PackageInfoUtils from its parse, against the one filled from Win.apk's reading, which
+     *  an app whose file AOSP's parser does not read still gets (the manifest's `aosp` taken away,
+     *  here only): an APPINFO-DIFF line per field that differs. */
+    static void appRecord(String apk, String app) {
+        try {
+            Manifest m = Manifest.parseApk(apk);
+            Map<String,String> first = record(apk, m, false), second = record(apk, m, true);
+            records++;
+            for (String k : first.keySet()) { String x = first.get(k), y = second.get(k);
+                if (Objects.equals(x, y)) continue;
+                System.out.println("APPINFO-DIFF\t"+app+"\t"+k+"\taosp="+x+"\town="+y); recordDiffs++; recordFields.merge(k, 1, Integer::sum); }
+        } catch (Throwable t) { System.out.println("APPINFO-THROW\t"+app+"\t"+t); t.printStackTrace(System.out); }
+    }
+    static int componentRecords, componentDiffs; static Map<String,Integer> componentFields = new TreeMap<>();
+    /** The same of every activity's, receiver's, service's and provider's record in getPackageInfo: an COMPONENT-DIFF line per
+     *  field that differs. */
+    static void componentRecords(String apk, String app) {
+        try {
+            Manifest m = Manifest.parseApk(apk);
+            Map<String,Map<String,String>> first = components(apk, m, false), second = components(apk, m, true);
+            if (!first.keySet().equals(second.keySet())) System.out.println("COMPONENT-DIFF\t"+app+"\tthe components\taosp="+first.keySet()+"\town="+second.keySet());
+            for (String c : first.keySet()) { var x = first.get(c); var y = second.get(c); if (y == null) continue; componentRecords++;
+                for (String k : x.keySet()) if (!Objects.equals(x.get(k), y.get(k))) {
+                    System.out.println("COMPONENT-DIFF\t"+app+"\t"+c+"\t"+k+"\taosp="+x.get(k)+"\town="+y.get(k)); componentDiffs++; componentFields.merge(k, 1, Integer::sum); } }
+        } catch (Throwable t) { System.out.println("COMPONENT-THROW\t"+app+"\t"+t); t.printStackTrace(System.out); }
+    }
+    static Map<String,Map<String,String>> components(String apk, Manifest m, boolean own) throws Throwable {
+        var pi = packageManager(apk, m, own).getPackageInfo(m.packageName, android.content.pm.PackageManager.GET_ACTIVITIES
+            | android.content.pm.PackageManager.GET_RECEIVERS | android.content.pm.PackageManager.GET_SERVICES | android.content.pm.PackageManager.GET_PROVIDERS
+            | android.content.pm.PackageManager.GET_URI_PERMISSION_PATTERNS | android.content.pm.PackageManager.GET_META_DATA | android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS);
+        Map<String,Map<String,String>> all = new TreeMap<>(); List<android.content.pm.ComponentInfo> l = new ArrayList<>();
+        if (pi.activities != null) l.addAll(Arrays.asList(pi.activities));
+        if (pi.receivers != null) l.addAll(Arrays.asList(pi.receivers));
+        if (pi.services != null) l.addAll(Arrays.asList(pi.services));
+        if (pi.providers != null) l.addAll(Arrays.asList(pi.providers));
+        for (var ai : l) { Map<String,String> r = new TreeMap<>();
+            for (var f : ai.getClass().getFields()) { if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) || f.getName().equals("applicationInfo") || f.getName().equals("metaData")) continue; r.put(f.getName(), text(f.get(ai))); }
+            r.put("metaData", bundle(ai.metaData)); r.put("application", ""+(ai.applicationInfo == null ? null : ai.applicationInfo.packageName));
+            all.put(ai.getClass().getSimpleName()+" "+ai.name, r); }
+        return all;
+    }
+    static String text(Object v) { if (!(v instanceof Object[])) return ""+v; List<String> l = new ArrayList<>(); for (Object o : (Object[]) v) l.add(o instanceof android.content.pm.PathPermission p ? p+" "+p.getReadPermission()+" "+p.getWritePermission() : ""+o); return l.toString(); }
+    static String bundle(android.os.Bundle b) { if (b == null) return "null"; TreeMap<String,String> md = new TreeMap<>(); for (String k : b.keySet()) { Object v = b.get(k); md.put(k, v == null ? "null" : v.getClass().getSimpleName()+":"+v); } return md.toString(); }
+    /** A package manager of the app; `own`, one whose manifest has no AOSP parse. */
+    static com.macapk.loader.MacApkPackageManager packageManager(String apk, Manifest m, boolean own) throws Throwable {
+        var pm = new com.macapk.loader.MacApkPackageManager(m.packageName, apk, null, null, m.applicationMetaData, m.services, new LinkedHashMap<>());
+        pm.macapkSetVersionInfo(m.minSdk, m.targetSdk, null, 0); pm.macapkSetApplicationMetaTypes(m.applicationMetaDataTypes);   // as Boot tells it
+        if (own) {
+            var its = com.macapk.loader.MacApkPackageManager.class.getDeclaredMethod("manifest"); its.setAccessible(true);
+            var fa = Manifest.class.getDeclaredField("aosp"); fa.setAccessible(true); fa.set(its.invoke(pm), null);
+        }
+        return pm;
+    }
+    static Map<String,String> record(String apk, Manifest m, boolean own) throws Throwable {
+        var ai = packageManager(apk, m, own).getApplicationInfo(m.packageName, android.content.pm.PackageManager.GET_META_DATA);
+        Map<String,String> r = new TreeMap<>();
+        r.put("className",""+ai.className); r.put("processName",""+ai.processName); r.put("taskAffinity",""+ai.taskAffinity); r.put("permission",""+ai.permission);
+        r.put("theme",""+ai.theme); r.put("icon",""+ai.icon); r.put("labelRes",""+ai.labelRes); r.put("nonLocalizedLabel",""+ai.nonLocalizedLabel); r.put("descriptionRes",""+ai.descriptionRes);
+        r.put("flags",Integer.toHexString(ai.flags)); r.put("enabled",""+ai.enabled); r.put("minSdkVersion",""+ai.minSdkVersion); r.put("targetSdkVersion",""+ai.targetSdkVersion);
+        r.put("backupAgentName",""+ai.backupAgentName); r.put("manageSpaceActivityName",""+ai.manageSpaceActivityName); r.put("appComponentFactory",""+ai.appComponentFactory);
+        r.put("networkSecurityConfigRes",""+ai.networkSecurityConfigRes); r.put("uid",""+ai.uid); r.put("sourceDir",""+ai.sourceDir); r.put("dataDir",""+ai.dataDir); r.put("nativeLibraryDir",""+ai.nativeLibraryDir);
+        r.put("metaData", bundle(ai.metaData));
+        return r;
+    }
+
     /** The permission registry's answers of a package manager, for the platform's permissions (the
      *  platform's manifest is framework-res-34.apk's) and for the first app's own: a REGISTRY line
      *  each, ok or what was expected. */

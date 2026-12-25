@@ -196,4 +196,11 @@ public final class FileUtils {
             res.insert(res.length() / 2, "...");
         }
     }
+
+    /** The same file as its app made it, when MediaProvider would hand out a transcoded copy of a
+     *  video (AOSP asks MediaStore): there is no transcoding here, and null means the descriptor
+     *  given is the file. */
+    public static ParcelFileDescriptor convertToModernFd(FileDescriptor fd) {
+        return null;
+    }
 }

@@ -35,6 +35,8 @@ import java.util.List;
 import java.util.Map;
 
 public class AospAppLifecycleTest {
+    /** The app's package and these classes': the manifests below name them with no dot, which Android
+     *  completes with the package. */
     static final String PKG = "com.winapk.lifecycletest";
     static final List<String> log = new ArrayList<>();
     static final String PING = PKG + ".PING";
@@ -51,6 +53,9 @@ public class AospAppLifecycleTest {
         @Override public void onCreate() { svc.add("Started.onCreate"); }
         @Override public int onStartCommand(Intent i, int flags, int startId) {
             svc.add("Started.onStartCommand " + startId + " " + i.getStringExtra("s"));
+            // No type named: the manifest's, and this service declares none.
+            startForeground(1, new android.app.Notification());
+            svc.add("Started.type " + getForegroundServiceType());
             stopSelf(startId);
             return START_NOT_STICKY;
         }
@@ -157,7 +162,7 @@ public class AospAppLifecycleTest {
             "pinned [content://" + SLICES + "/s]", "bound /s hi", "full access false");
 
     static final List<String> SVC_EXPECTED = List.of(
-            "Started.onCreate", "Started.onStartCommand 1 go", "Started.onDestroy",
+            "Started.onCreate", "Started.onStartCommand 1 go", "Started.type 0", "Started.onDestroy",
             "Bound.onCreate", "Bound.onBind", "connected to Bound", "Bound.onUnbind", "Bound.onDestroy");
 
     static synchronized void note(String s) {
@@ -675,7 +680,7 @@ public class AospAppLifecycleTest {
             for (String e : svc) (e.startsWith("Started") ? started : bound).add(e);
         }
         List<String> want = SVC_EXPECTED;
-        if (!started.equals(want.subList(0, 3)) || !bound.equals(want.subList(3, want.size()))) {
+        if (!started.equals(want.subList(0, 4)) || !bound.equals(want.subList(4, want.size()))) {
             System.out.println("FAILED: the services gave " + svc + ", Android gives " + want);
             System.exit(1);
         }

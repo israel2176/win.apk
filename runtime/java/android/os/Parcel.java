@@ -2261,4 +2261,30 @@ public final class Parcel {
 
     /** AOSP Parcel.readString8. */
     public String readString8() { return readString(); }
+
+    /** AOSP Parcel.writeString8Array and createString8Array (hidden; AOSP's ApplicationInfo). */
+    public void writeString8Array(String[] val) { writeStringArray(val); }
+    public String[] createString8Array() { return createStringArray(); }
+
+    // AOSP's squashing writes an object that repeats in one parcel (the ApplicationInfo of every
+    // component of a PackageInfo) once and an offset to it afterwards, between allowSquashing() and
+    // restoreAllowSquashing(). Nothing here allows it, so every object is written whole, behind the
+    // zero that says so, as AOSP writes it then.
+    /** AOSP Parcel.SquashReadHelper (hidden). */
+    public interface SquashReadHelper<T> {
+        T readRawParceled(Parcel in);
+    }
+
+    /** AOSP Parcel.maybeWriteSquashed (hidden): false, the caller writes the object itself. */
+    public boolean maybeWriteSquashed(Parcelable p) {
+        writeInt(0);
+        return false;
+    }
+
+    /** AOSP Parcel.readSquashed (hidden). */
+    public <T extends Parcelable> T readSquashed(SquashReadHelper<T> reader) {
+        final int offset = readInt();
+        if (offset != 0) throw new BadParcelableException("squashed object at " + offset + ": not written here");
+        return reader.readRawParceled(this);
+    }
 }

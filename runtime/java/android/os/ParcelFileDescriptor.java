@@ -292,6 +292,7 @@ public class ParcelFileDescriptor implements Parcelable, java.io.Closeable {
             java.util.Collections.synchronizedList(new java.util.ArrayList<java.io.Closeable>());
     public int detachFd() {
         int n = macapkFdInt(fd);
+        com.macapk.loader.NativeOs.disownFd(fd);
         if (owner != null) { sDetached.add(owner); owner = null; }
         // AOSP: detaching is itself a close EVENT, reported to the peer and to
         // any OnCloseListener as FileDescriptorDetachedException -- "after

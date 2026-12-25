@@ -349,7 +349,7 @@ public final class MediaCodecList {
             // 8 channels, 8 kHz-192 kHz) -- the two share the same lossless
             // PCM-container heritage and QuickTime's own ALAC muxer limits.
             out.add(HostCodecCapability.audioDecoder(
-                    MediaFormat.MIMETYPE_AUDIO_ALAC,
+                    MediaCodecInfo.MIMETYPE_AUDIO_ALAC,
                     false, null, new android.util.Range<Integer>(8000, 192000), 8,
                     null, new MediaCodecInfo.CodecProfileLevel[0]));
             // AC3 (Dolby Digital, ATSC A/52): exactly 3 defined sample
