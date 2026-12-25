@@ -2073,7 +2073,7 @@ jobs:
 
   art-tests:
     # ART's own run-tests through Win.apk's DEX converter, on HotSpot (windows/test/artrun,
-    # docs/research/core-compat.md section 7): each plain-Java test of platform/art's test folder
+    # docs/research/core-compat.md section 7): each Java or smali test of platform/art's test folder
     # compiled to DEX, converted as an app's code is and run over the build's staged framework, its
     # output compared with ART's. On pull requests only, informational, and not one of "CI result"'s
     # stages: the summary says how many pass and which of windows/test/artrun/pass.txt no longer do.
@@ -2094,7 +2094,7 @@ jobs:
         with:
           name: runtime-stage
           path: stage
-      # ART's test folder (android-14.0.0_r1) and R8, fetched once.
+      # ART's test folder (android-14.0.0_r1), R8 and smali, fetched once.
       - uses: actions/cache@v6
         with:
           path: thirdparty/artrun

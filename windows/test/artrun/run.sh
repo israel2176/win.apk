@@ -5,15 +5,16 @@
 #   windows/test/artrun/run.sh <stage> <deps> [out]
 #
 # Android's runtime tests (platform/art, test/, android-14.0.0_r1) are small programs with the
-# output ART gives. Each one that is plain Java (a src/ folder and expected-stdout.txt; no native
-# library, smali, second dex or build script of its own, and no library name asked of its
-# arguments) goes the way an app's code does: javac, d8 to DEX, com.macapk.dex.Main to JVM classes,
+# output ART gives. Each one that is Java or smali alone (a src/ or smali/ folder and
+# expected-stdout.txt; no native library, second dex or build script of its own, and no library name
+# asked of its arguments) goes the way an app's code does: javac, d8 to DEX (its smali/ assembled and
+# merged by d8, as ART's build does), com.macapk.dex.Main to JVM classes,
 # then java over the stage's framework with the runtime's JVM options, and its standard output is
 # compared with ART's.
 #
 # <stage> has the framework's jars (stage_runtime.sh; CI: the runtime-stage artifact). <deps> gets
-# ART's test folder and R8 (d8) once. Linux. Writes <out>/results.tsv (test, then pass, differs,
-# timeout, javac, d8 or convert) and <out>/summary.md, and says which tests of pass.txt (beside this
+# ART's test folder, R8 (d8) and the smali assembler once. Linux. Writes <out>/results.tsv (test, then pass, differs,
+# timeout, javac, smali, d8 or convert) and <out>/summary.md, and says which tests of pass.txt (beside this
 # file: the ones that passed when it was last written) no longer pass, and which new ones do.
 # Informational: it fails only when no test ran.
 set -euo pipefail
@@ -37,6 +38,22 @@ fi
 R8="$DEPS/r8-$R8_VERSION.jar"
 [[ -f "$R8" ]] || curl -fsSL --retry 3 -o "$R8" \
     "https://dl.google.com/android/maven2/com/android/tools/r8/$R8_VERSION/r8-$R8_VERSION.jar"
+# Google's smali and what it runs on.
+MAVEN=https://maven-central.storage-download.googleapis.com/maven2 GOOGLE=https://dl.google.com/android/maven2/com/android/tools/smali
+SMALI_VERSION=3.0.10
+SMALI=""
+mkdir -p "$DEPS/smali"
+for url in "$GOOGLE/smali/$SMALI_VERSION/smali-$SMALI_VERSION.jar" \
+    "$GOOGLE/smali-dexlib2/$SMALI_VERSION/smali-dexlib2-$SMALI_VERSION.jar" \
+    "$GOOGLE/smali-util/$SMALI_VERSION/smali-util-$SMALI_VERSION.jar" \
+    "$MAVEN/org/antlr/antlr-runtime/3.5.2/antlr-runtime-3.5.2.jar" \
+    "$MAVEN/com/beust/jcommander/1.82/jcommander-1.82.jar" \
+    "$MAVEN/com/google/guava/guava/33.3.1-jre/guava-33.3.1-jre.jar" \
+    "$MAVEN/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar"; do
+    jar="$DEPS/smali/${url##*/}"
+    [[ -f "$jar" ]] || curl -fsSL --retry 3 -o "$jar" "$url"
+    SMALI+="${SMALI:+:}$jar"
+done
 
 # The host natives the framework's classes reach, and the agent that loads them before Main.
 JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}"
@@ -49,30 +66,37 @@ printf 'Premain-Class: ArtRun\n' > "$OUT/agent/manifest.txt"
 jar --create --file "$OUT/artrun-agent.jar" --manifest "$OUT/agent/manifest.txt" -C "$OUT/agent" ArtRun.class
 export ARTRUN_HOST="$OUT/libartrun_host.so" ARTRUN_AGENT="$OUT/artrun-agent.jar"
 
-# The plain-Java tests.
+# The Java and smali tests.
 : > "$OUT/tests.txt"
 for d in "$DEPS"/art-test/[0-9]*; do
-    [[ -d "$d/src" && -f "$d/expected-stdout.txt" ]] || continue
-    [[ -d "$d/smali" || -d "$d/jasmin" || -d "$d/src-art" || -d "$d/src-ex" || -d "$d/src2" ||
+    [[ ( -d "$d/src" || -d "$d/smali" ) && -f "$d/expected-stdout.txt" ]] || continue
+    [[ -d "$d/smali-multidex" || -d "$d/jasmin" || -d "$d/src-art" || -d "$d/src-ex" || -d "$d/src2" ||
         -d "$d/src-multidex" || -d "$d/jni" || -f "$d/run.py" || -f "$d/build.py" ||
         -f "$d/generate-sources" ]] && continue
     compgen -G "$d/*.cc" > /dev/null && continue
-    grep -rq 'loadLibrary(args\[0\])' "$d/src" && continue   # the test's own native library
+    grep -rqs 'loadLibrary(args\[0\])' "$d/src" && continue   # the test's own native library
     basename "$d" >> "$OUT/tests.txt"
 done
 
 L="$STAGE/lib"
 export ARTRUN_RT="$L/aosp-app.jar:$L/aosp-views.jar:$L/aosp-resources.jar:$L/aosp-graphics.jar:$L/android-framework.jar:$L/macapk-loader.jar"
-export ARTRUN_L="$L" ARTRUN_R8="$R8" ARTRUN_TESTS="$DEPS/art-test" ARTRUN_WORK="$OUT/work"
+export ARTRUN_L="$L" ARTRUN_R8="$R8" ARTRUN_SMALI="$SMALI" ARTRUN_TESTS="$DEPS/art-test" ARTRUN_WORK="$OUT/work"
 rm -rf "$OUT/work"
 
 one() {
     local t=$1 src=$ARTRUN_TESTS/$1 w=$ARTRUN_WORK/$1
     mkdir -p "$w/classes" "$w/dex"
-    find "$src/src" -name '*.java' > "$w/src.txt"
-    javac -nowarn -g -source 8 -target 8 -Xlint:-options -proc:none -cp "$ARTRUN_L/android-framework.jar" \
-        -d "$w/classes" @"$w/src.txt" > "$w/javac.log" 2>&1 || { printf '%s\tjavac\n' "$t"; return; }
+    if [[ -d "$src/src" ]]; then
+        find "$src/src" -name '*.java' > "$w/src.txt"
+        javac -nowarn -g -source 8 -target 8 -Xlint:-options -proc:none -cp "$ARTRUN_L/android-framework.jar" \
+            -d "$w/classes" @"$w/src.txt" > "$w/javac.log" 2>&1 || { printf '%s\tjavac\n' "$t"; return; }
+    fi
     find "$w/classes" -name '*.class' > "$w/classes.txt"
+    if [[ -d "$src/smali" ]]; then
+        java -cp "$ARTRUN_SMALI" com.android.tools.smali.smali.Main assemble --output "$w/smali.dex" \
+            "$src/smali" > "$w/smali.log" 2>&1 || { printf '%s\tsmali\n' "$t"; return; }
+        echo "$w/smali.dex" >> "$w/classes.txt"
+    fi
     java -cp "$ARTRUN_R8" com.android.tools.r8.D8 --min-api 26 --output "$w/dex" @"$w/classes.txt" \
         > "$w/d8.log" 2>&1 || { printf '%s\td8\n' "$t"; return; }
     java -cp "$ARTRUN_L/macapk-loader.jar" com.macapk.dex.Main "$w/dex/classes.dex" "$w/out.jar" \

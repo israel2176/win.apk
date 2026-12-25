@@ -484,7 +484,24 @@ direct buffer's array (`buffer.array()` on a direct buffer throws here), the
 tells the two exceptions apart. The first two are the converter's and the
 core library's known limits; neither is a small fix.
 
-The 592 tests left out need ART's test library (`libarttest`), smali
+**The smali tests, added 2026-12-25.** 107 more tests are written in smali,
+DEX instructions no Java compiler gives: irreducible loops, registers whose
+type depends on the way taken, constants that are zero and null at once, dead
+and odd catch blocks. They are the harder half for a converter. `run.sh`
+assembles them with Google's smali and merges them with `d8`, as ART's build
+does: **97 of 107 pass (90.7%)**, so 486 of 518 together. The 10 that differ:
+
+| Why | Tests |
+|---|---|
+| Code that is wrong on purpose, which ART's verifier refuses with a `VerifyError`; the runtime runs an app's code unverified, so it loads (`142` also reads the class loader's `pathList`) | `135-MirandaDispatch`, `142-classloader2`, `506-verify-aput`, `518-null-array-get`, `600-verifier-fails` |
+| `invoke-super` naming a class that is no superclass: `NoSuchMethodError` on ART, run here | `594-invoke-super` |
+| A broken or missing class that ART only meets when the code using it runs, and HotSpot when the class near it is loaded or reflected on | `595-error-class`, `675-checker-unverified-method`, `803-no-super` |
+| ART's method tracing | `802-deoptimization` |
+
+None is a wrong translation of valid code, and no compiler gives the code of
+the first two rows.
+
+The 485 tests left out need ART's test library (`libarttest`), a second DEX
 or a build script; `139-register-natives`-style JNI tests belong with #389.
 
 ## 8. Bionic's own tests through the shim
