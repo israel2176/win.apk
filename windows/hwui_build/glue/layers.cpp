@@ -43,7 +43,7 @@
 using android::uirenderer::renderthread::RenderThread;
 
 namespace winapk::hwui {
-void set_refresh_rate(double hz);  // choreographer.cpp
+extern std::atomic<void (*)(int64_t*, int64_t*)> g_host_vsync;  // choreographer.cpp
 void attach_blob_cache(EGLDisplay display);  // blob_cache.cpp
 }
 
@@ -1201,7 +1201,10 @@ void register_layers(JNIEnv* env) {
 
 extern "C" {
 
-void winapk_hwui_attach(const WinApkHwuiHost* host) { g_host = host; }
+void winapk_hwui_attach(const WinApkHwuiHost* host) {
+    g_host = host;
+    winapk::hwui::g_host_vsync = host->vsync;
+}
 
 void winapk_hwui_recompose(void) {
     if (RenderThread::hasInstance()) request_compose();
@@ -1333,7 +1336,5 @@ void winapk_hwui_display_size(int* w, int* h) {
     *w = g_display_w;
     *h = g_display_h;
 }
-
-void winapk_hwui_refresh_rate(double hz) { winapk::hwui::set_refresh_rate(hz); }
 
 }  // extern "C"

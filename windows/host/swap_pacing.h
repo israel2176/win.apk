@@ -23,18 +23,11 @@
 
 namespace winapk::host {
 
-// The refresh rate the app's display reports, the vsync clock Choreographer runs on
-// (NativeDisplayEventReceiver over NativeCocoa.displayHz) and swaps are paced to. Fixed at a
-// phone's usual 60, not the monitor's: Android reports the panel's own rate, and whether a faster
-// monitor should give apps more frames (and the host more readbacks to compose) is not decided yet.
-constexpr int kDisplayHz = 60;
-constexpr int64_t kVsyncPeriodNs = 1'000'000'000LL / kDisplayHz;
-
 class SwapPacer {
 public:
     // A presenting swap at `now_ns` (a monotonic clock) with swap interval `interval`: how
-    // long it waits before returning, in ns (0: return at once).
-    int64_t wait_ns(int64_t now_ns, int interval, int64_t period_ns = kVsyncPeriodNs) {
+    // long it waits before returning, in ns (0: return at once). `period_ns`: the display's (vsync_clock.h).
+    int64_t wait_ns(int64_t now_ns, int interval, int64_t period_ns) {
         if (interval <= 0) {
             next_ns_ = kNone;
             return 0;

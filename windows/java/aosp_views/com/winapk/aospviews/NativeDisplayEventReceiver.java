@@ -3,8 +3,8 @@
 // FrameDisplayEventReceiver asks nativeScheduleVsync for the next frame; the clock's thread then
 // posts dispatchVsync to the receiver's own looper as an asynchronous message, as the native
 // receiver's handleEvent does, so it passes ViewRootImpl's traversal barrier. One tick per display
-// frame (NativeCocoa.displayHz, else 60), on multiples of the period since the clock's origin (the frames
-// AChoreographer ticks on), with the frame's VsyncEventData filled as SurfaceFlinger's
+// frame, on the vsync of the monitor the window is on (host/vsync_clock.h, the grid AChoreographer and HWUI's
+// render thread tick on too), with the frame's VsyncEventData filled as SurfaceFlinger's
 // single timeline: id = frame number, deadline and expected presentation one frame later.
 // AospViewsRewrite gives DisplayEventReceiver's natives these bodies.
 package com.winapk.aospviews;
@@ -48,14 +48,20 @@ public final class NativeDisplayEventReceiver {
     private static Method sDispatchVsync;
 
     static long frameIntervalNanos() {
-        int hz = 60;
         try {
-            int h = com.macapk.loader.NativeCocoa.displayHz();
-            if (h >= 24 && h <= 480) hz = h;
-        } catch (Throwable ignored) {
-            // No host (a plain JVM): 60 Hz.
+            return com.macapk.loader.NativeCocoa.vsyncPeriodNanos();
+        } catch (LinkageError e) {
+            return 1_000_000_000L / 60;  // no host (a plain JVM): 60 Hz
         }
-        return 1_000_000_000L / hz;
+    }
+
+    private static long vsyncAfter(long ticked, long now) {
+        try {
+            return com.macapk.loader.NativeCocoa.vsyncAfter(ticked, now);
+        } catch (LinkageError e) {
+            long interval = frameIntervalNanos(), newest = now / interval * interval;
+            return newest > ticked ? newest : ticked + interval;
+        }
     }
 
     public static long nativeInit(WeakReference<DisplayEventReceiver> receiver,
@@ -111,12 +117,8 @@ public final class NativeDisplayEventReceiver {
     }
 
     private static void run() {
-        final long interval = frameIntervalNanos();
-        // On the grid of the clock's multiples of the period, as the NDK's AChoreographer ticks
-        // (host/native_choreographer.cpp, on the same QueryPerformanceCounter clock): a Java frame and a
-        // native one of the same vsync have the same frame time. The first tick is the grid point just
-        // passed, so a frame asked for at once still comes at once.
-        long next = System.nanoTime() / interval * interval;
+        // A Java frame and a native one of the same vsync have the same frame time. A frame asked for after
+        // the clock was idle ticks at the vsync just passed, so it comes at once.
         for (;;) {
             // Sleep while nobody asked for a frame, then tick on the frame grid.
             synchronized (sClockLock) {
@@ -125,19 +127,17 @@ public final class NativeDisplayEventReceiver {
                 }
             }
             long now = System.nanoTime();
-            if (next < now - interval) next = now - (now - next) % interval;  // idle: back onto the grid
-            while (now < next) {
-                long ms = (next - now) / 1_000_000L;
+            final long vsync = vsyncAfter(sLastVsyncNanos, now);
+            while (now < vsync) {
+                long ms = (vsync - now) / 1_000_000L;
                 try {
-                    if (ms > 0) Thread.sleep(ms, (int) ((next - now) % 1_000_000L));
-                    else Thread.sleep(0, (int) (next - now));
+                    if (ms > 0) Thread.sleep(ms, (int) ((vsync - now) % 1_000_000L));
+                    else Thread.sleep(0, (int) (vsync - now));
                 } catch (InterruptedException e) {
                     return;
                 }
                 now = System.nanoTime();
             }
-            final long vsync = next;
-            next += interval;
             final long frame = ++sFrame;
             sLastVsyncNanos = vsync;
             List<Receiver> due = new ArrayList<>();

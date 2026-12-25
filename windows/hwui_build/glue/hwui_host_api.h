@@ -37,6 +37,8 @@ typedef struct WinApkHwuiHost {
     // (0xAARRGGBB rows, top row first).
     int (*wants_pixels)(void);
     void (*pixels)(const uint32_t* argb, int w, int h);
+    // The display's vsync, for the render thread's: its period, and the time of one (the same clock's ns).
+    void (*vsync)(int64_t* period_ns, int64_t* phase_ns);
 } WinApkHwuiHost;
 
 // The host's callbacks; before the first window is shown. Any thread.
@@ -75,8 +77,6 @@ __declspec(dllexport) int winapk_hwui_shared_dequeue(int id);
 __declspec(dllexport) void winapk_hwui_shared_queue(int id, int index, int w, int h, int above);
 // The app's display in px, as the window manager last gave it (0 x 0 before).
 __declspec(dllexport) void winapk_hwui_display_size(int* w, int* h);
-// The display's refresh rate, for the render thread's vsync.
-__declspec(dllexport) void winapk_hwui_refresh_rate(double hz);
 
 // The NDK's libjnigraphics (glue/ndk_graphics.cpp). An AImageDecoder_* or AImageDecoder*Info_* function by name, AOSP's
 // own, called System V as an app's native code calls it; NULL for another name.

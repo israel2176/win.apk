@@ -15,7 +15,7 @@
 
 #include "native_choreographer.h"
 #include "native_surface_control.h"
-#include "swap_pacing.h"
+#include "vsync_clock.h"
 #include "winapk/guest_abi.h"
 #include "winapk/mini_bionic.h"
 
@@ -110,7 +110,7 @@ void test_frames() {
     check(here, "on the looper's thread");
     check(g_frames[0].time == g_frames[1].time && g_frames[1].time == g_frames[2].time, "one frame time for one vsync");
     check(g_frames[3].time > g_frames[2].time, "the next callback has a later vsync");
-    const int64_t period = winapk::host::kVsyncPeriodNs;
+    const int64_t period = winapk::host::vsync_clock().period_ns;
     check(g_frames[0].time % period == 0 && g_frames[3].time % period == 0,
           "frame times are on the display period's grid (as Java's Choreographer's)");
     check(g_frames[3].time - g_frames[0].time >= period, "a period or more apart");
@@ -139,7 +139,7 @@ void test_vsync_callback() {
     postVsync(getInstance(), &on_vsync, nullptr);
     check(poll_until([] { return g_vsync_time != 0; }), "a vsync callback runs");
     check(g_vsync_timelines == 1, "with one frame timeline");
-    check(g_vsync_deadline == g_vsync_time + winapk::host::kVsyncPeriodNs, "due a period after its vsync");
+    check(g_vsync_deadline == g_vsync_time + winapk::host::vsync_clock().period_ns, "due a period after its vsync");
 }
 
 // ---- refresh-rate callbacks ----
@@ -179,7 +179,7 @@ void test_refresh_rate() {
     check(g_rate_inside == 0, "never while the registering caller holds its lock");
     check(g_rate_calls == 1, "once for a pair registered twice");
     check(g_rate_other == 0, "not after it was unregistered");
-    check(g_rate_period == winapk::host::kVsyncPeriodNs, "with the display's period");
+    check(g_rate_period == winapk::host::vsync_clock().period_ns, "with the display's period");
     check(g_rate_thread == std::this_thread::get_id(), "on the looper's thread");
     registerRate(c, &on_rate, nullptr);  // registered already: told nothing new
     for (int i = 0; i < 5; ++i) looperPollOnce(20, nullptr, nullptr, nullptr);

@@ -671,7 +671,8 @@ it runs: `ViewHost`'s defaults keep Win.apk's `TouchDispatcher`.
   The event reaches the window's own `WindowInputEventReceiver` (recorded by
   `NativeInputEventReceiver` per `InputChannel`, set in `addToDisplay`) through
   `InputEventReceiver.dispatchInputEvent`, on the main looper, in the window's
-  coordinates: `ViewRootImpl`'s input stages, the decor, `Activity`'s
+  coordinates, its moves batched for the frame and a finger's resampled
+  (`InputConsumer`, libinput's): `ViewRootImpl`'s input stages, the decor, `Activity`'s
   `Window.Callback` (`dispatchTouchEvent`, `dispatchKeyEvent`... now AOSP's
   bodies under the switch: the window's `superDispatch*` first).
 - **The input method.** `ImeService` answers `IInputMethodManager` as a device

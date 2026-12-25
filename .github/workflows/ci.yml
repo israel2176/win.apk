@@ -528,6 +528,8 @@ jobs:
         run: ./build/winapk-machine-load-test.exe
       - name: Run the swap pacing test (a native game's swaps at the display's rate, a slow one never held)
         run: ./build/winapk-swap-pacing-test.exe
+      - name: Run the vsync clock test (frames on the monitor's vblanks, at its rate)
+        run: ./build/winapk-vsync-clock-test.exe
       - name: Run the AChoreographer test (callbacks from the looper on the vsync grid, the refresh rate told after registering)
         run: ./build/winapk-choreographer-test.exe
       - name: Run the GL turn test (an app's GL threads take turns on their display, each with its own context's state)
@@ -1029,6 +1031,15 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/volume-test windows/test/java/android/media/AudioManagerVolumeTest.java
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/volume-test)" android.media.AudioManagerVolumeTest
+      - name: Run the input batching test
+        run: |
+          # A window's moves batched until the frame and a finger's position resampled to it, as Android's
+          # libinput does (com.winapk.aospviews.InputConsumer), on a plain JVM (#149).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(for j in aosp-app aosp-views aosp-resources aosp-graphics android-framework macapk-loader; do printf '%s;' "$(cygpath -w "stage/lib/$j.jar")"; done)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/input-consumer-test windows/test/java/com/winapk/aospviews/InputConsumerTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp$(cygpath -w build/input-consumer-test)" com.winapk.aospviews.InputConsumerTest | tee input-consumer-test.log
+          grep -q "ALL PASSED" input-consumer-test.log
       - name: Run the wake locks test
         run: |
           # What Windows is asked for by an app's wake locks and keep-screen-on windows, on a plain JVM (#332).

@@ -117,7 +117,7 @@ final class InputRouter {
                     : e.toString()));
         }
         try {
-            NativeInputEventReceiver.dispatch(r, e);
+            NativeInputEventReceiver.read(r, e);
         } catch (RuntimeException ex) {
             System.err.println(AospWindows.TAG + "input to " + w.attrs.getTitle() + " threw:");
             ex.printStackTrace();

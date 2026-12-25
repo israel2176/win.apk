@@ -133,7 +133,7 @@ public final class AospWindows {
     static DisplayInfo displayInfo() {
         DisplayMetrics m = metrics();
         int w = widthPx(), h = heightPx();
-        float hz = 1_000_000_000f / NativeDisplayEventReceiver.frameIntervalNanos();
+        float hz = Math.round(1e11 / NativeDisplayEventReceiver.frameIntervalNanos()) / 100f;  // Display.getRefreshRate
         DisplayInfo d = new DisplayInfo();
         d.layerStack = 0;
         d.displayId = Display.DEFAULT_DISPLAY;

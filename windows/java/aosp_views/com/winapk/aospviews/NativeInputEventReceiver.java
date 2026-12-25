@@ -3,8 +3,8 @@
 // receiver's looper). Here the "channel" is the InputChannel object the window session handed out
 // at addToDisplay: each receiver is recorded by its channel, and InputRouter delivers the host's
 // events to the window's receiver on the main looper, as the native side does with an event it
-// read (docs/research/aosp-views.md, step V2). Every event is delivered at once, so nothing is
-// batched and nothing is left to consume; finishing an event has nothing to tell a dispatcher.
+// read (docs/research/aosp-views.md, step V2), through the receiver's InputConsumer: a move waits
+// for the frame it is drawn in. Finishing an event has nothing to tell a dispatcher.
 package com.winapk.aospviews;
 
 import android.os.MessageQueue;
@@ -27,6 +27,8 @@ public final class NativeInputEventReceiver {
             new ConcurrentHashMap<>();
     private static final Map<InputChannel, WeakReference<InputEventReceiver>> sByChannel =
             java.util.Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<InputEventReceiver, InputConsumer> sConsumers =
+            java.util.Collections.synchronizedMap(new WeakHashMap<>());
     private static final AtomicLong sNext = new AtomicLong(1);
     private static final AtomicInteger sSeq = new AtomicInteger(1);
     private static volatile Method sDispatch;
@@ -46,7 +48,12 @@ public final class NativeInputEventReceiver {
     public static void nativeReportTimeline(long receiverPtr, int inputEventId, long gpuCompletedTime,
             long presentTime) {}
 
-    public static boolean nativeConsumeBatchedInputEvents(long receiverPtr, long frameTimeNanos) { return false; }
+    public static boolean nativeConsumeBatchedInputEvents(long receiverPtr, long frameTimeNanos) {
+        WeakReference<InputEventReceiver> ref = sReceivers.get(receiverPtr);
+        InputEventReceiver receiver = ref != null ? ref.get() : null;
+        InputConsumer c = receiver != null ? sConsumers.get(receiver) : null;
+        return c != null && c.consumeBatched(receiver, frameTimeNanos);
+    }
 
     public static String nativeDump(long receiverPtr, String prefix) { return prefix + "(Win.apk: in-process channel)"; }
 
@@ -55,6 +62,11 @@ public final class NativeInputEventReceiver {
         if (channel == null) return null;
         WeakReference<InputEventReceiver> r = sByChannel.get(channel);
         return r != null ? r.get() : null;
+    }
+
+    /** An event for the window, as if read off its channel. The receiver's looper. */
+    static void read(InputEventReceiver receiver, InputEvent event) {
+        sConsumers.computeIfAbsent(receiver, r -> new InputConsumer()).read(receiver, event);
     }
 
     /** The native side's call: the receiver's dispatchInputEvent(seq, event), on its looper. */

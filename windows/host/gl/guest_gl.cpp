@@ -52,6 +52,7 @@
 #include "native_window.h"
 #include "ndk_hardware_buffer.h"
 #include "swap_pacing.h"
+#include "vsync_clock.h"
 
 typedef khronos_int32_t GLclampx;
 
@@ -465,7 +466,7 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf
     // swaps these are.
     thread_local SwapPacer pacer;
     const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now().time_since_epoch()).count();
-    wait_ns(pacer.wait_ns(now_ns, ws.interval));
+    wait_ns(pacer.wait_ns(now_ns, ws.interval, vsync_clock().period_ns));
     // The window outgrew the pbuffer (this frame was read from the part that
     // fits): the next frame gets one that holds it.
     int ww = 0, wh = 0;
