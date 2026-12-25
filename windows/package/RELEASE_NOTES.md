@@ -17,6 +17,7 @@ Fixed problems that kept apps from starting or working, among them soundcore, Ya
 - **The PC stays awake** while an app asks for it, during a video for example.
 - **The mouse pointer** takes the shape the app gives it.
 - **Bluetooth headsets** connected to Windows are seen by apps.
+- **An on-screen keyboard** for an app that needs one, turned on in its App details.
 
 ### Stability
 - A click on an app's starting window no longer brings up "isn't responding".
@@ -41,6 +42,7 @@ Fixed problems that kept apps from starting or working, among them soundcore, Ya
 - **המחשב לא נרדם** כשאפליקציה מבקשת זאת, למשל בזמן סרטון.
 - **סמן העכבר** מקבל את הצורה שהאפליקציה קובעת.
 - **אוזניות Bluetooth** שמחוברות ל-Windows מזוהות באפליקציות.
+- **מקלדת על המסך** לאפליקציה שצריכה אותה. מפעילים אותה בפרטי האפליקציה.
 
 ### יציבות
 - **לחיצה על חלון הפתיחה** של אפליקציה כבר לא מקפיצה "האפליקציה לא מגיבה".

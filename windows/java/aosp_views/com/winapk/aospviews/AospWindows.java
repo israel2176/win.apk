@@ -394,7 +394,7 @@ public final class AospWindows {
                 });
             }
             insetsChanged();
-            fillInsets(outInsetsState);
+            fillInsets(outInsetsState, w);
             if (outAttachedFrame != null) outAttachedFrame.set(0, 0, -1, -1);  // not valid: no parent frame
             if (outSizeCompatScale != null && outSizeCompatScale.length > 0) outSizeCompatScale[0] = 1f;
             // The app is visible (WindowManagerService: its activity token is), so ViewRootImpl
@@ -459,7 +459,7 @@ public final class AospWindows {
             w.seq = seq;
             insetsChanged();
             InsetsState state = new InsetsState();
-            fillInsets(state);
+            fillInsets(state, w);
             Rect bounds = new Rect(0, 0, widthPx(), heightPx());
             ClientWindowFrames frames = outFrames != null ? outFrames : new ClientWindowFrames();
             // WindowManagerService lays a window out with WindowLayout, the client's own class.
@@ -529,6 +529,11 @@ public final class AospWindows {
         public void updateRequestedVisibleTypes(IWindow window, int requestedVisibleTypes) {
             Win w = sWindows.get(window.asBinder());
             if (w == null) return;
+            int ime = android.view.WindowInsets.Type.ime();
+            // The window that had the keyboard asks for it no more (WindowInsetsController.hide(ime())).
+            if ((w.requestedVisibleTypes & ime) != 0 && (requestedVisibleTypes & ime) == 0) {
+                main().post(OnScreenKeyboard::hide);
+            }
             w.requestedVisibleTypes = requestedVisibleTypes;
             insetsChanged();
         }
@@ -644,13 +649,19 @@ public final class AospWindows {
         return cfg;
     }
 
-    /** The display's frame and the system bars on it (Bars: none unless Win.apk paints them,
-     *  MACAPK_SYSTEM_BARS=1); no IME yet (V2). */
-    static void fillInsets(InsetsState state) {
+    /** The display's frame, the system bars on it (Bars: none) and the on-screen keyboard over it, for
+     *  the windows under the keyboard's (InsetsPolicy: not its own, nor those above it). */
+    static void fillInsets(InsetsState state, Win w) {
         if (state == null) return;
         Rect display = new Rect(0, 0, widthPx(), heightPx());
         state.setDisplayFrame(display);
         Bars.addSources(state);
+        if (OnScreenKeyboard.ENABLED && (w == null || w.attrs == null || Compositor.band(w.attrs.type) < 2)) {
+            android.view.InsetsSource ime = state.getOrCreateSource(android.view.InsetsSource.ID_IME,
+                    android.view.WindowInsets.Type.ime());
+            ime.setFrame(OnScreenKeyboard.frame());
+            ime.setVisible(OnScreenKeyboard.shown());
+        }
     }
 
     /** A window came, went or changed what it asks of the bars: when the bars' state is now
@@ -659,9 +670,13 @@ public final class AospWindows {
     static void insetsChanged() {
         if (!Bars.update()) return;
         configurationChanged();
+        sendInsets();
+    }
+
+    static void sendInsets() {
         for (Win w : sWindows.values()) {
             InsetsState state = new InsetsState();
-            fillInsets(state);
+            fillInsets(state, w);
             try {
                 w.window.insetsControlChanged(state, new InsetsSourceControl[0]);
             } catch (Throwable t) {
@@ -759,11 +774,12 @@ public final class AospWindows {
         sHeightPx = h;
         sDensityDpi = dpi;
         configurationChanged();
+        if (OnScreenKeyboard.shown()) main().post(OnScreenKeyboard::displayChanged);
         for (Win win : sWindows.values()) {
             try {
                 ClientWindowFrames frames = new ClientWindowFrames();
                 InsetsState state = new InsetsState();
-                fillInsets(state);
+                fillInsets(state, win);
                 Rect bounds = new Rect(0, 0, w, h);
                 new WindowLayout().computeFrames(win.attrs, state, bounds, bounds,
                         android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN,

@@ -251,6 +251,11 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Default orientation", L"כיוון ברירת המחדל"},
         {L"Apps that require an orientation always open in it. You can change it per app on its details page.",
          L"אפליקציה שדורשת כיוון מסוים תיפתח בו תמיד. אפשר לשנות לכל אפליקציה בדף הפרטים שלה."},
+        {L"On-screen keyboard", L"מקלדת על המסך"},
+        {L"Shows a keyboard in the app's window while you type, as on a phone. Turn it on if a text field in the app "
+         L"doesn't appear or can't be typed in. Applies the next time the app opens.",
+         L"מציגה מקלדת בחלון האפליקציה בזמן ההקלדה, כמו בטלפון. כדאי להפעיל אם שדה טקסט באפליקציה לא מופיע או שאי אפשר "
+         L"להקליד בו. חל מהפתיחה הבאה של האפליקציה."},
         {L"Portrait", L"לאורך"},
         {L"Landscape", L"לרוחב"},
         {L"Desktop shortcut for new apps", L"קיצור דרך בשולחן העבודה לאפליקציות חדשות"},
@@ -1082,6 +1087,25 @@ void set_app_orientation(const std::wstring& name, int o) {
     f << (o == kLandscape ? "landscape" : "portrait") << "\n";
 }
 
+// Android's "Show on-screen keyboard" for a device with a keyboard attached, here per app: the file
+// library\<name>.keyboard is there while it is on. The runtime draws the keyboard
+// (WINAPK_ON_SCREEN_KEYBOARD, OnScreenKeyboard.java).
+fs::path on_screen_keyboard_file(const std::wstring& name) { return library_dir() / (name + L".keyboard"); }
+
+bool on_screen_keyboard(const std::wstring& name) {
+    std::error_code ec;
+    return !name.empty() && fs::exists(on_screen_keyboard_file(name), ec);
+}
+
+void set_on_screen_keyboard(const std::wstring& name, bool on) {
+    std::error_code ec;
+    if (on) {
+        std::ofstream(on_screen_keyboard_file(name), std::ios::trunc) << "on-screen\n";
+    } else {
+        fs::remove(on_screen_keyboard_file(name), ec);
+    }
+}
+
 // The orientation the app's manifest fixes for its launched activity (the
 // fourth line of library\<name>.package, AppMeta's ActivityInfo
 // screenOrientation): the landscape and portrait families, as the runtime
@@ -1125,6 +1149,7 @@ void apply_runtime_env(const std::wstring& name) {
     int w = 360, h = 800;
     runtime_phone_size(name, &w, &h);
     SetEnvironmentVariableW(L"WINAPK_PHONE_SIZE", (std::to_wstring(w) + L"x" + std::to_wstring(h)).c_str());
+    SetEnvironmentVariableW(L"WINAPK_ON_SCREEN_KEYBOARD", on_screen_keyboard(name) ? L"1" : nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -5590,6 +5615,7 @@ void remove_app_files(const std::wstring& name) {
     fs::remove(library_dir() / (name + L".window"), ec);
     fs::remove(start_activity_file(name), ec);
     fs::remove(orientation_file(name), ec);
+    fs::remove(on_screen_keyboard_file(name), ec);
     remove_tree(app_dir(name));
     // Its installed copy (android\data\app\~~<nonce>\<package>-<nonce>), as a phone's uninstall removes it. There
     // is one per package, so it stays while another library name has the same package.
@@ -8867,6 +8893,14 @@ void show_info(const App& app) {
             orient.act = [a](int i) { set_orientation(a, i == 0 ? kOrientUnset : i == 2 ? kLandscape : kPortrait); };
             window.push_back(orient);
         }
+        Row keyboard;
+        keyboard.kind = Row::kToggle;
+        keyboard.title = tr(L"On-screen keyboard");
+        keyboard.detail = tr(L"Shows a keyboard in the app's window while you type, as on a phone. Turn it on if a text "
+                             L"field in the app doesn't appear or can't be typed in. Applies the next time the app opens.");
+        keyboard.on = on_screen_keyboard(a.name);
+        keyboard.act = [a](int on) { set_on_screen_keyboard(a.name, on != 0); };
+        window.push_back(keyboard);
         // The size the user last gave the app's window (the runtime keeps it as library\<name>.window, in dp).
         if (std::ifstream f(library_dir() / (a.name + L".window")); f) {
             int w = 0, h = 0;
