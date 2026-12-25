@@ -21,6 +21,10 @@ offers two levels of support.
 Start with the built-in level. Turn Google services on only for an app that
 needs it.
 
+At both levels the Google library inside an app does its own check for Play
+services, as on a phone, and finds them there: with Google services off, Win.apk
+answers as Google's current packages; with them on, they are Google's own.
+
 ## Signing in
 
 **Settings > Google account > Sign in** opens Google's own sign-in page in a

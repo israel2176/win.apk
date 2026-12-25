@@ -82,12 +82,9 @@ public class GoogleApiAvailabilityLight {
     // selected a different one of our disagreeing answers.
     //
     // Note this class is NOT the one that decides for a GMS-bundling app: such
-    // an app's own GoogleApiAvailabilityLight reaches the verdict by
-    // `invokestatic` into GooglePlayServicesUtilLight, which is parent-first
-    // (AppClassLoader.PARENT_FIRST_DEVICE_ORACLES). This class answers for apps
-    // that bundle no GMS client of their own. Both now return the same value,
-    // which is the property that makes MACAPK_GMS_CHILD_FIRST inert for the
-    // availability question.
+    // an app's own classes ask PackageManager (GooglePlayServicesUtilLight's
+    // header). This class answers for apps that bundle no GMS client of their
+    // own. Both reach the same value.
     //
     // MEASURED, Crossy Road, four live runs on 2026-08-01: the app's managed
     // startup survives IF AND ONLY IF this verdict is SUCCESS. A non-SUCCESS

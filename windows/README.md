@@ -3162,15 +3162,14 @@ every such change is listed here:
   object, and Chrome's context wrapper overrides the two the other way round:
   a `StackOverflowError` at its start. `android/view/Display.java`:
   `getDeviceProductInfo()` (null), which Chrome's first activity needs to
-  attach. `com/google/android/gms/common/GooglePlayServicesUtilLight.java`:
-  `isGooglePlayServicesAvailable(int, Context)`, the form R8 leaves when it
-  reorders the parameters across an app's copy of play-services-basement
-  (eBay). `com/macapk/loader/AppClassLoader.java` (`oracleAnswersAppCopy`):
-  that class stands in for the app's own copy only when the copy declares no
-  non-private member ours lacks; an app whose R8 renamed the members gets its
-  own copy, as the rest of the GMS family (Baseus: its
-  GoogleApiAvailabilityLight read the version code as field `a`,
-  `NoSuchFieldError` at start; `GmsDeviceOracleTest`).
+  attach. `com/macapk/loader/AppClassLoader.java`: an app's own
+  `com.google.android.gms.common.GooglePlayServicesUtilLight` is loaded, as the
+  rest of the GMS family. Upstream put its class in the place of the app's, and
+  R8, which renames and reorders the members across an app's whole copy of
+  play-services-basement, broke that at start in eBay (`NoSuchMethodError`) and
+  Baseus (`NoSuchFieldError`). The app's copy reaches the same answer,
+  available, from `MacApkPackageManager`'s packages with Google's certificate
+  (#384, `GmsOwnCopyTest`).
 - `runtime/java/com/macapk/dex/MethodSplitter.java` (`cloneableHandlers`),
   `Translator.java` (`emitHandlerClones`, `labelFor`): a handler copied into
   each part may hold a short forward branch to an instruction of its own

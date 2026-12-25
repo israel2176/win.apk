@@ -894,7 +894,9 @@ and microphone classes all answer from the store.
 
 Upstream provides in-process stand-ins for Play services
 (`runtime/java/com/google/android/gms/`, `runtime/java/com/macapk/gms/`):
-`GoogleApiAvailability` reports them present, and the client APIs (tasks,
+`GoogleApiAvailability` reports them present (an app's own copy of it, as on a
+phone, from what PackageManager answers for `com.android.vending` and
+`com.google.android.gms`: installed, with Google's certificate), and the client APIs (tasks,
 auth, location, ads, games, maps...) are backed by `com.macapk.gms`. On
 Windows the only host piece is the sign-in window (`native_signin.cpp`):
 Google's EmbeddedSetup page in a WebView2 window with a private profile and

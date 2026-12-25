@@ -927,53 +927,6 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         "com.google.ads.",
     };
 
-    /** DEVICE ORACLES -- PARENT-first even though they sit inside the child-first
-     *  family above. A class that answers "what does this DEVICE have" is
-     *  answered by the device; a class that CARRIES THE APP'S DATA stays the
-     *  app's. Mac.apk is the device, so its shadow owns the first kind. This is
-     *  the same parent-first arm of the decision tree that already keeps
-     *  play.core.assetpacks.* (our real local-delivery impl) and gms.tasks.* for
-     *  PAD apps on this side -- see the exclusions in isGmsChildFirstFamily.
-     *
-     *  ADMISSION CRITERIA. All five must hold, and all five are mechanically
-     *  checkable against the app's own bytecode -- that is what keeps this a
-     *  device policy rather than a per-app carve-out:
-     *   (1) it answers a host-environment question, not an app-data question;
-     *   (2) our shadow is a REAL implementation of that answer;
-     *   (3) its ENTIRE member surface, unioned over the basement versions in the
-     *       corpus, is LOADER-NEUTRAL -- every descriptor mentions only
-     *       primitives, java.*, and android.*. JVMS SE21 5.3.4 imposes loading
-     *       constraints on exactly the return type and the formal parameter
-     *       types, so a neutral surface cannot produce the LinkageError that
-     *       became the v1.0.510 "GMS loader-constraint JNI poison" native crash;
-     *   (4) if an app class EXTENDS it, our shadow must declare every member
-     *       public (JVMS SE21 5.4.4: package-private needs the same RUN-TIME
-     *       package, and that is (name, defining loader), which a different
-     *       loader never matches -- the BouncyCastle IllegalAccessError shape
-     *       documented above);
-     *   (5) it must not be the route by which any GMS-typed object crosses the
-     *       loader boundary.
-     *
-     *  GoogleApiAvailability and GoogleApiAvailabilityLight FAIL (3) and (4) and
-     *  MUST NOT be added: their measured surface includes Task, ConnectionResult,
-     *  HasApiKey, GoogleApi, LifecycleFragment and the zab / zaj internals, and
-     *  Crossy Road's own GoogleApiManager calls
-     *  GoogleApiAvailability.zad(Context, ConnectionResult, int) on the
-     *  connection-failed path that always runs on a GMS-less device. Parent-first
-     *  there would record a loader constraint on ConnectionResult and reproduce
-     *  the v1.0.510 crash exactly. Intercepting the leaf oracle below is
-     *  sufficient: an app's own GoogleApiAvailabilityLight reaches the verdict by
-     *  `invokestatic` into this class, so the answer changes without any GMS type
-     *  ever crossing the boundary.
-     *
-     *  Full evidence: docs/gms-device-oracle-parent-first_2026-08-01.md.
-     *
-     *  Also reflected by name from debug/dexconv_verify/VerifyCheck.java --
-     *  same rename caveat as GMS_CHILD_FIRST_PREFIXES above. */
-    private static final String[] PARENT_FIRST_DEVICE_ORACLES = {
-        "com.google.android.gms.common.GooglePlayServicesUtilLight",
-    };
-
     /** Legacy Apache HttpClient (org.apache.http.legacy -- optional since API 23,
      *  gone from the default bootclasspath since API 28) is the same shape of
      *  problem as the GMS family above (an app that still uses it bundles its
@@ -1138,116 +1091,12 @@ public final class AppClassLoader extends dalvik.system.PathClassLoader {
         return has;
     }
 
-    /** Per device oracle: whether ours stands in for the app's own copy. */
-    private final java.util.concurrent.ConcurrentHashMap<String, Boolean> oracleFits =
-        new java.util.concurrent.ConcurrentHashMap<>();
-
-    /** Whether our device oracle {@code dotted} can replace the app's own copy of
-     *  it: the app has none, or every non-private field and method of the app's
-     *  copy is in ours, with the same name, descriptor and static-ness. Ours
-     *  replaces the whole class, so a member the app's code may reach that ours
-     *  lacks is a NoSuchFieldError or NoSuchMethodError at the call. R8 renames
-     *  play-services-basement's members in an app that shrinks it whole
-     *  (Baseus 2.8.6.1: GOOGLE_PLAY_SERVICES_VERSION_CODE is `a`, a static field
-     *  its GoogleApiAvailabilityLight.<clinit> reads; isGooglePlayServicesAvailable
-     *  is `h`), and no list of names in ours can follow that. Such an app gets its
-     *  own copy, the GMS family's child-first rule, and with it the verdict its
-     *  own code reaches, as on a phone. Private members are not compared: only the
-     *  class itself calls them, and ours replaces the class. */
-    private boolean oracleAnswersAppCopy(String dotted) {
-        Boolean fits = oracleFits.get(dotted);
-        if (fits != null) return fits;
-        boolean result = true;
-        try {
-            byte[] app = macapkClassBytes(dotted);
-            if (app != null) {
-                byte[] ours;
-                try (java.io.InputStream in = AppClassLoader.class.getClassLoader()
-                        .getResourceAsStream(dotted.replace('.', '/') + ".class")) {
-                    ours = in == null ? null : in.readAllBytes();
-                }
-                if (ours != null) {
-                    java.util.Set<String> have = declaredMembers(ours, false);
-                    java.util.List<String> missing = new java.util.ArrayList<>();
-                    for (String m : declaredMembers(app, true)) {
-                        if (!have.contains(m)) missing.add(m);
-                    }
-                    if (!missing.isEmpty()) {
-                        result = false;
-                        NativeLog.i(TAG, "device oracle " + dotted + ": the app's own copy declares "
-                            + missing.size() + " member(s) ours has not (" + String.join(", ",
-                                missing.subList(0, Math.min(6, missing.size())))
-                            + (missing.size() > 6 ? ", ..." : "") + "), so the app's copy answers");
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            NativeLog.w(TAG, "device oracle " + dotted + ": the app's copy not read (" + t + "), ours answers");
-        }
-        oracleFits.put(dotted, result);
-        return result;
-    }
-
-    /** The fields and methods a class file declares, as "name:descriptor" with a
-     *  "static " prefix for a static one; without the private ones when
-     *  {@code skipPrivate}, and never the class initializer. */
-    static java.util.Set<String> declaredMembers(byte[] cls, boolean skipPrivate) throws IOException {
-        java.io.DataInputStream d = new java.io.DataInputStream(new java.io.ByteArrayInputStream(cls));
-        if (d.readInt() != 0xCAFEBABE) throw new IOException("not a class file");
-        d.readUnsignedShort();
-        d.readUnsignedShort();
-        int n = d.readUnsignedShort();
-        String[] utf8 = new String[n];
-        for (int i = 1; i < n; i++) {
-            int tag = d.readUnsignedByte();
-            switch (tag) {
-                case 1: utf8[i] = d.readUTF(); break;
-                case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18: d.readInt(); break;
-                case 5: case 6: d.readLong(); i++; break;
-                case 7: case 8: case 16: case 19: case 20: d.readUnsignedShort(); break;
-                case 15: d.readUnsignedByte(); d.readUnsignedShort(); break;
-                default: throw new IOException("constant pool tag " + tag);
-            }
-        }
-        d.readUnsignedShort();
-        d.readUnsignedShort();
-        d.readUnsignedShort();
-        int interfaces = d.readUnsignedShort();
-        for (int i = 0; i < interfaces; i++) d.readUnsignedShort();
-        java.util.Set<String> out = new java.util.LinkedHashSet<>();
-        for (int kind = 0; kind < 2; kind++) {  // fields, then methods
-            int count = d.readUnsignedShort();
-            for (int i = 0; i < count; i++) {
-                int access = d.readUnsignedShort();
-                String name = utf8[d.readUnsignedShort()];
-                String desc = utf8[d.readUnsignedShort()];
-                int attrs = d.readUnsignedShort();
-                for (int a = 0; a < attrs; a++) {
-                    d.readUnsignedShort();
-                    d.skipNBytes(d.readInt() & 0xFFFFFFFFL);
-                }
-                if ("<clinit>".equals(name)) continue;
-                if (skipPrivate && (access & 0x0002) != 0) continue;
-                out.add(((access & 0x0008) != 0 ? "static " : "") + name + ":" + desc);
-            }
-        }
-        return out;
-    }
-
     /** True when {@code dotted} belongs to a child-first GMS family (minus the
      *  assetpacks exclusion), OR to the unrelated-but-same-mechanism
      *  {@link #CHILD_FIRST_MISC_PREFIXES} set (legacy org.apache.http.*). See
      *  {@link #GMS_CHILD_FIRST_PREFIXES}. */
     private boolean isGmsChildFirstFamily(String dotted) {
         if (dotted == null) return false;
-        // DEVICE ORACLES answer a question about this device, so this device
-        // answers them. See PARENT_FIRST_DEVICE_ORACLES for the admission rule
-        // and for why the neighbouring GoogleApiAvailability* classes must NOT
-        // be added here. Unless the app's own copy has members ours lacks
-        // (oracleAnswersAppCopy): then the app's copy is the one it can link to.
-        for (String c : PARENT_FIRST_DEVICE_ORACLES) {
-            if (dotted.equals(c)) return !oracleAnswersAppCopy(c);
-        }
         // Keep our REAL local-delivery impl parent-first (do NOT let the app's
         // bundled play-asset-delivery copy shadow AssetPackManagerImpl).
         if (dotted.startsWith("com.google.android.play.core.assetpacks.")) return false;
