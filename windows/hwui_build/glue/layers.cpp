@@ -94,8 +94,10 @@ void log_memory_map(const char* when) {
         if (reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize < a) break;
     }
     // Heaps: their regions' allocation bases, and what is allocated in them.
-    HANDLE heaps[128];
-    const DWORD nheaps = std::min<DWORD>(GetProcessHeaps(128, heaps), 128);
+    // GetProcessHeaps fills nothing when there are more than asked for: ask with room to spare.
+    std::vector<HANDLE> heaps(GetProcessHeaps(0, nullptr) + 64);
+    DWORD nheaps = GetProcessHeaps(static_cast<DWORD>(heaps.size()), heaps.data());
+    if (nheaps > heaps.size()) nheaps = 0;
     size_t heap_committed = 0;
     std::vector<std::pair<size_t, std::string>> heap_lines;
     for (DWORD i = 0; i < nheaps; i++) {

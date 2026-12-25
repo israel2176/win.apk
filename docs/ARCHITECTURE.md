@@ -324,11 +324,19 @@ functions, every one declared with the System V calling convention
 | `cpuinfo.cpp` | `/proc/cpuinfo` (a block per logical processor, the flags under Linux's names for what CPUID reports, the topology Windows reports) and `/sys/devices/system/cpu/{possible,present,online}`, as an x86_64 device's kernel shows them: files under the Android root, written when a path names one |
 | `cacerts.cpp` | Android's `/system/etc/security/cacerts` built from the roots Windows trusts plus the JDK's |
 | `zlib.cpp` | `libz.so` on a statically linked zlib, with the guest's `z_stream` layout converted on every call |
-| `icu.cpp` | `libicuuc.so` and `libicui18n.so`, the 108 ICU functions .NET looks up, on Windows' own `icu.dll` (Windows 10 1903 and later), loaded when an app first asks |
+| `icu.cpp` | the NDK's `libicu.so` (299 of its 306 functions, `icu_ndk.inc` by `tools/gen_icu_ndk.py`; not the seven that take a callback), and `libicuuc.so` and `libicui18n.so` with what .NET looks up besides, on Windows' own `icu.dll` (Windows 10 1903 and later), loaded when an app first asks |
 
 `errno` values are Linux numbers, translated from the CRT's and Win32's.
 `libjnigraphics` (`AndroidBitmap_*`) is upstream's code, extracted at build
-time and wrapped in System V entry points (`jnigraphics.cpp`).
+time and wrapped in System V entry points (`jnigraphics.cpp`); its newer part,
+`AImageDecoder` and `AndroidBitmap_compress`, is AOSP's own code in the
+graphics DLL (`hwui_build/glue/ndk_graphics.cpp`, `host/ndk_image_decoder.cpp`).
+`libbinder_ndk` (`host/ndk_binder.cpp`) stands on the framework's own Java
+`Binder` and `Parcel`: an `AParcel` is a `Parcel`, and a binder made in native
+code is a `com.macapk.loader.NdkBinder` to Java and to other processes.
+`libneuralnetworks` (`host/ndk_neural_networks.cpp`) is a phone's with no
+accelerator, but its one device, the reference CPU, supports no operation:
+an app's machine-learning library runs the model on its own CPU kernels.
 
 ### ABI thunks and the guest JNI
 

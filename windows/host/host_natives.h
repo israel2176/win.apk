@@ -84,6 +84,7 @@ HostMethods native_accessibility_methods(); // native_accessibility.cpp (HostAcc
 HostMethods native_text_input_methods();    // native_text_input.cpp (WindowsTextInput: input methods, touch keyboard)
 HostMethods native_data_protection_methods(); // native_data_protection.cpp (DataProtection: DPAPI, secrets at rest)
 HostMethods native_speech_methods();             // native_speech.cpp (HostSpeech: text to speech with Windows' voices)
+HostMethods ndk_binder_methods();                // ndk_binder.cpp (NdkBinder: libbinder_ndk's binders in Java)
 HostMethods native_shortcuts_methods();          // native_shortcuts.cpp (ShortcutStore: app shortcuts as the jump list)
 HostMethods native_user_verification_methods(); // native_user_verification.cpp (UserVerificationBridge: Windows Hello)
 

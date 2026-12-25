@@ -8,6 +8,7 @@
 // app's display goes and is told of every frame that reached the window.
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <windows.h>
 
@@ -53,6 +54,18 @@ __declspec(dllexport) void winapk_hwui_host_layer_above(const uint32_t* argb, in
 __declspec(dllexport) void winapk_hwui_display_size(int* w, int* h);
 // The display's refresh rate, for the render thread's vsync.
 __declspec(dllexport) void winapk_hwui_refresh_rate(double hz);
+
+// The NDK's libjnigraphics (glue/ndk_graphics.cpp). An AImageDecoder_* or AImageDecoder*Info_* function by name, AOSP's
+// own, called System V as an app's native code calls it; NULL for another name.
+__declspec(dllexport) void* winapk_hwui_image_decoder(const char* name);
+// AImageDecoder_createFromBuffer on a copy of the bytes, which the decoder keeps: ANDROID_IMAGE_DECODER_*.
+__declspec(dllexport) int winapk_hwui_image_decoder_from_copy(const void* bytes, size_t size, void** decoder);
+// AndroidBitmap_compress: `info` an AndroidBitmapInfo, `write` given the encoded bytes; ANDROID_BITMAP_RESULT_*.
+__declspec(dllexport) int winapk_hwui_bitmap_compress(const void* info, int32_t data_space, const void* pixels,
+                                                      int32_t format, int32_t quality, void* context,
+                                                      int (*write)(void* context, const void* bytes, size_t size));
+// AndroidBitmap_getDataSpace of an android.graphics.Bitmap (`env` a JNIEnv*, `bitmap` a jobject): an ADataSpace.
+__declspec(dllexport) int32_t winapk_hwui_bitmap_data_space(void* env, void* bitmap);
 
 #ifdef __cplusplus
 }

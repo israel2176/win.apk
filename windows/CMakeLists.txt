@@ -139,7 +139,7 @@ target_link_libraries(winapk-art-stand-in-test PRIVATE winapk_loader)
 add_executable(winapk-bionic-test test/bionic_test.cpp)
 target_link_libraries(winapk-bionic-test PRIVATE winapk_loader)
 
-# ICU for .NET apps on Windows' icu.dll (src/bionic/icu.cpp).
+# ICU for native code on Windows' icu.dll (src/bionic/icu.cpp).
 add_executable(winapk-icu-test test/icu_test.cpp)
 target_link_libraries(winapk-icu-test PRIVATE winapk_loader)
 
@@ -471,7 +471,8 @@ if(WINAPK_JNI_INCLUDE)
                  host/native_vulkan.cpp
                  host/native_window.cpp host/native_surface_control.cpp
                  host/native_input_transfer.cpp host/native_choreographer.cpp host/native_asset.cpp
-                 host/native_opensles.cpp host/native_aaudio.cpp host/native_media.cpp host/ndk_camera.cpp host/native_sensor.cpp
+                 host/native_opensles.cpp host/native_aaudio.cpp host/native_media.cpp host/ndk_binder.cpp host/ndk_camera.cpp host/ndk_image_decoder.cpp
+                 host/ndk_neural_networks.cpp host/native_sensor.cpp
                  host/video_decode.cpp host/video_player.cpp host/native_media_video.cpp
                  host/media_encode.cpp host/mp4_writer.cpp host/native_media_codec.cpp host/ndk_media_codec.cpp
                  host/ndk_media_muxer.cpp host/webm_writer.cpp
@@ -572,6 +573,13 @@ if(WINAPK_JNI_INCLUDE)
                              "${WINAPK_JNI_INCLUDE}/win32")
   target_link_libraries(winapk-ndk-camera-test PRIVATE windowscodecs ole32 oleaut32 uuid)
   target_link_options(winapk-ndk-camera-test PRIVATE -static)
+
+  # The NDK's AImageDecoder and AndroidBitmap_compress on the graphics DLL (test/image_decoder_test.cpp).
+  add_executable(winapk-image-decoder-test test/image_decoder_test.cpp host/ndk_image_decoder.cpp)
+  target_include_directories(winapk-image-decoder-test PRIVATE host include "${WINAPK_JNI_INCLUDE}"
+                             "${WINAPK_JNI_INCLUDE}/win32")
+  target_link_libraries(winapk-image-decoder-test PRIVATE winapk_loader)
+  target_link_options(winapk-image-decoder-test PRIVATE -static)
 
   # The built-in software decoders and the WebM demuxer without Media
   # Foundation (test/soft_codecs_test.cpp), on test/video's WebM files.

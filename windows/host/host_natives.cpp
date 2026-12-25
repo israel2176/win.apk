@@ -82,6 +82,7 @@ const char* const kHostClasses[] = {
     "com.macapk.loader.UserVerificationBridge",
     "com.macapk.loader.HostSpeech",
     "com.macapk.loader.ShortcutStore",
+    "com.macapk.loader.NdkBinder",
     "com.macapk.loader.WindowsTextInput",
     "com.macapk.loader.monet.HostWallpaper",
     "javax.microedition.khronos.egl.MacApkEGL10",
@@ -141,6 +142,7 @@ const HostMethods kProviders[] = {
     native_user_verification_methods(),
     native_speech_methods(),
     native_shortcuts_methods(),
+    ndk_binder_methods(),
 };
 
 const JNINativeMethod* implementation_of(const char* clazz, const char* name, const char* sig) {
