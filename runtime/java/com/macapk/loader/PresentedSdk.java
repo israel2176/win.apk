@@ -122,9 +122,9 @@ public final class PresentedSdk {
     private PresentedSdk() {}
 
     /** Today's default presentation, unchanged since the project began. */
-    private static final int DEFAULT_SDK = 29;
+    private static final int DEFAULT_SDK = 34;
     /** Per-app clamp bounds; see the header for the evidence behind each. */
-    private static final int FLOOR   = 29;
+    private static final int FLOOR   = 34;
     /** The newest level we present. Overridable at runtime by
      *  MACAPK_SDK_CEILING, clamped to [FLOOR, MAX_KNOWN_SDK].
      *
@@ -135,7 +135,7 @@ public final class PresentedSdk {
      *  reversible in a single run rather than a rebuild. It cannot change any
      *  behaviour when unset, which is what makes it safe to land ahead of the
      *  raise it exists to measure. */
-    private static final int CEILING = ceilingFromEnv(36);
+    private static final int CEILING = ceilingFromEnv(34);
 
     private static int ceilingFromEnv(int compiled) {
         try {
