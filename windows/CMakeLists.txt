@@ -35,6 +35,8 @@ add_library(winapk_loader STATIC
   src/bionic/printf.cpp
   src/bionic/pthread.cpp
   src/bionic/stdio.cpp
+  src/bionic/streams.cpp
+  src/bionic/scanf.cpp
   src/bionic/misc.cpp
   src/bionic/signal.cpp
   src/bionic/timers.cpp

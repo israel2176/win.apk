@@ -51,6 +51,8 @@ struct ShimTable {
 ShimTable string_symbols();   // string.cpp: <string.h>, <stdlib.h> conversions, <ctype.h>, _chk
 ShimTable printf_symbols();   // printf.cpp: the printf family and liblog's formatted entry points
 ShimTable pthread_symbols();  // pthread.cpp: threads, mutexes, conditions, keys, once
+ShimTable streams_symbols();  // streams.cpp: FILE, on the descriptor functions
+ShimTable scanf_symbols();    // scanf.cpp
 ShimTable stdio_symbols();    // stdio.cpp: FILE, file descriptors, directories, stat
 ShimTable setjmp_symbols();   // setjmp.cpp: setjmp and longjmp for x86_64 guests
 ShimTable misc_symbols();     // misc.cpp: time, sysconf, system properties, environment, math
@@ -83,6 +85,7 @@ void resolver_set_test_servers(const void* sockaddrs, size_t count);
 // Sets the guest's errno from a UCRT errno value, translated to Linux's.
 void set_errno_from_crt(int crt_errno);
 // strtold for guest code (string.cpp): the value as the binary128 Android's long double is.
+long double guest_quad_to_ld(GuestQuad q);  // misc.cpp
 GuestQuad guest_strtold(const char* s, char** end);
 // strtoll and strtoull as the guest has them (C23's "0b", a lone "0x"), for the wide forms.
 long long guest_strtoll(const char* s, char** end, int base);
@@ -202,18 +205,25 @@ bool utf8_to_wide(const std::string& utf8, std::u32string* out);
 // strerror's text for a Linux errno value (string.cpp).
 const char* errno_text(int linux_errno);
 
-// stdio.cpp: write to a guest FILE* (returns the bytes written) or to a guest
-// file descriptor (returns -1 and sets errno on failure), and the guest's
-// stdout and stderr.
+// Write to a guest FILE* (streams.cpp; the bytes written) or to a guest file descriptor (stdio.cpp; -1 with errno
+// set on failure).
 size_t file_write(void* guest_file, const char* data, size_t n);
 int64_t fd_write(int fd, const void* data, size_t n);
 // The host path of the file descriptor `fd` has open; false (errno set) for
 // a descriptor that is not a file's.
 bool host_path_of_fd(int fd, std::wstring* out);
-// The CRT FILE* behind a guest FILE* (the __sF entries are the standard streams).
-void* host_stream(void* guest_file);
+int open_temporary();
+// FD_CLOEXEC of a new descriptor (-1, a failed one, passes through) or an old one.
+int fd_close_on_exec(int fd, bool on);
+bool fd_closes_on_exec(int fd);
+// /dev/zero, whose mapping is anonymous memory.
+bool fd_is_zero_device(int fd);
+// streams.cpp: the guest's own variables, which it may point at a file of its own (stderr = fopen(...)); and what
+// exit() writes out of every stream.
+void* guest_stdin();
 void* guest_stdout();
 void* guest_stderr();
+void flush_streams_at_exit();
 
 // printf.cpp: what vasprintf makes of a guest format string and va_list.
 std::string format_va(const char* fmt, SysVVaList* va);

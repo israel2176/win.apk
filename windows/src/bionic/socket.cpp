@@ -877,8 +877,7 @@ std::shared_ptr<Socket> socket_of(int fd) {
 int install(SOCKET h, int type_flags, int pair_type = 0) {
     auto s = std::make_shared<Socket>(h, pair_type);
     if (type_flags & kSockNonblock) s->set_nonblocking(true);
-    const int fd = fd_install(s);
-    return fd;
+    return fd_close_on_exec(fd_install(s), type_flags & kSockCloexec);
 }
 
 // ---- calls -------------------------------------------------------------------------------

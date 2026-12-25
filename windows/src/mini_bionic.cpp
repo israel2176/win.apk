@@ -161,9 +161,8 @@ WINAPK_GUEST_ABI char* g_strcpy(char* d, const char* s) { return std::strcpy(d, 
 
 // ---- stdio ----------------------------------------------------------------
 WINAPK_GUEST_ABI int g_puts(const char* s) {
-    int r = std::puts(s);
-    std::fflush(stdout);
-    return r;
+    const std::string line = std::string(s) + "\n";
+    return bionic::file_write(bionic::guest_stdout(), line.data(), line.size()) == line.size() ? '\n' : EOF;
 }
 
 // ---- liblog ---------------------------------------------------------------
@@ -531,7 +530,8 @@ const std::unordered_map<std::string, void*>& all_symbols() {
         };
         add(kSymbols, sizeof(kSymbols) / sizeof(kSymbols[0]));
         for (ShimTable t : {bionic::string_symbols(), bionic::printf_symbols(), bionic::pthread_symbols(),
-                            bionic::stdio_symbols(), bionic::misc_symbols(), bionic::signal_symbols(),
+                            bionic::stdio_symbols(), bionic::streams_symbols(), bionic::scanf_symbols(),
+                            bionic::misc_symbols(), bionic::signal_symbols(),
                             bionic::timer_symbols(), bionic::locale_symbols(), bionic::fd_symbols(),
                             bionic::socket_symbols(), bionic::resolver_symbols(), bionic::looper_symbols(),
                             bionic::zlib_symbols(), bionic::setjmp_symbols(), bionic::process_symbols(),
