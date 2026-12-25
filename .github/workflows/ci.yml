@@ -2107,6 +2107,7 @@ jobs:
           mkdir -p bionic-tests-out
           cp "$RUNNER_TEMP/bionictests/bionic-tests" "$RUNNER_TEMP/bionictests/not-compiled.txt" \
             "$RUNNER_TEMP/bionictests/not-linked.txt" bionic-tests-out/
+          cp -r "$RUNNER_TEMP/bionictests/maps" bionic-tests-out/
           # CtsJniTestCases as an app (windows/test/jnicts), on the same NDK.
           ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/jnicts/build.sh "$RUNNER_TEMP/jnicts"
           cp "$RUNNER_TEMP/jnicts/jnicts.apk" bionic-tests-out/
@@ -2160,6 +2161,14 @@ jobs:
         with:
           name: bionic-tests-program
           path: bionic-tests-out
+      - name: Bionic's public symbols in the shim
+        continue-on-error: true
+        run: |
+          rc=0
+          python windows/test/bionictests/symbols.py "$(cygpath -w "$PWD/build/winapk-bionic-test.exe")" \
+            bionic-tests-out/maps bionic-symbols || rc=$?
+          cat bionic-symbols/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       - name: The tests
         continue-on-error: true
         run: |
@@ -2208,6 +2217,7 @@ jobs:
             bionic-results/results.txt
             bionic-results/summary.md
             bionic-results/lost.txt
+            bionic-symbols/*
             bionic-results/logs/**
             jnicts-results/*.txt
             jnicts-results/run.log

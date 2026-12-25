@@ -123,7 +123,15 @@ WINAPK_GUEST_ABI int g_mutexattr_settype(int32_t* a, int type) {
     return 0;
 }
 WINAPK_GUEST_ABI int g_mutexattr_gettype(const int32_t* a, int* type) { *type = *a & 3; return 0; }
-WINAPK_GUEST_ABI int g_mutexattr_setpshared(int32_t*, int) { return 0; }
+WINAPK_GUEST_ABI int g_mutexattr_setpshared(int32_t* a, int shared) {
+    if (shared != 0 && shared != 1) return kEINVAL;
+    *a = (*a & ~0x10) | (shared ? 0x10 : 0);  // Bionic's bit
+    return 0;
+}
+WINAPK_GUEST_ABI int g_mutexattr_getpshared(const int32_t* a, int* shared) {
+    *shared = (*a & 0x10) ? 1 : 0;
+    return 0;
+}
 // The protocol (PTHREAD_PRIO_NONE 0, PTHREAD_PRIO_INHERIT 1) is kept in Bionic's bit and answered.
 // Windows has no priority inheritance for a lock of this kind: the mutex is the plain one.
 WINAPK_GUEST_ABI int g_mutexattr_setprotocol(int32_t* a, int protocol) {
@@ -1019,6 +1027,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("pthread_mutexattr_settype", g_mutexattr_settype),
     WINAPK_SHIM("pthread_mutexattr_gettype", g_mutexattr_gettype),
     WINAPK_SHIM("pthread_mutexattr_setpshared", g_mutexattr_setpshared),
+    WINAPK_SHIM("pthread_mutexattr_getpshared", g_mutexattr_getpshared),
     WINAPK_SHIM("pthread_mutex_init", g_mutex_init),
     WINAPK_SHIM("pthread_mutex_destroy", g_mutex_destroy),
     WINAPK_SHIM("pthread_mutex_lock", g_mutex_lock),

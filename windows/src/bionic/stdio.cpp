@@ -482,8 +482,7 @@ void flock_forget(int fd);  // below, with flock
 
 // ---- fdsan (<android/fdsan.h>, API 29+): the error level -----------------------
 // Provision Home's liba4xsignal looks android_fdsan_set_error_level up with
-// dlsym(dlopen("libc.so"), ...) on API 30+ and calls it without a null check (#360). The shim
-// keeps no descriptor owner tags, so the level is only remembered; get returns it.
+// dlsym(dlopen("libc.so"), ...) on API 30+ and calls it without a null check (#360).
 std::atomic<int> g_fdsan_level{0};  // ANDROID_FDSAN_ERROR_LEVEL_DISABLED
 WINAPK_GUEST_ABI int g_fdsan_get_error_level() { return g_fdsan_level.load(); }
 WINAPK_GUEST_ABI int g_fdsan_set_error_level(int level) { return g_fdsan_level.exchange(level); }
@@ -493,6 +492,64 @@ WINAPK_GUEST_ABI int g_close(int fd) {
     if (fd_is_host_std(fd)) return 0;  // the runtime's log stays open
     flock_forget(fd);
     return _close(fd) < 0 ? fail_crt() : 0;
+}
+// The owner tags, one a descriptor, as Bionic's (libc/bionic/fdsan.cpp); what breaks one is reported
+// at the level the app set. The close was the stub, and the descriptor stayed open for ever.
+std::atomic<uint64_t> g_fd_tags[32768];
+WINAPK_GUEST_ABI uint64_t g_fdsan_create_owner_tag(uint32_t type, uint64_t tag) {
+    return tag ? static_cast<uint64_t>(type) << 56 | (tag & ((uint64_t{1} << 56) - 1)) : 0;
+}
+WINAPK_GUEST_ABI const char* g_fdsan_get_tag_type(uint64_t tag) {
+    static const char* const kTypes[] = {"native object of unknown type",
+                                         "FILE*",
+                                         "DIR*",
+                                         "unique_fd",
+                                         "sqlite",
+                                         "FileInputStream",
+                                         "FileOutputStream",
+                                         "RandomAccessFile",
+                                         "ParcelFileDescriptor",
+                                         "ART FdFile",
+                                         "DatagramSocketImpl",
+                                         "SocketImpl",
+                                         "ZipArchive",
+                                         "native_handle_t"};
+    const uint64_t type = tag >> 56;
+    if (type == 0xff && tag >> 48 != 0xffff) return "Java object of unknown type";
+    return type < std::size(kTypes) ? kTypes[type] : kTypes[0];
+}
+WINAPK_GUEST_ABI uint64_t g_fdsan_get_tag_value(uint64_t tag) {
+    return static_cast<uint64_t>(static_cast<int64_t>(tag << 8) >> 8);
+}
+WINAPK_GUEST_ABI uint64_t g_fdsan_get_owner_tag(int fd) {
+    return fd >= 0 && fd < static_cast<int>(std::size(g_fd_tags)) ? g_fd_tags[fd].load() : 0;
+}
+std::string fd_owner(uint64_t tag) {
+    if (!tag) return "unowned";
+    char value[24];
+    std::snprintf(value, sizeof(value), " 0x%llx", static_cast<unsigned long long>(g_fdsan_get_tag_value(tag)));
+    return std::string("owned by ") + g_fdsan_get_tag_type(tag) + value;
+}
+void fdsan_error(const std::string& text) {
+    int level = g_fdsan_level.load();
+    if (level == 0) return;                                      // DISABLED
+    log_line(level == 3 ? 7 : 6, "fdsan", text.c_str());         // FATAL or ERROR
+    if (level == 1) g_fdsan_level.compare_exchange_strong(level, 0);  // WARN_ONCE
+    if (level == 3) std::abort();
+}
+void change_owner_tag(int fd, uint64_t expected, uint64_t tag, const char* doing) {
+    if (fd < 0 || fd >= static_cast<int>(std::size(g_fd_tags))) return;
+    uint64_t actual = expected;
+    if (g_fd_tags[fd].compare_exchange_strong(actual, tag)) return;
+    fdsan_error(std::string("failed to ") + doing + " file descriptor " + std::to_string(fd) + ": expected to be " +
+                fd_owner(expected) + ", actually " + fd_owner(actual));
+}
+WINAPK_GUEST_ABI void g_fdsan_exchange_owner_tag(int fd, uint64_t expected, uint64_t tag) {
+    change_owner_tag(fd, expected, tag, "exchange ownership of");
+}
+WINAPK_GUEST_ABI int g_fdsan_close_with_tag(int fd, uint64_t expected) {
+    change_owner_tag(fd, expected, 0, "close");
+    return g_close(fd);
 }
 WINAPK_GUEST_ABI int64_t g_read(int fd, void* buf, size_t n) {
     if (auto o = fd_object(fd)) return o->read(buf, n);
@@ -1327,6 +1384,10 @@ WINAPK_GUEST_ABI int g_chdir(const char* path) {
     }
     return 0;
 }
+WINAPK_GUEST_ABI int g_fchdir(int fd) {
+    std::wstring path;
+    return fd_host_path(fd, &path) ? g_chdir(narrow(path.c_str()).c_str()) : -1;
+}
 WINAPK_GUEST_ABI char* g_getcwd(char* buf, size_t n) {
     wchar_t w[MAX_PATH * 4];
     if (!_wgetcwd(w, MAX_PATH * 4)) {
@@ -1668,6 +1729,12 @@ WINAPK_GUEST_ABI void g_rewinddir(GuestDir* d) {
     d->data = first;
     d->pending = true;
     d->offset = 0;
+}
+// A place is how many entries have been read, as each one's d_off.
+WINAPK_GUEST_ABI glong g_telldir(GuestDir* d) { return d->offset; }
+WINAPK_GUEST_ABI void g_seekdir(GuestDir* d, glong place) {
+    if (place < d->offset) g_rewinddir(d);
+    while (d->offset < place && g_readdir(d)) {}
 }
 // readdir_r: readdir into the caller's entry. *result is null at the end, with 0 returned. Missing, it
 // answered 0 through the loader's fallback and left *result as it was: a loop on it never ended.
@@ -2490,6 +2557,99 @@ WINAPK_GUEST_ABI FILE* g_funopen(void* cookie, FunopenRead readfn, FunopenWrite 
     return f;
 }
 
+// ---- fmemopen, open_memstream --------------------------------------------------
+//
+// A FILE over memory: the CRT has none either, so it is a temporary file like funopen's, and what was
+// written is put into the memory where POSIX has it appear, at fflush and fclose.
+struct MemoryFile {
+    char* buf;          // fmemopen's buffer, or what open_memstream has allocated
+    size_t size;        // fmemopen's
+    char** out_buf;     // open_memstream's, null for fmemopen
+    size_t* out_size;
+};
+std::mutex g_memory_lock;
+std::map<FILE*, MemoryFile> g_memory_files;
+
+// What was written, to the memory. False when it does not fit (ENOSPC).
+bool sync_memory(FILE* f, MemoryFile* m) {
+    std::fflush(f);
+    const int64_t at = _ftelli64(f);
+    _fseeki64(f, 0, SEEK_END);
+    const auto length = static_cast<size_t>(_ftelli64(f));
+    std::rewind(f);
+    bool ok = true;
+    if (m->out_buf) {
+        auto* grown = static_cast<char*>(std::realloc(m->buf, length + 1));
+        if (grown) {
+            m->buf = grown;
+            grown[std::fread(grown, 1, length, f)] = '\0';
+            *m->out_buf = grown;
+            *m->out_size = static_cast<size_t>(at) < length ? static_cast<size_t>(at) : length;
+        }
+        ok = grown != nullptr;
+    } else {
+        const size_t n = std::fread(m->buf, 1, length < m->size ? length : m->size, f);
+        if (n < m->size) m->buf[n] = '\0';
+        ok = length <= m->size;
+    }
+    _fseeki64(f, at, SEEK_SET);
+    if (!ok) *guest_errno() = m->out_buf ? kENOMEM : kENOSPC;
+    return ok;
+}
+bool sync_memory_of(FILE* f, bool closing) {
+    std::lock_guard<std::mutex> hold(g_memory_lock);
+    if (!f) {
+        for (auto& [file, m] : g_memory_files) sync_memory(file, &m);
+        return true;
+    }
+    auto it = g_memory_files.find(f);
+    if (it == g_memory_files.end()) return true;
+    const bool ok = sync_memory(f, &it->second);
+    if (closing) g_memory_files.erase(it);
+    return ok;
+}
+
+FILE* temporary_file(const wchar_t* mode) {
+    wchar_t dir[MAX_PATH + 1], name[MAX_PATH + 1];
+    if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"mem", 0, name)) {
+        *guest_errno() = kEIO;
+        return nullptr;
+    }
+    FILE* f = _wfopen(name, mode);
+    if (!f) {
+        set_errno_from_crt(errno);
+        DeleteFileW(name);
+    }
+    return f;
+}
+WINAPK_GUEST_ABI FILE* g_fmemopen(void* buf, size_t size, const char* mode) {
+    const char kind = mode ? mode[0] : '\0';
+    const bool update = kind && std::strchr(mode, '+');
+    if (size == 0 || (kind != 'r' && kind != 'w' && kind != 'a') || (!buf && !update)) {
+        return *guest_errno() = kEINVAL, nullptr;
+    }
+    FILE* f = temporary_file(kind == 'a' ? L"a+bD" : L"w+bD");
+    if (!f) return nullptr;
+    auto* bytes = static_cast<char*>(buf);
+    if (bytes && kind == 'w') bytes[0] = '\0';
+    if (bytes && kind != 'w') std::fwrite(bytes, 1, kind == 'a' ? strnlen(bytes, size) : size, f);
+    if (kind == 'r') std::rewind(f);
+    if (bytes && (kind != 'r' || update)) {
+        std::lock_guard<std::mutex> hold(g_memory_lock);
+        g_memory_files[f] = {bytes, size, nullptr, nullptr};
+    }
+    return f;
+}
+WINAPK_GUEST_ABI FILE* g_open_memstream(char** buf, size_t* size) {
+    if (!buf || !size) return *guest_errno() = kEINVAL, nullptr;
+    FILE* f = temporary_file(L"w+bD");
+    if (!f) return nullptr;
+    std::lock_guard<std::mutex> hold(g_memory_lock);
+    MemoryFile& m = g_memory_files[f] = {nullptr, 0, buf, size};
+    sync_memory(f, &m);
+    return f;
+}
+
 // ---- popen, pclose, system -------------------------------------------------------
 //
 // Bionic runs the command with /system/bin/sh -c, in a child it vforks. There
@@ -2556,7 +2716,8 @@ WINAPK_GUEST_ABI int g_fclose(void* f) {
             is_funopen = true;
         }
     }
-    const int rc = std::fclose(file) ? fail_crt() : 0;
+    const bool synced = sync_memory_of(file, true);
+    const int rc = std::fclose(file) ? fail_crt() : synced ? 0 : -1;
     if (is_funopen && fun.closefn) fun.closefn(fun.cookie);
     return rc;
 }
@@ -2708,6 +2869,24 @@ WINAPK_GUEST_ABI uint32_t g_fputwc(uint32_t wc, void* f) {
     if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
     return std::fwrite(b, 1, static_cast<size_t>(len), host_file(f)) == static_cast<size_t>(len) ? wc : kWEOF;
 }
+WINAPK_GUEST_ABI uint32_t g_getwchar() { return g_fgetwc(stdin); }
+WINAPK_GUEST_ABI uint32_t g_putwchar(uint32_t wc) { return g_fputwc(wc, stdout); }
+// The line with its newline, as fgets; null at the end of the file with nothing read, or for bad UTF-8.
+WINAPK_GUEST_ABI uint32_t* g_fgetws(uint32_t* s, int n, void* f) {
+    if (n <= 0) return *guest_errno() = kEINVAL, nullptr;
+    uint32_t* p = s;
+    while (--n) {
+        const uint32_t wc = g_fgetwc(f);
+        if (wc == kWEOF) {
+            if (p == s || std::ferror(host_file(f)) || !std::feof(host_file(f))) return nullptr;
+            break;
+        }
+        *p++ = wc;
+        if (wc == '\n') break;
+    }
+    *p = 0;
+    return s;
+}
 WINAPK_GUEST_ABI int g_fputws(const uint32_t* s, void* f) {
     for (; *s; ++s) {
         if (g_fputwc(*s, f) == kWEOF) return -1;
@@ -2720,7 +2899,26 @@ WINAPK_GUEST_ABI int g_fputws(const uint32_t* s, void* f) {
 // "locked" over several calls was not.
 WINAPK_GUEST_ABI void g_flockfile(void* f) { ::_lock_file(host_file(f)); }
 WINAPK_GUEST_ABI void g_funlockfile(void* f) { ::_unlock_file(host_file(f)); }
-WINAPK_GUEST_ABI int g_fflush(void* f) { return std::fflush(f ? host_file(f) : nullptr); }
+// The C runtime has no way to try only: it waits, and the caller holds the lock it is told it holds.
+WINAPK_GUEST_ABI int g_ftrylockfile(void* f) { return g_flockfile(f), 0; }
+WINAPK_GUEST_ABI int g_fflush(void* f) {
+    FILE* file = f ? host_file(f) : nullptr;
+    if (std::fflush(file)) return EOF;
+    return sync_memory_of(file, false) ? 0 : EOF;
+}
+WINAPK_GUEST_ABI char* g_gets(char* s) {
+    char* p = s;
+    int c;
+    while ((c = std::fgetc(stdin)) != '\n') {
+        if (c == EOF) {
+            if (p == s) return nullptr;
+            break;
+        }
+        *p++ = static_cast<char>(c);
+    }
+    *p = '\0';
+    return s;
+}
 WINAPK_GUEST_ABI int g_fseek(void* f, glong off, int whence) { return _fseeki64(host_file(f), off, whence) ? fail_crt() : 0; }
 WINAPK_GUEST_ABI glong g_ftell(void* f) { return _ftelli64(host_file(f)); }
 WINAPK_GUEST_ABI void g_rewind(void* f) { std::rewind(host_file(f)); }
@@ -3030,6 +3228,12 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("__openat_2", g_openat_2),
     WINAPK_SHIM("creat", g_creat),
     WINAPK_SHIM("close", g_close),
+    WINAPK_SHIM("android_fdsan_close_with_tag", g_fdsan_close_with_tag),
+    WINAPK_SHIM("android_fdsan_create_owner_tag", g_fdsan_create_owner_tag),
+    WINAPK_SHIM("android_fdsan_exchange_owner_tag", g_fdsan_exchange_owner_tag),
+    WINAPK_SHIM("android_fdsan_get_owner_tag", g_fdsan_get_owner_tag),
+    WINAPK_SHIM("android_fdsan_get_tag_type", g_fdsan_get_tag_type),
+    WINAPK_SHIM("android_fdsan_get_tag_value", g_fdsan_get_tag_value),
     WINAPK_SHIM("android_fdsan_get_error_level", g_fdsan_get_error_level),
     WINAPK_SHIM("android_fdsan_set_error_level", g_fdsan_set_error_level),
     WINAPK_SHIM("read", g_read),
@@ -3143,6 +3347,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("truncate64", g_truncate),
     WINAPK_SHIM("remove", g_remove),
     WINAPK_SHIM("chdir", g_chdir),
+    WINAPK_SHIM("fchdir", g_fchdir),
     WINAPK_SHIM("getcwd", g_getcwd),
     WINAPK_SHIM("realpath", g_realpath),
     WINAPK_SHIM("chmod", g_chmod),
@@ -3163,6 +3368,9 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("pathconf", g_pathconf),
     WINAPK_SHIM("fpathconf", g_fpathconf),
     WINAPK_SHIM("funopen", g_funopen),
+    WINAPK_SHIM("funopen64", g_funopen),  // the seek callback, which is not called, is all that differs
+    WINAPK_SHIM("fmemopen", g_fmemopen),
+    WINAPK_SHIM("open_memstream", g_open_memstream),
     WINAPK_SHIM("readdir", g_readdir),
     WINAPK_SHIM("readdir64", g_readdir),
     WINAPK_SHIM("readdir_r", g_readdir_r),
@@ -3175,6 +3383,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("alphasort64", g_alphasort),
     WINAPK_SHIM("closedir", g_closedir),
     WINAPK_SHIM("rewinddir", g_rewinddir),
+    WINAPK_SHIM("telldir", g_telldir),
+    WINAPK_SHIM("seekdir", g_seekdir),
     WINAPK_SHIM("fopen", g_fopen),
     WINAPK_SHIM("fopen64", g_fopen),
     WINAPK_SHIM("fdopen", g_fdopen),
@@ -3214,6 +3424,9 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("getwc", g_fgetwc),
     WINAPK_SHIM("ungetwc", g_ungetwc),
     WINAPK_SHIM("fputwc", g_fputwc),
+    WINAPK_SHIM("getwchar", g_getwchar),
+    WINAPK_SHIM("putwchar", g_putwchar),
+    WINAPK_SHIM("fgetws", g_fgetws),
     WINAPK_SHIM("putwc", g_fputwc),
     WINAPK_SHIM("fputws", g_fputws),
     WINAPK_SHIM("fgetpos", g_fgetpos),
@@ -3225,6 +3438,8 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("statvfs64", g_statvfs),
     WINAPK_SHIM("fstatvfs64", g_fstatvfs),
     WINAPK_SHIM("flockfile", g_flockfile),
+    WINAPK_SHIM("ftrylockfile", g_ftrylockfile),
+    WINAPK_SHIM("gets", g_gets),
     WINAPK_SHIM("funlockfile", g_funlockfile),
     WINAPK_SHIM("fflush", g_fflush),
     WINAPK_SHIM("fseek", g_fseek),
@@ -3299,8 +3514,9 @@ size_t file_write(void* f, const char* data, size_t n) { return std::fwrite(data
 int64_t fd_write(int fd, const void* data, size_t n) { return g_write(fd, data, n); }
 bool host_path_of_fd(int fd, std::wstring* out) { return fd_host_path(fd, out); }
 void* host_stream(void* guest_file) { return host_file(guest_file); }
-void* guest_stdout() { return stdout; }
-void* guest_stderr() { return stderr; }
+// The guest's own variables, which it may point at a file of its own (stderr = fopen(...)).
+void* guest_stdout() { return g_stdout_var; }
+void* guest_stderr() { return g_stderr_var; }
 
 ShimTable stdio_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 

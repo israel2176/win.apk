@@ -1762,6 +1762,7 @@ int sigismember(const unsigned long*, int);
 int sigaction(int, const struct guest_sigaction*, struct guest_sigaction*);
 int sigaltstack(const struct guest_stack*, struct guest_stack*);
 int sigprocmask(int, const unsigned long*, unsigned long*);
+static const unsigned long kTimerSignal = 1UL << 31;  // 32, which Bionic's sigprocmask keeps blocked
 int timer_create(int, void*, void**);
 char* dirname(const char*);
 char* basename(const char*);
@@ -1788,7 +1789,8 @@ static void test_signals_and_paths(const char* dir) {
     check("sigaltstack reports SS_DISABLE before one is set", sigaltstack(0, &ss) == 0 && ss.flags == 2, 0);
     unsigned long block = 1UL << 1, was = 99;
     sigprocmask(0, &block, 0);  // SIG_BLOCK
-    check("sigprocmask keeps the thread's mask", sigprocmask(2, 0, &was) == 0 && was == block, 0);
+    check("sigprocmask keeps the thread's mask, and libc's timer signal in it",
+          sigprocmask(2, 0, &was) == 0 && was == (block | kTimerSignal), 0);
     unsigned long none = 0;
     sigprocmask(2, &none, 0);  // SIG_SETMASK: a blocked SIGSEGV would turn a later fault into a crash
     void* timer = 0;
@@ -1948,7 +1950,7 @@ static void test_signal_delivery(void) {
     check("the handler runs with the signal and sa_mask blocked",
           (g_sig_mask_inside & (1UL << 9)) && (g_sig_mask_inside & (1UL << 11)), 0);
     sigprocmask(0, 0, &mask);
-    check("the mask is restored after the handler", mask == 0, 0);
+    check("the mask is restored after the handler", mask == kTimerSignal, 0);
     sa.flags = SA_SIGINFO | SA_NODEFER;
     sa.mask = 0;
     sigaction(10, &sa, 0);
@@ -2019,7 +2021,7 @@ static void test_signal_delivery(void) {
     }
     sigprocmask(0, 0, &mask);
     check("abort() reaches the SIGABRT handler, which siglongjmps out; sigsetjmp(1) restored the mask",
-          reached && mask == 0, 0);
+          reached && mask == kTimerSignal, 0);
     signal(6, 0);
     sigaction(10, &sa, 0);
     g_sig_seen = 0;
@@ -3315,7 +3317,7 @@ static void test_popular_imports(const char* dir) {
           __progname && strlen(__progname) > 0 && strcmp(getprogname(), __progname) == 0, __progname);
     check("sys_signame and strsignal",
           strcmp(sys_signame[11], "segv") == 0 && strcmp(strsignal(11), "Segmentation fault") == 0 &&
-              strstr(strsignal(40), "Real-time") && strstr(strsignal(99), "Unknown"), strsignal(11));
+              strstr(strsignal(41), "Real-time") && strstr(strsignal(99), "Unknown"), strsignal(11));
     int cookie = 0;
     props_seen = props_sdk = 0;
     check("__system_property_foreach visits every property",
@@ -3434,6 +3436,257 @@ static void test_page_permissions(void) {
 #undef STEP
 }
 
+// The calls Bionic makes out of other calls (derived.cpp): missing, each answered 0.
+extern FILE* stderr;
+int ffs(int);
+int ffsl(long);
+int ffsll(long long);
+int toascii(int);
+int _tolower(int);
+int _toupper(int);
+int isfinite(double);
+int isnormal(double);
+void* reallocarray(void*, size_t, size_t);
+void warn(const char*, ...);
+void warnx(const char*, ...);
+void error(int, int, const char*, ...);
+void error_at_line(int, int, const char*, unsigned, const char*, ...);
+extern unsigned error_message_count;
+extern int error_one_per_line;
+void psignal(int, const char*);
+int sigblock(int);
+int sigsetmask(int);
+int sighold(int);
+int sigrelse(int);
+int sigignore(int);
+void* sigset(int, void*);
+int siginterrupt(int, int);
+int seteuid(unsigned);
+int setresuid(unsigned, unsigned, unsigned);
+int getresuid(unsigned*, unsigned*, unsigned*);
+int getgroups(int, unsigned*);
+int setgroups(size_t, const unsigned*);
+int lockf(int, int, off_t);
+int ftok(const char*, int);
+char* mktemp(char*);
+char* tempnam(const char*, const char*);
+char* ttyname(int);
+void* catopen(const char*, int);
+char* catgets(void*, int, int, const char*);
+int catclose(void*);
+void* sem_open(const char*, int, ...);
+void* sbrk(long);
+const char* hstrerror(int);
+int wcwidth(wchar_t);
+int wcswidth(const wchar_t*, size_t);
+wchar_t* fgetws(wchar_t*, int, FILE*);
+int posix_spawnattr_init(void**);
+int posix_spawnattr_destroy(void**);
+int posix_spawnattr_setpgroup(void**, int);
+int posix_spawnattr_getpgroup(void* const*, int*);
+int fflush(FILE*);
+int rand_r(unsigned*);
+extern int signgam;
+double lgamma(double);
+int sched_setscheduler(int, int, const int*);
+int pthread_mutexattr_getpshared(const long*, int*);
+int pthread_mutexattr_setpshared(long*, int);
+int fchdir(int);
+long telldir(DIR*);
+void seekdir(DIR*, long);
+int ftrylockfile(FILE*);
+FILE* fmemopen(void*, size_t, const char*);
+FILE* open_memstream(char**, size_t*);
+unsigned long android_fdsan_create_owner_tag(unsigned, unsigned long);
+const char* android_fdsan_get_tag_type(unsigned long);
+unsigned long android_fdsan_get_tag_value(unsigned long);
+unsigned long android_fdsan_get_owner_tag(int);
+void android_fdsan_exchange_owner_tag(int, unsigned long, unsigned long);
+int android_fdsan_close_with_tag(int, unsigned long);
+static void test_derived_calls(const char* dir) {
+    char b[512], path[512];
+    check("ffs, ffsl, ffsll count from one", ffs(0) == 0 && ffs(8) == 4 && ffsl(1L << 40) == 41 &&
+                                                 ffsll(1LL << 63) == 64, 0);
+    check("toascii, _tolower, _toupper", toascii(0xc1) == 'A' && _tolower('Q') == 'q' && _toupper('q') == 'Q', 0);
+    check("isfinite, isnormal", isfinite(1.0) && !isfinite(1e308 * 10) && isnormal(1.0) && !isnormal(4e-320), 0);
+    int* grown = reallocarray(0, 4, sizeof(int));
+    check("reallocarray allocates", grown != 0, 0);
+    grown[3] = 7;
+    check("reallocarray refuses a product that overflows: ENOMEM, the block kept",
+          reallocarray(grown, 1UL << 62, 8) == 0 && *__errno() == 12 && grown[3] == 7, 0);
+    free(grown);
+
+    // stderr into a file, to read what was written.
+    snprintf(path, sizeof path, "%s/stderr.txt", dir);
+    FILE* kept = stderr;
+    stderr = fopen(path, "w");
+    *__errno() = 2;
+    warn("%s %d", "opening", 5);
+    const int kept_errno = *__errno() == 2;
+    warnx("plain");
+    error(0, 13, "no %s", "way");
+    error_one_per_line = 1;
+    error_at_line(0, 0, "a.c", 3, "once");
+    error_at_line(0, 0, "a.c", 3, "once");
+    error_one_per_line = 0;
+    psignal(11, "died");
+    fclose(stderr);
+    stderr = kept;
+    int fd = open(path, 0);
+    memset(b, 0, sizeof b);
+    read(fd, b, sizeof b - 1);
+    close(fd);
+    unlink(path);
+    check("warn: the message and errno's text", strstr(b, ": opening 5: No such file or directory\n") != 0, b);
+    check("warn leaves errno as it was", kept_errno, 0);
+    check("warnx: the message alone", strstr(b, ": plain\n") != 0, b);
+    check("error: the message and the error's text", strstr(b, ": no way: Permission denied\n") != 0, b);
+    const char* once = strstr(b, ":a.c:3: once\n");
+    check("error_at_line, once per line with error_one_per_line", once && !strstr(once + 12, "once"), b);
+    check("error_message_count", error_message_count == 2, 0);
+    check("psignal", strstr(b, "died: Segmentation fault\n") != 0, b);
+
+    // Old signal calls: SIGUSR2 is 12, its bit in a BSD mask 0x800.
+    check("sighold, sigblock, sigrelse, sigsetmask share one mask",
+          sighold(12) == 0 && (sigblock(0) & 0x800) && sigrelse(12) == 0 && !(sigsetmask(0x800) & 0x800) &&
+              (sigsetmask(0) & 0x800),
+          0);
+    check("sigset sets, holds and says it was held",
+          sigset(12, (void*)1) == (void*)0 && sigset(12, (void*)2) == (void*)1 && sigset(12, (void*)0) == (void*)2 &&
+              !(sigblock(0) & 0x800),
+          0);
+    unsigned long all = ~0ul, now = 0;
+    syscall(14, 2, &(unsigned long){0}, 0, 8);  // rt_sigprocmask(SIG_SETMASK, none): the kernel filters nothing
+    syscall(14, 2, 0, &now, 8);
+    int raw_clear = now == 0;
+    sigprocmask(2, &all, 0);
+    syscall(14, 2, 0, &now, 8);
+    int blocked = (now >> 31 & 0x1ff) == 1;  // signals 32 to 40
+    sigprocmask(1, &all, 0);
+    syscall(14, 2, 0, &now, 8);
+    check("libc's reserved signals: 32 stays blocked, 33 to 40 unblocked",
+          raw_clear && blocked && now == kTimerSignal, 0);
+    check("sigignore, siginterrupt", sigignore(12) == 0 && siginterrupt(12, 1) == 0 && sigset(12, 0) == (void*)1, 0);
+    check("sighold refuses signal 65: EINVAL", sighold(65) == -1 && *__errno() == 22, 0);
+
+    // One user, one group, and no way to another.
+    unsigned r = 1, e = 2, s = 3, groups[8] = {0};
+    check("getresuid is the app's uid", getresuid(&r, &e, &s) == 0 && r == getuid() && e == r && s == r, 0);
+    check("setresuid to what it is", setresuid(r, -1u, r) == 0 && seteuid(r) == 0, 0);
+    check("setresuid to root: EPERM", setresuid(0, 0, 0) == -1 && *__errno() == 1, 0);
+    check("getgroups has inet's group", getgroups(0, 0) == 4 && getgroups(8, groups) == 4 && groups[0] == 3003, 0);
+    check("setgroups: EPERM", setgroups(1, groups) == -1 && *__errno() == 1, 0);
+
+    // Files.
+    snprintf(path, sizeof path, "%s/derived.txt", dir);
+    put_file(path, "\xd7\x90z\nend");
+    fd = open(path, 2);
+    check("lockf locks, tests its own lock as free, unlocks",
+          lockf(fd, 2, 0) == 0 && lockf(fd, 3, 0) == 0 && lockf(fd, 0, 0) == 0, 0);
+    check("lockf refuses an unknown command: EINVAL", lockf(fd, 9, 0) == -1 && *__errno() == 22, 0);
+    check("ttyname of a file is null: ENOTTY", ttyname(fd) == 0 && *__errno() == 25, 0);
+    close(fd);
+    const int key = ftok(path, 'k');
+    check("ftok: the id on top, the same for the same file",
+          (key >> 24) == 'k' && ftok(path, 'k') == key && ftok("/no/such/file", 1) == -1, 0);
+    FILE* f = fopen(path, "r");
+    wchar_t w[8];
+    check("fgetws reads a line of UTF-8 with its newline",
+          f && fgetws(w, 8, f) == w && w[0] == 0x5d0 && w[1] == 'z' && w[2] == '\n' && w[3] == 0, 0);
+    check("fgetws reads the last line, then null", fgetws(w, 3, f) == w && w[1] == 'n' && w[2] == 0 &&
+                                                       fgetws(w, 8, f) == w && w[0] == 'd' && !fgetws(w, 8, f), 0);
+    fclose(f);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/tXXXXXX", dir);
+    struct stat st;
+    check("mktemp names a file that is not there", mktemp(path) == path && *path && !strstr(path, "XXXXXX") &&
+                                                       stat(path, &st) == -1, path);
+    char* temp = tempnam(dir, "pre");
+    check("tempnam", temp && strstr(temp, "/pre"), temp);
+    free(temp);
+
+    // A FILE over memory.
+    char mem[8] = "ab\ncd";
+    f = fmemopen(mem, 5, "r");
+    check("fmemopen reads the buffer, no further than its size",
+          f && fgets(b, 9, f) && !strcmp(b, "ab\n") && fgets(b, 9, f) && !strcmp(b, "cd") && !fgets(b, 9, f) &&
+              fclose(f) == 0, 0);
+    f = fmemopen(mem, sizeof mem, "w");
+    const int cleared = f && mem[0] == 0;
+    fprintf(f, "x=%d", 42);
+    check("fmemopen writes into the buffer at fflush", cleared && fflush(f) == 0 && !strcmp(mem, "x=42"), mem);
+    fprintf(f, "+more");
+    check("fmemopen past its size: ENOSPC", fclose(f) != 0 && *__errno() == 28 && !memcmp(mem, "x=42+mor", 8), 0);
+    char* grow = 0;
+    size_t grow_size = 9;
+    f = open_memstream(&grow, &grow_size);
+    fprintf(f, "%s", "hello");
+    const int flushed = fflush(f) == 0 && grow_size == 5 && !strcmp(grow, "hello");
+    fprintf(f, " there");
+    check("open_memstream: the text and its length at fflush and fclose",
+          flushed && fclose(f) == 0 && grow_size == 11 && !strcmp(grow, "hello there"), grow);
+    free(grow);
+
+    // Descriptors and their owners, directories, the stream's lock.
+    snprintf(path, sizeof path, "%s/owned.txt", dir);
+    fd = open(path, 01102, 0600);
+    const unsigned long tag = android_fdsan_create_owner_tag(3, 0x1234);
+    android_fdsan_exchange_owner_tag(fd, 0, tag);
+    check("fdsan tags: the type, the value, the descriptor's",
+          tag == 0x0300000000001234UL && !strcmp(android_fdsan_get_tag_type(tag), "unique_fd") &&
+              android_fdsan_get_tag_value(tag) == 0x1234 && android_fdsan_get_owner_tag(fd) == tag, 0);
+    check("android_fdsan_close_with_tag closes", android_fdsan_close_with_tag(fd, tag) == 0 &&
+                                                     android_fdsan_get_owner_tag(fd) == 0 && close(fd) == -1, 0);
+    DIR* d = opendir(dir);
+    struct dirent* entry = readdir(d);
+    const long place = telldir(d);
+    entry = readdir(d);
+    snprintf(b, sizeof b, "%s", entry->d_name);
+    while (readdir(d)) {}
+    seekdir(d, place);
+    entry = readdir(d);
+    check("seekdir goes back to telldir's place", entry && !strcmp(entry->d_name, b), b);
+    closedir(d);
+    unlink(path);
+    unsigned seed = 1;
+    check("rand_r is Bionic's sequence", rand_r(&seed) == 1103527590 && rand_r(&seed) == 377401575, 0);
+
+    signgam = 0;
+    lgamma(-0.5);
+    const int minus = signgam;
+    lgamma(3.0);
+    check("lgamma leaves the sign in signgam", minus == -1 && signgam == 1, 0);
+    const int zero = 0, ten = 10;
+    check("sched_setscheduler: the ordinary policy, and EPERM for a real-time one",
+          sched_setscheduler(0, 0, &zero) == 0 && sched_setscheduler(0, 1, &ten) == -1 && *__errno() == 1 &&
+              sched_setscheduler(0, 0, &ten) == -1 && *__errno() == 22, 0);
+    long shared_attr = 0;
+    int shared = 7;
+    check("pthread_mutexattr_getpshared", pthread_mutexattr_getpshared(&shared_attr, &shared) == 0 && shared == 0 &&
+                                              pthread_mutexattr_setpshared(&shared_attr, 1) == 0 &&
+                                              pthread_mutexattr_getpshared(&shared_attr, &shared) == 0 && shared == 1, 0);
+
+    // What Android has only the name of.
+    check("message catalogues", catopen("x", 0) == (void*)-1 && !strcmp(catgets(0, 1, 1, "dflt"), "dflt") &&
+                                    catclose(0) == -1 && *__errno() == 9, 0);
+    check("sem_open: ENOSYS", sem_open("/s", 0) == 0 && *__errno() == 38, 0);
+    check("sbrk fails", sbrk(4096) == (void*)-1 && *__errno() == 12, 0);
+    check_str("hstrerror", hstrerror(1), "Unknown host");
+    void* attr = 0;
+    int group = 0;
+    check("posix_spawnattr_getpgroup", posix_spawnattr_init(&attr) == 0 && posix_spawnattr_setpgroup(&attr, 9) == 0 &&
+                                           posix_spawnattr_getpgroup(&attr, &group) == 0 && group == 9 &&
+                                           posix_spawnattr_destroy(&attr) == 0, 0);
+
+    const wchar_t ascii[] = {'a', 'b', 0};
+    check("wcwidth of ASCII and controls", wcwidth('a') == 1 && wcwidth(0) == 0 && wcwidth(7) == -1 &&
+                                               wcswidth(ascii, 9) == 2 && wcswidth(ascii, 1) == 1, 0);
+    // Past ASCII it is ICU's to say; a system without icu.dll says -1, as Bionic without its ICU.
+    check("wcwidth: wide, combining, jamo",
+          wcwidth(0x5d0) == -1 || (wcwidth(0x5d0) == 1 && wcwidth(0x4e2d) == 2 && wcwidth(0x301) == 0 &&
+                                   wcwidth(0x1160) == 0 && wcwidth(0xac00) == 2 && wcwidth(0x200b) == 0), 0);
+}
+
 EXPORT int bionic_test(const char* dir) {
     printf("Bionic shim, from guest code\n");
     test_printf();
@@ -3465,6 +3718,7 @@ EXPORT int bionic_test(const char* dir) {
     test_timers();
     test_sweep_gaps(dir);
     test_missing_forms(dir);
+    test_derived_calls(dir);
     test_file_modes(dir);
     test_flock(dir);
     test_popular_imports(dir);

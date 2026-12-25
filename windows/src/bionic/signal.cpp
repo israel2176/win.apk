@@ -554,13 +554,23 @@ int apply_mask(int how, const uint64_t* set, uint64_t* old) {
     }
     return 0;
 }
+// Bionic's filter_reserved_signals: signals 32 to 40 are libc's own. Whatever an app asks for, the
+// POSIX timers' (32) stays blocked and the rest stay unblocked. The raw rt_sigprocmask has no such rule.
+constexpr uint64_t kTimerSignal = uint64_t{1} << 31;
+constexpr uint64_t kOtherReserved = uint64_t{0xff} << 32;
+int apply_libc_mask(int how, const uint64_t* set, uint64_t* old) {
+    if (!set) return apply_mask(how, set, old);
+    const uint64_t on = how == kSigUnblock ? kOtherReserved : kTimerSignal;
+    const uint64_t filtered = (*set & ~(kTimerSignal | kOtherReserved)) | on;
+    return apply_mask(how, &filtered, old);
+}
 WINAPK_GUEST_ABI int g_sigprocmask(int how, const uint64_t* set, uint64_t* old) {
-    const int err = apply_mask(how, set, old);
+    const int err = apply_libc_mask(how, set, old);
     if (err) return *guest_errno() = err, -1;
     return 0;
 }
 WINAPK_GUEST_ABI int g_pthread_sigmask(int how, const uint64_t* set, uint64_t* old) {
-    return apply_mask(how, set, old);  // an errno value, not -1
+    return apply_libc_mask(how, set, old);  // an errno value, not -1
 }
 WINAPK_GUEST_ABI int g_sigpending(uint64_t* set) {
     if (set) *set = t_sig.pending | g_process_pending.load();
@@ -1692,7 +1702,8 @@ int raw_rt_sigaction(int sig, const void* act, void* old, size_t sigsetsize) {
 
 int raw_rt_sigprocmask(int how, const uint64_t* set, uint64_t* old, size_t sigsetsize) {
     if (sigsetsize != sizeof(uint64_t)) return *bionic::guest_errno() = bionic::kEINVAL, -1;
-    return bionic::g_sigprocmask(how, set, old);
+    const int err = bionic::apply_mask(how, set, old);
+    return err ? (*bionic::guest_errno() = err, -1) : 0;
 }
 
 }  // namespace winapk

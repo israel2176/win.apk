@@ -50,6 +50,7 @@ add_library(winapk_loader STATIC
   src/bionic/icu.cpp
   src/bionic/setjmp.cpp
   src/bionic/process.cpp
+  src/bionic/derived.cpp
   src/bionic/guest_heap.cpp
   src/abi_thunk.cpp
   src/linker.cpp

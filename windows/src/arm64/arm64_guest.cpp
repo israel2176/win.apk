@@ -898,6 +898,7 @@ void register_shim_functions() {
         {"vsnprintf", 3}, {"vsprintf", 2}, {"vasprintf", 2}, {"vfprintf", 2}, {"vprintf", 1},
         {"vswprintf", 3}, {"vfwprintf", 2}, {"vwprintf", 1}, {"vdprintf", 2}, {"__vsprintf_chk", 4}, {"__vsnprintf_chk", 5}, {"__android_log_vprint", 3},
         {"vsscanf", 2}, {"vfscanf", 2}, {"vscanf", 1}, {"vsyslog", 2},
+        {"vwarn", 1}, {"vwarnx", 1}, {"verr", 2}, {"verrx", 2},
     };
     // The rewrite goes by address, so a shim function that also stands for
     // a name outside the list (a shared no-op) would have every call under
@@ -930,7 +931,7 @@ void register_shim_functions() {
         unsigned index;
     } kCallbacks[] = {
         {"qsort", 3}, {"bsearch", 4}, {"pthread_create", 2}, {"pthread_once", 1}, {"pthread_key_create", 1},
-        {"__cxa_atexit", 0}, {"__system_property_read_callback", 1}, {"ALooper_addFd", 4},
+        {"__cxa_atexit", 0}, {"at_quick_exit", 0}, {"__system_property_read_callback", 1}, {"ALooper_addFd", 4},
         {"__pthread_cleanup_push", 1}, {"scandir", 2}, {"scandir", 3}, {"scandir64", 2}, {"scandir64", 3},
         {"scandirat", 3}, {"scandirat", 4}, {"scandirat64", 3}, {"scandirat64", 4},
     };

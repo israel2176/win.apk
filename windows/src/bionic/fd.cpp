@@ -1293,6 +1293,7 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("inotify_add_watch", g_inotify),
     WINAPK_SHIM("inotify_rm_watch", g_inotify),
     WINAPK_SHIM("signalfd", g_signalfd),
+    WINAPK_SHIM("signalfd64", g_signalfd),
     WINAPK_SHIM("signalfd4", g_signalfd),
 };
 
