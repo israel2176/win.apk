@@ -453,6 +453,70 @@ EXPORT int arm64_fts(const char* dir, const char* name) {
     return found && g_fts_compares > 0;
 }
 
+// nftw, scandir and glob call back into arm64 code: nftw with arm64's struct stat, glob through the
+// functions of a glob_t (GLOB_ALTDIRFUNC). 7 when all three found `name` in `dir`.
+struct dirent { unsigned long ino; long off; unsigned short reclen; unsigned char type; char name[256]; };
+struct FTW { int base, level; };
+typedef struct {
+    size_t pathc, matchc, offs;
+    int flags;
+    char** pathv;
+    int (*errfunc)(const char*, int);
+    void (*closedir)(void*);
+    struct dirent* (*readdir)(void*);
+    void* (*opendir)(const char*);
+    int (*lstat)(const char*, struct a64_stat*);
+    int (*stat)(const char*, struct a64_stat*);
+} glob_t;
+int nftw(const char*, int (*)(const char*, const struct a64_stat*, int, struct FTW*), int, int);
+int scandir(const char*, struct dirent***, int (*)(const struct dirent*),
+            int (*)(const struct dirent**, const struct dirent**));
+int glob(const char*, int, int (*)(const char*, int), glob_t*);
+void globfree(glob_t*);
+char* strcpy(char*, const char*);
+static const char* g_wanted;
+static int g_walked, g_listed;
+static int walk_one(const char* path, const struct a64_stat* st, int kind, struct FTW* at) {
+    if (kind == 0 && at->level == 1 && !strcmp(path + at->base, g_wanted)) {
+        g_walked = st->size > 0 && (st->mode & 0170000) == 0100000;
+    }
+    return 0;
+}
+static int only_wanted(const struct dirent* e) { return !strcmp(e->name, g_wanted); }
+static int by_name(const struct dirent** a, const struct dirent** b) { return strcmp((*a)->name, (*b)->name); }
+static void* list_open(const char* path) { return g_listed = 0, (void*)path; }
+static struct dirent* list_read(void* d) {
+    static struct dirent e;
+    if (!d || g_listed++) return 0;
+    strcpy(e.name, "made-up");
+    return &e;
+}
+static void list_close(void* d) { (void)d; }
+static int list_stat(const char* path, struct a64_stat* st) {
+    (void)path;
+    memset(st, 0, sizeof *st);
+    st->mode = 0040700;
+    return 0;
+}
+EXPORT int arm64_walks(const char* dir, const char* name) {
+    g_wanted = name;
+    int found = nftw(dir, walk_one, 8, 1) == 0 && g_walked;
+    struct dirent** list = 0;
+    const int n = scandir(dir, &list, only_wanted, by_name);
+    if (n == 1 && !strcmp(list[0]->name, name)) found |= 2;
+    for (int i = 0; i < n; ++i) free(list[i]);
+    free(list);
+    glob_t g;
+    memset(&g, 0, sizeof g);
+    g.closedir = list_close, g.readdir = list_read, g.opendir = list_open, g.lstat = g.stat = list_stat;
+    if (glob("/x/made*", 0x40 | 0x8, 0, &g) == 0 && g.pathc == 1 && !strcmp(g.pathv[0], "/x/made-up/") &&
+        g.opendir == list_open) {
+        found |= 4;
+    }
+    globfree(&g);
+    return found;
+}
+
 // stat looked up with dlsym, as libraries that avoid import hooks do (Alibaba's SecurityGuard): it must
 // be the same arm64 wrapper the import binds to, which writes 128 bytes, not the shim's x86_64 one (144).
 void* dlsym(void*, const char*);

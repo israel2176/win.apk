@@ -282,6 +282,8 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
         const uint64_t a[2] = {reinterpret_cast<uint64_t>(dir.c_str()), reinterpret_cast<uint64_t>(name)};
         check("fts_read fills arm64's struct stat", static_cast<int>(winapk::arm64::call(fn("arm64_fts"), a, 2)) == 1,
               dir);
+        const int walks = static_cast<int>(winapk::arm64::call(fn("arm64_walks"), a, 2));
+        check("nftw, scandir and glob call back into arm64 code", walks == 7, std::to_string(walks));
     }
     {
         const std::string lib = g_lib_dir + "/libwinapk_arm64_bridge.so";

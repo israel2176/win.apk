@@ -477,6 +477,9 @@ void put_info(ThreadPost::Info& to, const SignalInfo* info) {
     to.timer = info ? info->timer : 0;
     to.code = info ? info->code : 0;
 }
+// Set by the first signalfd: a poll on it sleeps until fd_notify().
+std::atomic<bool> g_signal_fds{false};
+
 // Moves what is pending for the process and in `set` to the calling thread's pending set.
 void take_process_pending(uint64_t set) {
     if (!(g_process_pending.load() & set)) return;
@@ -1042,6 +1045,7 @@ int raise_self(int sig) {
     ThreadSignals& ts = t_sig;
     if (ts.mask & bit(sig)) {
         ts.pending |= bit(sig);
+        if (g_signal_fds.load(std::memory_order_relaxed)) fd_notify();
         return 0;
     }
     alignas(16) GuestSiginfo info;
@@ -1590,6 +1594,7 @@ int signal_send_process(int sig, const SignalInfo* info, uint32_t first) {
     if (!tid) {  // every thread blocks it: the first to unblock it takes it
         if (!(g_process_pending.load() & bit(sig))) put_info(g_process_info[sig], info);
         g_process_pending.fetch_or(bit(sig));
+        if (g_signal_fds.load(std::memory_order_relaxed)) fd_notify();
         return 0;
     }
     if (tid != GetCurrentThreadId() && tid != waiting) {
@@ -1651,6 +1656,33 @@ void signal_altstack_for_current_thread() {
     if (!r) return;
     o.region = static_cast<char*>(r);
     ts.altstack = GuestStack{o.region + kOwnAltStackGuard, 0, 0, kOwnAltStackSize};
+}
+void signal_fds_exist() { g_signal_fds = true; }
+uint64_t signals_pending(uint64_t set) {
+    signal_take_posted();
+    return (t_sig.pending | g_process_pending.load()) & set;
+}
+int signal_take(uint64_t set, TakenSignal* out) {
+    signal_take_posted();
+    take_process_pending(set);
+    const uint64_t ready = t_sig.pending & set;
+    if (!ready) return 0;
+    int sig = 1;
+    while (!(ready & bit(sig))) ++sig;
+    t_sig.pending &= ~bit(sig);
+    GuestSiginfo info;
+    take_info(sig, &info);
+    *out = TakenSignal{sig, info.code, 0, 0, 0, 0, 0};
+    if (info.code == kSiTimer) {
+        out->timer = info.timer.id;
+        out->overrun = info.timer.overrun;
+        out->value = info.timer.value;
+    } else {
+        out->pid = info.kill.pid;
+        out->uid = info.kill.uid;
+        out->value = info.kill.value;
+    }
+    return sig;
 }
 uint64_t signal_mask_of_current_thread() { return t_sig.mask; }
 void signal_set_mask_of_current_thread(uint64_t mask) {

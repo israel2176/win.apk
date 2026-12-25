@@ -43,6 +43,7 @@ add_library(winapk_loader STATIC
   src/bionic/cacerts.cpp
   src/bionic/cpuinfo.cpp
   src/bionic/fd.cpp
+  src/bionic/inotify.cpp
   src/bionic/socket.cpp
   src/bionic/fd_transfer.cpp
   src/bionic/looper.cpp

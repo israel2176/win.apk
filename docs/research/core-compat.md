@@ -60,14 +60,14 @@ the existing design; "feature" and "structural" start as an issue.
 | 6 | `mremap` of a file mapping fails | 9 apps import `mremap` | 9 | shim | fix or feature, undecided |
 | 7 | `getwc`, `ungetwc` missing (and all wide-character stdio: 51 symbols, `fgetwc`, `fputws`, `vswprintf`, `wcsftime`, `wcwidth`...) | `getwc`/`ungetwc` 7 apps (libc++'s `wcin`), `wcwidth` 2, `wcscasecmp`/`wcsncasecmp` 1 | 7, rarely called | shim | fix |
 | 8 | `sendmsg`/`recvmsg` ancillary data dropped on a `socket()` socket | 5 and 6 apps; #136 | 6 | shim | fix |
-| 9 | `inotify` fails | `inotify_add_watch` 4 apps | 4 | shim | feature |
+| 9 | (Since done: `src/bionic/inotify.cpp`.) `inotify` fails | `inotify_add_watch` 4 apps | 4 | shim | feature |
 | 10 | User, group, service and mount databases: `getpwnam`, `getgrnam`, `getservbyname`, `getprotobyname`, `getmntent_r`... (44 symbols) | `getpwnam` 3 apps, `getservbyname` 2, the rest 1 each (OpenVPN, AdAway, VLC) | 3 | shim | fix (Bionic's answers are fixed tables) |
 | 11 | `daemon` missing | 3 apps | 3 | shim | follows #3 |
 | 12 | `flockfile`, `funlockfile` missing: the stub returns, so a `FILE` is not locked across calls | 2 apps (VLC, Trime) | 2 | shim | fix |
 | 13 | Ids and groups on the stub answer 0, which for `getresuid` is untrue (root, and nothing written) | `setgroups` 2 apps, `initgroups` 1; #136 "0 is untrue but low risk" | 2 | shim | fix |
 | 14 | `tmpnam`, `tempnam`, `setlinebuf`, `setlogmask`, `lfind`, `sched_setscheduler`, `res_init`, `close_range` (weak) missing | 1 app each | 1 each | shim | fix |
 | 15 | libm: 128 of 286 symbols missing: all complex functions, most `long double` ones, `remquo`, `lgamma_r`, `nexttoward`, `scalb` | Imported by no app of the corpus | 0 here | shim | fix (Bionic's own sources, section 2) |
-| 16 | `regcomp`, `iconv`, `glob`, `ftw`/`nftw` fail by design | Imported by no app of the corpus | 0 here | shim | fix (Bionic's own sources) |
+| 16 | (Since done.) `regcomp`, `iconv`, `glob`, `ftw`/`nftw` fail by design | Imported by no app of the corpus | 0 here | shim | fix (Bionic's own sources) |
 | 17 | C11 threads (25 symbols), `pthread_barrier_*`, rwlock and mutex attributes (22), `open_memstream`/`fmemopen`, `hsearch`, `err`/`warn`, `strchrnul`, `rand_r`, `reallocarray`, `ffs`, `statx`, the resolver (80) | Imported by no app of the corpus; the popular-apps pass of 2026-11 (`windows/README.md`) found `<fenv.h>` and wide stdio only | 0 here | shim | fix, as needed |
 | 18 | JNI: a guest env is taken from the env it was called through, not the thread; a thread's guest env is not freed at thread exit; an unsupported `JNI_OnLoad` version is unconfirmed | PORTING "Thunks and JNI", "Not yet confirmed". No test compares with ART | unknown | JNI | fix, once measured |
 | 19 | Loader: static TLS (`TPOFF64`) refused, `dlclose` never unloads, no interposition of a library's own symbols, one linker namespace | PORTING "Loader and shim"; `dlclose` 16 apps, `dl_iterate_phdr` 27 | unknown | loader | structural |
@@ -95,7 +95,7 @@ BSD `err`/`warn` 11, search 10, unwinder 10, `<uchar.h>` 4, others 116.
 
 A name in the shim says nothing about whether it behaves as Bionic's. 19
 places say at run time that they do not (`say_once`): the ones in the table
-above plus `splice`, `copy_file_range`, `signalfd`, `mlockall`, System V
+above plus `splice`, `copy_file_range`, `signalfd` (these three since done), `mlockall`, System V
 shared memory, `gethostbyaddr_r`. No test compares the other 900.
 
 Besides the corpus, the same table for libraries no system provides: Jitsi
@@ -551,7 +551,7 @@ themselves. By Bionic's suite:
 |---|---:|---|
 | `stdio`, `stdio_ext` (each test twice, with and without FORTIFY) | 248 | `fmemopen`, `open_memstream`, `funopen`, the wide `scanf` family, `%a` and `%La` digits, `%C`/`%S`, `%m`, the stream's buffer and its close-on-exec flag |
 | `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `pathconf`, `brk`, `sysconf(_SC_ARG_MAX)` |
-| Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `glob` and `nftw` (not there), `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
+| Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
 | `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (#391) |
 | `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |

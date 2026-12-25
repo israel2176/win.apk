@@ -12,6 +12,11 @@
 // Prints the names of the file (one a line) that neither the shim nor the
 // linker answers: a guest that imports one gets a stub. For bionictests/symbols.py.
 //
+//   winapk-bionic-test --locks <libwinapk_bionic_guest.so> <file>
+//
+// The child the test starts itself as, for fcntl's locks between two processes: it goes on at each line
+// the test writes to it.
+//
 // Exit code: the number of failed checks.
 
 #include "winapk/guest_abi.h"
@@ -77,10 +82,75 @@ int print_missing(const char* names) {
     return in.eof() ? 0 : 1;
 }
 
+using LocksFn = int(WINAPK_GUEST_ABI*)(const char*, int);
+
+// fcntl's locks between this process and a child of it (bionic_record_locks in the guest).
+int locks_between_processes(LocksFn step, const char* lib, const std::string& file) {
+    char self[MAX_PATH];
+    GetModuleFileNameA(nullptr, self, MAX_PATH);
+    const std::string command = "\"" + std::string(self) + "\" --locks \"" + lib + "\" \"" + file + "\"";
+    int failures = step(file.c_str(), 0);
+    std::fflush(stdout);
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    HANDLE read = nullptr, write = nullptr, done_read = nullptr, done_write = nullptr;
+    if (!CreatePipe(&read, &write, &inherit, 0) || !CreatePipe(&done_read, &done_write, &inherit, 0)) return 1;
+    SetHandleInformation(write, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(done_read, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = read;
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = done_write;  // a byte a finished step; what the child has to say is on stdout
+    PROCESS_INFORMATION child{};
+    std::string line = command;
+    if (!CreateProcessA(nullptr, &line[0], nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &child)) return failures + 1;
+    CloseHandle(read);
+    CloseHandle(done_write);
+    const auto go = [&] {
+        DWORD n = 0;
+        WriteFile(write, "\n", 1, &n, nullptr);
+    };
+    const auto finished = [&] {
+        char mark = 0;
+        for (DWORD n = 0; ReadFile(done_read, &mark, 1, &n, nullptr) && n == 1;) {
+            if (mark == '\1') return true;
+        }
+        return false;
+    };
+    go();
+    if (!finished()) ++failures;
+    failures += step(file.c_str(), 1);
+    go();         // it waits for the lock now
+    Sleep(200);
+    failures += step(file.c_str(), 2);
+    if (!finished()) ++failures;
+    CloseHandle(write);  // and ends
+    WaitForSingleObject(child.hProcess, 20000);
+    DWORD code = 1;
+    GetExitCodeProcess(child.hProcess, &code);
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+    CloseHandle(done_read);
+    return failures + static_cast<int>(code) + step(file.c_str(), 3);
+}
+int locks_child(LocksFn step, const char* file) {
+    int failures = 0;
+    for (int n = 10; std::getchar() == '\n'; ++n) {
+        failures += step(file, n);
+        std::fflush(stdout);
+        std::fputc('\1', stderr);
+        std::fflush(stderr);
+    }
+    return failures;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--names")) return print_missing(argv[2]);
+    const bool locks = argc == 4 && !std::strcmp(argv[1], "--locks");
+    if (locks) ++argv, --argc;
     if (argc < 3) {
         std::fprintf(stderr, "usage: winapk-bionic-test <libwinapk_bionic_guest.so> <scratch dir>\n");
         return 2;
@@ -95,8 +165,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     using TestFn = int(WINAPK_GUEST_ABI*)(const char*);
+    auto record_locks = reinterpret_cast<LocksFn>(linker.lookup(lib, "bionic_record_locks", nullptr, &error));
+    if (locks) return record_locks ? locks_child(record_locks, argv[2]) : 1;
     auto test = reinterpret_cast<TestFn>(linker.lookup(lib, "bionic_test", nullptr, &error));
-    if (!test) {
+    if (!test || !record_locks) {
         std::printf("FAIL: the guest has no bionic_test\n");
         return 1;
     }
@@ -105,7 +177,8 @@ int main(int argc, char** argv) {
     winapk::set_android_root(argv[2]);
     const std::string root = windows_root_for_guest();
     if (!root.empty()) winapk::bionic_setenv("WINAPK_TEST_CACERT", root.c_str(), 1);
-    const int failures = test(argv[2]);
+    int failures = test(argv[2]);
+    failures += locks_between_processes(record_locks, argv[1], std::string(argv[2]) + "\\two_processes.lock");
     std::fflush(stdout);
     std::printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "OK", failures);
     return failures;

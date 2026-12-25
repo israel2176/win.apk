@@ -139,6 +139,32 @@ WINAPK_GUEST_ABI void* a64_fts_open(char* const* argv, int options, void* compar
     return fts_open_with_stat(argv, options, compar ? host_callable(compar) : nullptr, &fill_arm64_stat);
 }
 
+void* callable(void* fn) { return fn ? host_callable(fn) : nullptr; }
+WINAPK_GUEST_ABI int a64_ftw(const char* path, void* fn, int nfds) {
+    return ftw_with_stat(path, callable(fn), nullptr, nfds, 0, &fill_arm64_stat);
+}
+WINAPK_GUEST_ABI int a64_nftw(const char* path, void* fn, int nfds, int flags) {
+    return ftw_with_stat(path, nullptr, callable(fn), nfds, flags, &fill_arm64_stat);
+}
+// glob_t: its functions (GLOB_ALTDIRFUNC) are the guest's, called through host_callable while glob runs.
+struct GlobT {
+    size_t pathc, matchc, offs;
+    int flags;
+    char** pathv;
+    void* errfunc;
+    void* functions[5];
+};
+WINAPK_GUEST_ABI int a64_glob(const char* pattern, int flags, void* errfunc, GlobT* g) {
+    GlobT mine = *g;
+    if (flags & 0x40) {  // GLOB_ALTDIRFUNC
+        for (void*& fn : mine.functions) fn = callable(fn);
+    }
+    const int r = glob_with_stat(pattern, flags, callable(errfunc), &mine, offsetof(Arm64Stat, st_mode));
+    std::memcpy(g, &mine, offsetof(GlobT, errfunc));
+    g->errfunc = errfunc;
+    return r;
+}
+
 using EpollCtl = int(WINAPK_GUEST_ABI*)(int, int, int, X86EpollEvent*);
 using EpollWait = int(WINAPK_GUEST_ABI*)(int, X86EpollEvent*, int, int);
 using EpollPwait = int(WINAPK_GUEST_ABI*)(int, X86EpollEvent*, int, int, const void*);
@@ -371,7 +397,8 @@ constexpr LibcCall kLibcCalls[] = {
     {32, "flock", false},          {34, "mkdirat", false},         {35, "unlinkat", false},
     {38, "renameat", false},       {46, "ftruncate", false},       {59, "pipe2", false},
     {65, "readv", true},           {66, "writev", true},           {67, "pread64", true},
-    {68, "pwrite64", true},        {78, "readlinkat", true},       {82, "fsync", false},
+    {68, "pwrite64", true},        {74, "signalfd4", false},      {75, "vmsplice", true},
+    {76, "splice", true},          {77, "tee", true},             {78, "readlinkat", true},       {82, "fsync", false},
     {83, "fdatasync", false},      {85, "timerfd_create", false},  {86, "timerfd_settime", false},
     {87, "timerfd_gettime", false}, {101, "nanosleep", false},     {114, "clock_getres", false},
     {117, "ptrace", true},         {132, "sigaltstack", false},    {140, "setpriority", false},
@@ -382,7 +409,7 @@ constexpr LibcCall kLibcCalls[] = {
     {203, "connect", false},       {227, "msync", false},          {228, "mlock", false},
     {229, "munlock", false},       {230, "mlockall", false},       {231, "munlockall", false},
     {232, "mincore", false},       {261, "prlimit64", false},      {279, "memfd_create", false},
-    {284, "mlock2", false},
+    {284, "mlock2", false},        {285, "copy_file_range", true},
 };
 
 const LibcCall* libc_call(uint64_t nr) {
@@ -672,6 +699,11 @@ void* abi_override(const char* name) {
         {"fstatat", reinterpret_cast<void*>(&a64_fstatat)},
         {"fstatat64", reinterpret_cast<void*>(&a64_fstatat)},
         {"fts_open", reinterpret_cast<void*>(&a64_fts_open)},
+        {"ftw", reinterpret_cast<void*>(&a64_ftw)},
+        {"ftw64", reinterpret_cast<void*>(&a64_ftw)},
+        {"nftw", reinterpret_cast<void*>(&a64_nftw)},
+        {"nftw64", reinterpret_cast<void*>(&a64_nftw)},
+        {"glob", reinterpret_cast<void*>(&a64_glob)},
         {"epoll_ctl", reinterpret_cast<void*>(&a64_epoll_ctl)},
         {"epoll_wait", reinterpret_cast<void*>(&a64_epoll_wait)},
         {"epoll_pwait", reinterpret_cast<void*>(&a64_epoll_pwait)},
