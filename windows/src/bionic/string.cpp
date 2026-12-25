@@ -9,6 +9,7 @@
 #include "bionic_internal.h"
 
 #include <cctype>
+#include <climits>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -203,19 +204,61 @@ WINAPK_GUEST_ABI int g_atoi(const char* s) { return std::atoi(s); }
 WINAPK_GUEST_ABI glong g_atol(const char* s) { return _atoi64(s); }
 WINAPK_GUEST_ABI long long g_atoll(const char* s) { return _atoi64(s); }
 WINAPK_GUEST_ABI double g_atof(const char* s) { return std::atof(s); }
+// Bionic's strtol family reads C23's binary "0b101" too, for base 0 or 2, which the CRT's does not:
+// the digits after such a prefix (with *negative the sign before it), or null for any other number.
+const char* binary_digits(const char* s, int base, bool* negative) {
+    if (base != 0 && base != 2) return nullptr;
+    while (std::isspace(static_cast<unsigned char>(*s))) ++s;
+    *negative = *s == '-';
+    if (*s == '-' || *s == '+') ++s;
+    if (s[0] != '0' || (s[1] != 'b' && s[1] != 'B') || (s[2] != '0' && s[2] != '1')) return nullptr;
+    return s + 2;
+}
+long long binary_signed(const char* digits, char** e, bool negative) {
+    const unsigned long long v = converted<unsigned long long>([&] { return std::strtoull(digits, e, 2); });
+    const unsigned long long limit = negative ? 0x8000000000000000ull : 0x7fffffffffffffffull;
+    if (v > limit) {
+        *guest_errno() = kERANGE;
+        return negative ? LLONG_MIN : LLONG_MAX;
+    }
+    return negative ? static_cast<long long>(0 - v) : static_cast<long long>(v);
+}
+unsigned long long binary_unsigned(const char* digits, char** e, bool negative) {
+    const unsigned long long v = converted<unsigned long long>([&] { return std::strtoull(digits, e, 2); });
+    return negative ? 0 - v : v;
+}
+// A "0x" or "0b" with no digit of its base after it is the number 0 followed by a letter: the end
+// is the letter. The CRT converts nothing and leaves the end at the start. Null for anything else.
+const char* zero_before_letter(const char* s, int base) {
+    while (std::isspace(static_cast<unsigned char>(*s))) ++s;
+    if (*s == '-' || *s == '+') ++s;
+    if (s[0] != '0') return nullptr;
+    const unsigned char letter = static_cast<unsigned char>(s[1] | 0x20), next = static_cast<unsigned char>(s[2]);
+    const bool hex = letter == 'x' && (base == 0 || base == 16) && !std::isxdigit(next);
+    const bool binary = letter == 'b' && (base == 0 || base == 2) && next != '0' && next != '1';
+    return hex || binary ? s + 1 : nullptr;
+}
 // Guest long is 64 bits, so the 64-bit CRT functions back it.
-WINAPK_GUEST_ABI glong g_strtol(const char* s, char** e, int b) {
-    return converted<long long>([&] { return std::strtoll(s, e, b); });
-}
-WINAPK_GUEST_ABI gulong g_strtoul(const char* s, char** e, int b) {
-    return converted<unsigned long long>([&] { return std::strtoull(s, e, b); });
-}
 WINAPK_GUEST_ABI long long g_strtoll(const char* s, char** e, int b) {
+    bool negative = false;
+    if (const char* digits = binary_digits(s, b, &negative)) return binary_signed(digits, e, negative);
+    if (const char* end = zero_before_letter(s, b)) {
+        if (e) *e = const_cast<char*>(end);
+        return 0;
+    }
     return converted<long long>([&] { return std::strtoll(s, e, b); });
 }
 WINAPK_GUEST_ABI unsigned long long g_strtoull(const char* s, char** e, int b) {
+    bool negative = false;
+    if (const char* digits = binary_digits(s, b, &negative)) return binary_unsigned(digits, e, negative);
+    if (const char* end = zero_before_letter(s, b)) {
+        if (e) *e = const_cast<char*>(end);
+        return 0;
+    }
     return converted<unsigned long long>([&] { return std::strtoull(s, e, b); });
 }
+WINAPK_GUEST_ABI glong g_strtol(const char* s, char** e, int b) { return g_strtoll(s, e, b); }
+WINAPK_GUEST_ABI gulong g_strtoul(const char* s, char** e, int b) { return g_strtoull(s, e, b); }
 WINAPK_GUEST_ABI double g_strtod(const char* s, char** e) {
     return converted<double>([&] { return std::strtod(s, e); });
 }
@@ -438,7 +481,28 @@ WINAPK_GUEST_ABI const char* g_gnu_basename(const char* path) {
 }
 
 // ---- fnmatch: shell wildcards (*, ?, [...] with ! or ^ and ranges, \ escapes) ----
-constexpr int kFnmNoescape = 0x01, kFnmPathname = 0x02, kFnmPeriod = 0x04, kFnmCasefold = 0x10;
+constexpr int kFnmNoescape = 0x01, kFnmPathname = 0x02, kFnmPeriod = 0x04, kFnmLeadingDir = 0x08, kFnmCasefold = 0x10;
+
+// A bracket's "[:class:]" at `q`: whether `c` is of the class, and *end its last character (']').
+// False with *end null when it is no class.
+bool fn_class(const char* q, unsigned char c, const char** end) {
+    static const struct { const char* name; int (*is)(int); } kClasses[] = {
+        {"alnum", std::isalnum}, {"alpha", std::isalpha}, {"blank", std::isblank}, {"cntrl", std::iscntrl},
+        {"digit", std::isdigit}, {"graph", std::isgraph}, {"lower", std::islower}, {"print", std::isprint},
+        {"punct", std::ispunct}, {"space", std::isspace}, {"upper", std::isupper}, {"xdigit", std::isxdigit},
+    };
+    *end = nullptr;
+    if (q[0] != '[' || q[1] != ':') return false;
+    const char* close = std::strstr(q + 2, ":]");
+    if (!close) return false;
+    for (const auto& k : kClasses) {
+        if (std::strlen(k.name) == static_cast<size_t>(close - q - 2) && !std::strncmp(k.name, q + 2, close - q - 2)) {
+            *end = close + 1;
+            return c < 0x80 && k.is(c);
+        }
+    }
+    return false;
+}
 
 bool fn_match(const char* p, const char* s, const char* start, int flags) {
     auto fold = [&](unsigned char c) { return (flags & kFnmCasefold) ? std::tolower(c) : c; };
@@ -467,6 +531,13 @@ bool fn_match(const char* p, const char* s, const char* start, int flags) {
                 bool hit = false;
                 const char* first = q;
                 for (; *q && (*q != ']' || q == first); ++q) {
+                    const char* class_end;
+                    const bool in_class = fn_class(q, static_cast<unsigned char>(*s), &class_end);
+                    if (class_end) {
+                        hit = hit || in_class;
+                        q = class_end;
+                        continue;
+                    }
                     unsigned char lo = static_cast<unsigned char>(*q), hi = lo;
                     if (q[1] == '-' && q[2] && q[2] != ']') {
                         hi = static_cast<unsigned char>(q[2]);
@@ -490,7 +561,7 @@ bool fn_match(const char* p, const char* s, const char* start, int flags) {
                 if (fold(static_cast<unsigned char>(*p)) != fold(static_cast<unsigned char>(*s))) return false;
         }
     }
-    return *s == '\0';
+    return *s == '\0' || ((flags & kFnmLeadingDir) && *s == '/');  // GNU's: the pattern may match a leading directory
 }
 WINAPK_GUEST_ABI int g_fnmatch(const char* pattern, const char* string, int flags) {
     return fn_match(pattern, string, string, flags) ? 0 : 1;  // FNM_NOMATCH
@@ -505,7 +576,83 @@ const char* errno_text(int e) {
     return buf;
 }
 
+GuestQuad guest_strtold(const char* s, char** end) { return g_strtold(s, end); }
+long long guest_strtoll(const char* s, char** end, int base) { return g_strtoll(s, end, base); }
+unsigned long long guest_strtoull(const char* s, char** end, int base) { return g_strtoull(s, end, base); }
+
 namespace {
+
+WINAPK_GUEST_ABI char* g_strchrnul(const char* s, int c) {
+    while (*s && *s != static_cast<char>(c)) ++s;
+    return const_cast<char*>(s);
+}
+// memset the compiler may not drop (C23): the call through the shim is already one it cannot see into.
+WINAPK_GUEST_ABI void* g_memset_explicit(void* d, int c, size_t n) { return std::memset(d, c, n); }
+WINAPK_GUEST_ABI void g_swab(const void* from, void* to, int64_t n) {
+    const auto* src = static_cast<const unsigned char*>(from);
+    auto* dst = static_cast<unsigned char*>(to);
+    for (int64_t i = 0; i + 1 < n; i += 2) {
+        const unsigned char a = src[i], b = src[i + 1];
+        dst[i] = b;
+        dst[i + 1] = a;
+    }
+}
+WINAPK_GUEST_ABI int64_t g_imaxabs(int64_t v) { return v < 0 ? -v : v; }
+struct GuestImaxdiv {
+    int64_t quot, rem;
+};
+WINAPK_GUEST_ABI GuestImaxdiv g_imaxdiv(int64_t a, int64_t b) { return {a / b, a % b}; }
+// getsubopt as Bionic's (FreeBSD's): the next comma-separated "name[=value]" of *option, cut in
+// place; its index in tokens, or -1 with *value the whole unknown suboption.
+WINAPK_GUEST_ABI int g_getsubopt(char** option, char* const* tokens, char** value) {
+    char* p = *option;
+    *value = nullptr;
+    if (!p || !*p) return -1;
+    while (*p == ',' || *p == ' ' || *p == '\t') ++p;
+    if (!*p) {
+        *option = p;
+        return -1;
+    }
+    char* name = p;
+    while (*p && *p != ',' && *p != '=' && *p != ' ' && *p != '\t') ++p;
+    if (*p == '=') {
+        *p++ = '\0';
+        *value = p;
+        while (*p && *p != ',' && *p != ' ' && *p != '\t') ++p;
+    }
+    if (*p) {
+        *p++ = '\0';
+        while (*p == ',' || *p == ' ' || *p == '\t') ++p;
+    }
+    *option = p;
+    for (int i = 0; tokens[i]; ++i) {
+        if (std::strcmp(name, tokens[i]) == 0) return i;
+    }
+    *value = name;
+    return -1;
+}
+// <search.h>'s doubly linked list: an element begins with its next and previous pointers.
+struct GuestQueueElement {
+    GuestQueueElement* next;
+    GuestQueueElement* prev;
+};
+WINAPK_GUEST_ABI void g_insque(void* element, void* previous) {
+    auto* e = static_cast<GuestQueueElement*>(element);
+    auto* prev = static_cast<GuestQueueElement*>(previous);
+    if (!prev) {
+        e->next = e->prev = nullptr;
+        return;
+    }
+    e->next = prev->next;
+    e->prev = prev;
+    prev->next = e;
+    if (e->next) e->next->prev = e;
+}
+WINAPK_GUEST_ABI void g_remque(void* element) {
+    auto* e = static_cast<GuestQueueElement*>(element);
+    if (e->prev) e->prev->next = e->next;
+    if (e->next) e->next->prev = e->prev;
+}
 
 const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("dirname", g_dirname),
@@ -539,6 +686,17 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("strsep", g_strsep),
     WINAPK_SHIM("bzero", g_bzero),
     WINAPK_SHIM("strerror", g_strerror),
+    WINAPK_SHIM("strerror_l", g_strerror),
+    WINAPK_SHIM("strchrnul", g_strchrnul),
+    WINAPK_SHIM("memset_explicit", g_memset_explicit),
+    WINAPK_SHIM("swab", g_swab),
+    WINAPK_SHIM("imaxabs", g_imaxabs),
+    WINAPK_SHIM("imaxdiv", g_imaxdiv),
+    WINAPK_SHIM("getsubopt", g_getsubopt),
+    WINAPK_SHIM("insque", g_insque),
+    WINAPK_SHIM("remque", g_remque),
+    WINAPK_SHIM("strcasecmp_l", g_strcasecmp),
+    WINAPK_SHIM("strncasecmp_l", g_strncasecmp),
     WINAPK_SHIM("strerror_r", g_strerror_r),
     WINAPK_SHIM("__gnu_strerror_r", g_gnu_strerror_r),
     WINAPK_SHIM("atoi", g_atoi),
