@@ -13,6 +13,7 @@ Fixed problems that kept apps from starting or working, among them soundcore, Ya
 - **A fingerprint is checked directly** when an app asks for one alone; the Windows Hello PIN no longer passes for it.
 - **Video on the graphics card**, where its driver can decode it.
 - **A folder you pick for an app** can be used by it, a music player's for example.
+- **Apps read aloud** with Windows' voices, Hebrew included when Windows has a Hebrew voice.
 - **An app's own links** (its URL scheme) open it from Windows.
 - **The PC stays awake** while an app asks for it, during a video for example.
 - **The mouse pointer** takes the shape the app gives it.
@@ -38,6 +39,7 @@ Fixed problems that kept apps from starting or working, among them soundcore, Ya
 - **טביעת אצבע נבדקת ישירות** כשאפליקציה מבקשת רק אותה, וקוד ה-PIN של Windows Hello כבר לא מחליף אותה.
 - **וידאו דרך כרטיס המסך**, כשהוא תומך בזה.
 - **תיקייה שבוחרים לאפליקציה** זמינה לה, למשל בנגן מוזיקה.
+- **הקראת טקסט**: אפליקציות מקריאות בקולות של Windows, גם בעברית כשמותקן ב-Windows קול עברי.
 - **קישורים מיוחדים של אפליקציה** פותחים אותה מתוך Windows.
 - **המחשב לא נרדם** כשאפליקציה מבקשת זאת, למשל בזמן סרטון.
 - **סמן העכבר** מקבל את הצורה שהאפליקציה קובעת.

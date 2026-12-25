@@ -321,6 +321,7 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `winapk-icu-test` | `libicuuc.so` and `libicui18n.so` for .NET apps (`src/bionic/icu.cpp`, on Windows' `icu.dll`): the names with and without `_72`, collation, search, a date's format, doubles in and out. SKIPPED where Windows has no `icu.dll` (before Windows 10 1903, Wine) |
 | `winapk-arm64-test <dir>` | The arm64 engines: `test/guest/arm64_isa.c` built for the host and for arm64 at three optimization levels must agree on every function, on the interpreter, the JIT and the AOT translation; then `arm64_bridge_guest.c` (calls in both directions, variadics, threads, atexit, `fts` filling arm64's `struct stat`, `<fenv.h>` on arm64's 8-byte `fenv_t` and the guest's FPCR and FPSR with nothing written past it (#334), cleanup handlers, libc++abi's abort path short of the abort: `vasprintf`, `android_set_abort_message`, `openlog`/`syslog`/`vsyslog`/`closelog`; raw SVCs by arm64's numbers (`mmap` 222, `mprotect` 226, `munmap` 215, also through `syscall()`, `getpid`, `gettid`, `getuid`, `nanosleep`, `uname`, an unknown number's `-ENOSYS`; and by the kernel's conventions: `getcwd`'s length, `rt_sigaction`'s kernel struct read back and a bad `sigsetsize`, `rt_sigprocmask`, `setpriority`/`getpriority`'s 20 - nice, `clock_nanosleep`'s `-EINVAL`, `openat` relative to a directory descriptor and arm64's `O_DIRECTORY`, `flock`, `fdatasync`, `renameat`, `epoll` with arm64's 16-byte event on an `eventfd2`, `getrlimit`, `getcpu`, `timerfd`, `memfd_create`, `mlock`/`mlock2`/`mlockall`/`munlockall`, `mincore`, `mremap`, `ptrace`, an xattr's `ENOTSUP`; `set_tid_address`'s word cleared when the thread ends; `TPIDR_EL0` slot 1 the thread's record, which `pthread_self` returns and which begins as Bionic's `pthread_internal_t` (the thread list, a new thread linked in front of its creator and unlinked once joined, then the tid); the auxiliary vector arm64 code is given: `AT_HWCAP` FP and ASIMD only, `AT_HWCAP2` 0, `AT_PLATFORM` `aarch64`, `/proc/self/auxv` by raw `openat` and by `fopen` the same as `getauxval`); a host function's page refused to an arm64 `mprotect` (import and SVC) and `MAP_FIXED` with `EACCES`, `PROT_READ \| PROT_EXEC` a no-op, the function never guest code, while a page of the exe's `.rdata` may become executable and back (`include/winapk/host_code.h`); and that each shim function whose `va_list` the bridge converts serves no other name); `arm64_flow_guest.c` (returns into an ancestor frame with RET and BR, coroutines, RETAA, deep recursion on a 1 MB thread, `pthread_getattr_np`'s bounds against the guest stack the caller runs on (and an 8 MB thread's), saturating conversions, FRECPS/FRSQRTS, an exclusive-monitor counter shared by translated code and the JIT, the STLR/LDAR litmus test) against values worked out by hand; `arm64_patch_guest.c` (a library patching its own code, and code patched by one thread while another runs it), `arm64_eh_guest.cpp` (C++ exceptions through the NDK's libc++ and unwinder, built when `ANDROID_NDK_HOME` names an NDK), a library unloaded with `dlclose`, one linked at another address, a translation cut short under a stamp that says it is sealed (refused) and the same one whole (loaded); 400 functions of random instructions from `gen_arm64_fuzz.py`, whose results on the JIT and the translation must match the interpreter's (`WINAPK_FUZZ_STATE=<i>` starts every function from function i's states, to bisect a difference); and `arm64_bench.c` (the speed ratios) |
 | `winapk-aot-stamp-test` | A library's translation stamp (`include/winapk/aot_stamp.h`), with no file behind it: each kind written and read back, an old stamp read as a short one, a newer build's word; what the loader refuses and when it asks for a sealed DLL; for each kind whether the worker has a step to take now (none for a library never loaded, no profile; a changed library or translator, another CPU, the back-off after failures and its limit, a pass to finish, a profile that grew, the interval between two translations from a profile); which stamps the launcher takes for "translated by its profile" |
+| `winapk-speech-test` | Text spoken by Windows' voices (`host/speech.h`): the WAV reader, every voice's language, and with the first voice a sentence's length and loudness, a faster rate, and each word's place in the sound. A Windows with no voice (Wine) skips all but the reader |
 | `winapk-host-code-test` | Which pages of a loaded PE image are host code, which an arm64 library may not `mprotect` (`include/winapk/host_code.h`), on made-up headers: a range in an executable section, one reaching into it from either side, its last partial page, a raw size larger than the virtual size, a section reaching its alignment; `.rdata`, `.data` and the headers are not code (Facebook's `force_dlopen` trampoline over `gai_strerror`'s string); headers that are not a PE image's or are cut short count as code |
 | `winapk-frame-times-test` | The frame-time record (`host/frame_times.h`): nearest-rank percentiles over its 50 us buckets, never above the exact max, a frame over 200 ms, the warm-up frames apart, and the `frame times` line logged at exit ([Frame time](#frame-time)) |
 | `winapk-machine-load-test` | The machine's load to the first frame (`host/machine_load.h`): the busy share from two system samples, this process's share of all processors, other processes' CPU time between two samples by image name (a reused pid or a process started since counts whole; this process, the idle process and names under 0.1 s left out), busiest first, and the `startup: machine ... busy` line, with no process list or no time passed |
@@ -1941,8 +1942,7 @@ every such change is listed here:
   `AppHost.jobBind`; `android/accounts/AccountManager.java` and
   `com/macapk/gms/MeasurementBrokerService.java` bind through
   `AppHost.bindServiceNow`; `android/net/VpnService.java`,
-  `android/speech/RecognitionService.java` and
-  `android/speech/tts/TextToSpeechService.java` answer `onBind` with null
+  `android/speech/RecognitionService.java` answer `onBind` with null
   where they called the base one (AOSP's is abstract).
 
 - Win.apk's Java2D graphics, deleted: upstream's `android.graphics` and the
@@ -2600,16 +2600,10 @@ every such change is listed here:
   AOSP's does, not from inside the call; a null listener or a protocol other
   than `PROTOCOL_DNS_SD` is an `IllegalArgumentException`. Not
   Windows-specific.
-- `runtime/java/android/speech/tts/TextToSpeech.java` and
-  `android/media/midi/MidiManager.java`: a request that was accepted and
-  never answered now ends in the failure AOSP documents, after the call has
-  returned and with one log line. There is no speech engine, so an utterance
-  with an id reaches `UtteranceProgressListener.onError(id, ERROR_SYNTHESIS)`
-  (and the deprecated `OnUtteranceCompletedListener`) from a "TextToSpeech"
-  handler thread, where it was queued with `SUCCESS` and never heard of again;
-  `playSilentUtterance` needs no engine and reports `onStart`, then `onDone`
-  when its time is up. `MidiManager.openDevice` and `openBluetoothDevice`
-  report `onDeviceOpened(null)` on the caller's handler. Not Windows-specific.
+- `runtime/java/android/media/midi/MidiManager.java`: `openDevice` and
+  `openBluetoothDevice`, accepted and never answered before, end in the
+  failure AOSP documents: `onDeviceOpened(null)` on the caller's handler. Not
+  Windows-specific.
 - `runtime/java/com/macapk/loader/HostRadios.java` (new), with
   `android/net/wifi/WifiManager.java`, `WifiInfo.java`,
   `android/bluetooth/BluetoothAdapter.java`, `BluetoothDevice.java` and
@@ -4677,6 +4671,18 @@ every such change is listed here:
   - `com/macapk/loader/MacApkPackageManager.java`: `ApplicationInfo.enabled` follows
     `setApplicationEnabledSetting`; a package's empty component lists are null.
   - `windows/host/sqlite_paths.cpp`: a database is opened so that it can be deleted while open, as on Android.
+
+- Text to speech. `android.speech.tts` is AOSP's whole package now (`lib/aosp-app.jar`, `aosp_app_take.sh`; Win.apk's
+  own, silent, is deleted), its engine Windows' voices:
+  - `runtime/java/com/macapk/loader/HostSpeechService.java` (new, a `TextToSpeechService` of `com.macapk.host`) and
+    `HostSpeech.java`, its natives: `windows/host/speech.cpp` over `Windows.Media.SpeechSynthesis`, with the rate, the
+    pitch and the words' places (`onRangeStart`). `com/macapk/loader/MacApkPackageManager.java` resolves the engine for
+    `TTS_SERVICE`; `ActivityHost.java` answers `ACTION_CHECK_TTS_DATA` with the voices and opens Windows' Speech page
+    for `TTS_SETTINGS` and `INSTALL_TTS_DATA`.
+  - `ITextToSpeechManager` in the process (`windows/java/aosp_app/com/winapk/aospapp/TextToSpeechManagerService.java`)
+    binds the engine for `TextToSpeech`, as the system server's does; an app's own engine the same way.
+  - `android/os/Binder.java`: `allowBlocking`; `android/media/AudioFormat.java`: `getBytesPerSample`, both of which
+    AOSP's service calls.
 
 ## License
 

@@ -253,6 +253,7 @@ public class AospAppRewrite {
             {"android/content/pm/IPackageManager", PKG + "PackageService"},
             {"android/app/slice/ISliceManager", PKG + "SliceService"},
             {"android/safetycenter/ISafetyCenterManager", PKG + "SafetyCenterService"},
+            {"android/speech/tts/ITextToSpeechManager", PKG + "TextToSpeechManagerService"},
     };
 
     static final Map<String, Integer> counts = new TreeMap<>();

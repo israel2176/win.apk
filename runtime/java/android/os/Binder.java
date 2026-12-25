@@ -210,6 +210,10 @@ public class Binder implements IBinder {
         sWorkSource.set((int) token);
     }
 
+    /** AOSP allowBlocking (hidden): blocking calls on `binder` get no warning. There is no such
+     *  warning here, so it is only handed back. */
+    public static IBinder allowBlocking(IBinder binder) { return binder; }
+
     /** AOSP :663 -- `BinderInternal.joinThreadPool()`, which adds the CURRENT
      *  thread to the process's binder thread pool and BLOCKS FOREVER servicing
      *  transactions; it never returns on a device either. Mac.apk has no
