@@ -228,6 +228,15 @@ public class BaseDexClassLoader extends URLClassLoader {
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
         String bn = binaryName(name);
+        URL u = findResource(bn.replace('.', '/') + ".class");
+        if (u != null) {
+            try (java.io.InputStream in = openTracked(u)) {
+                byte[] b = fixInterfaceMethodrefs(in.readAllBytes());
+                return defineClass(bn, b, 0, b.length);
+            } catch (java.io.IOException e) {
+                throw new ClassNotFoundException(bn, e);
+            }
+        }
         try {
             return super.findClass(bn);
         } catch (ClassNotFoundException notOnUrls) {
@@ -240,6 +249,134 @@ public class BaseDexClassLoader extends URLClassLoader {
             if (c == null) throw notOnUrls;
             return c;
         }
+    }
+
+    /** The jar files {@link #findClass} read classes from: a jar: URL's file stays open in the JDK's
+     *  cache, so {@link #close} closes them, as URLClassLoader does for getResourceAsStream's. */
+    private final java.util.Set<java.util.jar.JarFile> openJars = new java.util.HashSet<>();
+
+    private java.io.InputStream openTracked(URL u) throws java.io.IOException {
+        java.net.URLConnection c = u.openConnection();
+        if (c instanceof java.net.JarURLConnection j) {
+            java.util.jar.JarFile f = j.getJarFile();
+            synchronized (openJars) { openJars.add(f); }
+        }
+        return c.getInputStream();
+    }
+
+    @Override
+    public void close() throws java.io.IOException {
+        super.close();
+        synchronized (openJars) {
+            for (java.util.jar.JarFile f : openJars) f.close();
+            openJars.clear();
+        }
+    }
+
+    /** Owner internal name -> is it an interface, as this loader sees it. */
+    private final java.util.concurrent.ConcurrentHashMap<String, Boolean> ifaceMemo =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * {@code raw} with each CONSTANT_Methodref whose owner is an INTERFACE
+     * retagged CONSTANT_InterfaceMethodref (both entries are a tag plus two u2,
+     * so the bytes are changed in place and nothing moves).
+     *
+     * The DEX converter picks the tag from its class-hierarchy oracle, which
+     * sees only the DEX files of its own session. A protector that writes the
+     * app's code out as several files and adds them one per conversion leaves
+     * each session blind to interfaces in the others, and the oracle answers
+     * "not an interface". An invokestatic of an interface's static method then
+     * carries a Methodref, which HotSpot rejects at resolution: measured on
+     * Govee (Virbox), androidx.compose EmptyMeasurePolicy in one file calls
+     * MeasureScope.layout$default in another -- "must be InterfaceMethodref
+     * constant". An isolated feature split (Chrome) is converted alone as well:
+     * its ChildProcessConnection code calls the base's static
+     * ScopedServiceBindingBatch.scoped(). ART does not care about the tag. A Methodref naming an
+     * interface is never right on the JVM (JVMS 5.4.3.3), and an
+     * invoke-interface already carries the right tag, so retagging cannot break
+     * a call that worked.
+     */
+    protected final byte[] fixInterfaceMethodrefs(byte[] b) {
+        try {
+            if (b == null || b.length < 10 || readU2(b, 0) != 0xCAFE) return b;
+            int count = readU2(b, 8);
+            int[] off = new int[count];
+            int[] classNameIdx = new int[count];
+            int[] utf8Off = new int[count];
+            int pos = 10;
+            for (int i = 1; i < count; i++) {
+                int tag = b[pos] & 0xff;
+                off[i] = pos;
+                switch (tag) {
+                    case 1: utf8Off[i] = pos; pos += 3 + readU2(b, pos + 1); break;
+                    case 7: classNameIdx[i] = readU2(b, pos + 1); pos += 3; break;
+                    case 8: case 16: case 19: case 20: pos += 3; break;
+                    case 15: pos += 4; break;
+                    case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18:
+                        pos += 5; break;
+                    case 5: case 6: pos += 9; i++; break;
+                    default: return b;
+                }
+            }
+            byte[] out = null;
+            for (int i = 1; i < count; i++) {
+                if (off[i] == 0 || (b[off[i]] & 0xff) != 10) continue;
+                int ci = readU2(b, off[i] + 1);
+                if (ci <= 0 || ci >= count || classNameIdx[ci] == 0) continue;
+                int u = utf8Off[classNameIdx[ci]];
+                if (u == 0) continue;
+                String owner = new String(b, u + 3, readU2(b, u + 1),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                if (owner.startsWith("[") || owner.startsWith("java/")) continue;
+                if (!ownerIsInterface(owner)) continue;
+                if (out == null) out = b.clone();
+                out[off[i]] = 11;
+            }
+            return out != null ? out : b;
+        } catch (RuntimeException e) {
+            return b;
+        }
+    }
+
+    private boolean ownerIsInterface(String owner) {
+        Boolean known = ifaceMemo.get(owner);
+        if (known != null) return known;
+        boolean itf = false;
+        java.net.URL u = getResource(owner + ".class");
+        if (u != null) {
+            try (java.io.InputStream in = u.openStream()) {
+                itf = (classAccessFlags(in.readAllBytes()) & 0x0200) != 0;
+            } catch (Exception ignored) {
+                // Unreadable: leave the tag as the converter wrote it.
+            }
+        }
+        ifaceMemo.put(owner, itf);
+        return itf;
+    }
+
+    /** access_flags of a class file, or 0 if it does not parse. */
+    private static int classAccessFlags(byte[] b) {
+        if (b.length < 10 || readU2(b, 0) != 0xCAFE) return 0;
+        int count = readU2(b, 8);
+        int pos = 10;
+        for (int i = 1; i < count; i++) {
+            int tag = b[pos] & 0xff;
+            switch (tag) {
+                case 1: pos += 3 + readU2(b, pos + 1); break;
+                case 7: case 8: case 16: case 19: case 20: pos += 3; break;
+                case 15: pos += 4; break;
+                case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18:
+                    pos += 5; break;
+                case 5: case 6: pos += 9; i++; break;
+                default: return 0;
+            }
+        }
+        return readU2(b, pos);
+    }
+
+    private static int readU2(byte[] b, int p) {
+        return ((b[p] & 0xff) << 8) | (b[p + 1] & 0xff);
     }
 
     /** DexFile.loadClass(name, loader) entry point: define {@code binaryName}
@@ -264,7 +401,8 @@ public class BaseDexClassLoader extends URLClassLoader {
     /** Hook for {@link #defineClassFromDexFile}; AppClassLoader overrides it to
      *  run the same class-file rewriter its own findClass applies. */
     protected Class<?> macapkDefineDexFileClass(String binaryName, byte[] bytes) {
-        return defineClass(binaryName, bytes, 0, bytes.length);
+        byte[] b = fixInterfaceMethodrefs(bytes);
+        return defineClass(binaryName, b, 0, b.length);
     }
 
     static String binaryName(String name) {
