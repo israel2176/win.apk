@@ -621,6 +621,9 @@ jobs:
         with:
           msystem: CLANG64
           release: false
+      # The runner's Python, which that shell does not see: the frame checks (windows/test/frame_pixels.py).
+      - shell: pwsh
+        run: '"PYTHON=$((Get-Command python).Source)" >> $env:GITHUB_ENV'
       - uses: actions/download-artifact@v8
         with:
           name: guest-libs

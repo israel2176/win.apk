@@ -19,6 +19,6 @@ for line in "hardware bitmap ARGB_8888" "surface on top drew" "texture drew 30 f
     "pixelcopy result 0 pixel at the hardware bitmap ff00ff00"; do
     if grep -aqF "SURFACES: $line" "$log"; then echo "  ok: $line"; else echo "  MISSING: $line"; fail=1; fi
 done
-python3 "$(dirname "$0")/../frame_pixels.py" "$OUT/surfaces.bmp" "the surface on top=ff0000@75,30" \
+"${PYTHON:-python3}" "$(dirname "$0")/../frame_pixels.py" "$OUT/surfaces.bmp" "the surface on top=ff0000@75,30" \
     "the hardware bitmap=00ff00@25,60" || fail=1
 exit "$fail"
