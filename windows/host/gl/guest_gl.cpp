@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -46,6 +47,8 @@
 #include "gl/gl_surface.h"
 #include "gl/gl_turn.h"
 #include "gl/guest_gl_extensions.h"
+#include "gl/shared_frames.h"
+#include "guest_remote.h"
 #include "native_window.h"
 #include "ndk_hardware_buffer.h"
 #include "swap_pacing.h"
@@ -89,6 +92,9 @@ struct WindowSurface {
     // presenting swap takes (swap_pacing.h). EGL's default is 1.
     int interval = 1;
     bool unclear = true;  // a new pbuffer, before clear_new
+    // Its frames on the GPU (shared_frames.h), of up to this size; null where they go as pixels.
+    std::shared_ptr<SharedFrames> frames;
+    int frames_w = 0, frames_h = 0;
 };
 
 // The window's size: what the app should draw (eglQuerySurface) and what the
@@ -383,6 +389,29 @@ void wait_ns(int64_t ns) {
     WaitForSingleObject(timer, INFINITE);
 }
 
+// The frame of `surface`'s pbuffer, shown from the GPU; false for one that has to go as pixels.
+bool present_shared(EGLDisplay dpy, EGLSurface surface, WindowSurface& ws, int w, int h) {
+    if (guest_remote_sender()) return false;  // another process's window
+    if (w > ws.frames_w || h > ws.frames_h) {
+        const bool first = ws.frames_w == 0;
+        ws.frames = SharedFrames::create(dpy, ws.real, w, h);
+        ws.frames_w = ws.frames ? ws.frames->width() : w;
+        ws.frames_h = ws.frames ? ws.frames->height() : h;
+        if (first || ws.frames) {
+            std::fprintf(stderr, "[win.apk] GL: the window surface's %dx%d frames %s\n", w, h,
+                         ws.frames ? "stay on the GPU" : "are read back (the GPU does not share them)");
+        }
+        std::lock_guard<std::mutex> hold(g_lock);
+        auto it = g_window_surfaces.find(surface);
+        if (it != g_window_surfaces.end()) {
+            it->second.frames = ws.frames;
+            it->second.frames_w = ws.frames_w;
+            it->second.frames_h = ws.frames_h;
+        }
+    }
+    return ws.frames && ws.frames->present(ws.real, w, h);
+}
+
 WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     WindowSurface ws;
     {
@@ -396,8 +425,9 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf
     if (eglGetCurrentSurface(EGL_DRAW) != ws.real) return EGL_TRUE;
     int w = 0, h = 0;
     live_size(ws, &w, &h);
-    // The readback hands the frame to the CPU for the window's GDI compositor:
-    // glReadPixels, which stalls the GL thread on the GPU->CPU copy. An
+    // The screen's frame stays on the GPU (shared_frames.h). A SurfaceTexture's window queues it on
+    // its stream as pixels, and so does every window where the GPU cannot share it: glReadPixels,
+    // which stalls the GL thread on the GPU->CPU copy. An
     // asynchronous double pixel pack buffer was tried behind an opt-in switch
     // (WINAPK_GL_ASYNC_READBACK) and removed: its one frame of latency left an
     // on-demand renderer's last frame (a Flutter UI that draws a burst, then
@@ -409,15 +439,16 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf
     // it over the views under it); the screen's is the guest layer.
     const bool texture = native_window_is_texture(ws.window);
     const auto t0 = clock::now();
+    const bool shared = !texture && present_shared(dpy, surface, ws, w, h);
     if (texture) {
         gl_read_current_with_alpha(&argb, w, h);
-    } else {
+    } else if (!shared) {
         gl_read_current(&argb, w, h);
     }
     const auto t1 = clock::now();
     if (texture) {
         native_window_texture_frame(ws.window, argb.data(), w, h);
-    } else {
+    } else if (!shared) {
         guest_frame_present(argb.data(), w, h);
     }
     const auto t2 = clock::now();
@@ -425,8 +456,8 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf
     present_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count();
     if (++frames % 120 == 0) {
         std::fprintf(stderr,
-                     "[win.apk] GL: window surface frames %lld: readback %.2f ms present %.2f ms (avg of 120)\n",
-                     frames, read_ns / 120.0 / 1e6, present_ns / 120.0 / 1e6);
+                     "[win.apk] GL: window surface frames %lld: %s %.2f ms present %.2f ms (avg of 120)\n",
+                     frames, shared ? "on the GPU, copy" : "readback", read_ns / 120.0 / 1e6, present_ns / 120.0 / 1e6);
         read_ns = present_ns = 0;
     }
     // The frame is out; the producer waits for its next vsync slot, as a full

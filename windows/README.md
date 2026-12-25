@@ -1262,8 +1262,8 @@ to the Linux plain-JVM tests (`test/aospgfx`, `test/aospviews`,
   `System.nanoTime` reads. There is no CPU path: the window draws nothing with
   GDI, and the runtime stops (`error: AOSP graphics`) when the DLL has no
   compositor. A Direct3D 11 device that fails falls back to WARP.
-- What the host has as pixels is two host layers at the display's size:
-  under the windows (an EGL window surface read back, a SurfaceView's `lockCanvas`, an
+- What the host has is two host layers at the display's size:
+  under the windows (an EGL window surface's frame, as a texture; as pixels a SurfaceView's `lockCanvas`, an
   app's native window below its view, a video frame) and over them
   (`setZOrderOnTop`, a native window on top). `PixelCopy` of a window reads
   its layer back (`Readback::copySurfaceInto`); `Bitmap.copy(HARDWARE)` is a
@@ -1280,9 +1280,14 @@ to the Linux plain-JVM tests (`test/aospgfx`, `test/aospviews`,
   ANGLE keys as the DLL's, and the render thread crashed in `libGLESv2` as an
   EGL14 thread made its surface) all answer that one display, as Android's
   libEGL has one default display per process, and an app's `eglTerminate` of
-  it does not reach ANGLE while another of its APIs holds it. Nothing crosses between the two
-  displays: the app's frames reach the compositor as the host layer's pixels, read back on the
-  app's GL thread at its swap. The host draws nothing on the app's display: the render tick's GL
+  it does not reach ANGLE while another of its APIs holds it. What crosses between the two
+  displays is the app's frames: `host/gl/shared_frames.cpp` copies each one on the GPU, on the app's GL
+  thread at its swap, into one of three pbuffers of the app's display, waits for the copy to be done
+  (a Direct3D 11 share handle has no lock of its own), and the compositor draws from their textures,
+  which it opened on its device (`winapk_hwui_shared_open`), never from one being written: the one on
+  show, and the one before until the GPU has drawn the last frame with it, are not given out. The log says
+  which way it went (`GL: the window surface's 360x800 frames stay on the GPU`, or `are read back`: no
+  share handles, as under Wine). The host draws nothing on the app's display: the render tick's GL
   view (the SurfaceViews' native window) is no GL, a black frame until a producer draws. It was a
   pbuffer of the host's on that display, which a resize remade beside the app's GL threads
   whenever it came between Flutter's destroying its window surface and making the new one; City
@@ -1297,8 +1302,8 @@ to the Linux plain-JVM tests (`test/aospgfx`, `test/aospviews`,
   `winapk-gl-turn-test`, and `winapk-gl-test`'s two GL threads on real ANGLE.
   A `GLSurfaceView` is AOSP's: its renderer runs on its own GLThread, which
   makes an EGL window surface on the view's holder (the host's window surface
-  on the SurfaceView, read back at each swap), as does an app's own copy of
-  it, on EGL10 or EGL14; `test/glthread/` checks both, and a resize, with a loader thread
+  on the SurfaceView, shown at each swap), as does an app's own copy of
+  it, on EGL10 or EGL14; `test/glthread/` checks both, the frame on the screen, and a resize, with a loader thread
   uploading textures on a shared context beside the app's own GL thread.
 - The snapshot (Ctrl+Shift+F12) and the headless frame file
   (`WINAPK_HEADLESS_FRAME`) read the composed frame back on the render thread.

@@ -21,6 +21,17 @@ void hwui_recompose();
 void hwui_host_layer(const uint32_t* argb, int w, int h);
 // The same over the app's windows (a setZOrderOnTop surface); alpha 0 where nothing is.
 void hwui_host_layer_above(const uint32_t* argb, int w, int h);
+// An app's GL frames as textures (gl/shared_frames.h): `handles` the Direct3D share handles of `count`
+// buffers of w x h px, bottom row first, of the ANGLE config with that EGL_CONFIG_ID. A stream's id, or
+// 0 where the DLL's device cannot open them.
+int hwui_shared_open(void* const* handles, int count, int w, int h, int config_id);
+// No frame comes any more; the last one stays while it is shown.
+void hwui_shared_close(int id);
+// The buffer to draw the next frame into, which nothing draws from; -1 for none.
+int hwui_shared_dequeue(int id);
+// Its bottom left w x h px are the frame now: under the app's windows, or over them, in the place of
+// hwui_host_layer's (_above's).
+void hwui_shared_queue(int id, int index, int w, int h, bool above);
 // The app's display in px (the window manager's); false before the first windows.
 bool hwui_display_size(int* w, int* h);
 

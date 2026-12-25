@@ -77,6 +77,12 @@ public class ForkActivity extends Activity {
         @Override public void c() {
             GLES20.glClearColor(red, 0f, blue, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            // The bottom left corner green: run.sh finds the frame the right way up.
+            GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
+            GLES20.glScissor(0, 0, 40, 40);
+            GLES20.glClearColor(0f, 1f, 0f, 1f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
             long n = ++frames;
             if (n == 1 || n == 60) Log.i(TAG, name + " drew #" + n + " on " + Thread.currentThread().getName());
         }

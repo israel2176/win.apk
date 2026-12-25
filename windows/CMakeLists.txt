@@ -490,7 +490,7 @@ if(WINAPK_JNI_INCLUDE)
             ${CMAKE_CURRENT_SOURCE_DIR}/cmake/extract_gl_bridges.cmake
     COMMENT "Extracting upstream's GL bindings")
   target_sources(winapk-runtime PRIVATE host/gl/gl_loader.cpp host/gl/gl_stubs.cpp host/gl/gl_images.cpp host/gl/gl_turn.cpp
-                 host/gl/gl_bridges.cpp
+                 host/gl/gl_bridges.cpp host/gl/shared_frames.cpp
                  host/gl/gl_surface.cpp host/gl/guest_gl.cpp host/gl/guest_gl_extensions.cpp host/vk/guest_vk.cpp
                  host/native_vulkan.cpp
                  host/native_window.cpp host/native_surface_control.cpp
