@@ -24,6 +24,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 
 ### Stability
 - A click on an app's starting window no longer brings up "isn't responding".
+- Apps start faster.
 - An app opened maximized starts at its full size.
 - **Remove**, with "Also remove accounts and data", deletes all of the app's data.
 - Finished downloads and interrupted installs no longer take up disk space.
@@ -52,6 +53,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 
 ### יציבות
 - **לחיצה על חלון הפתיחה** של אפליקציה כבר לא מקפיצה "האפליקציה לא מגיבה".
+- **אפליקציות נפתחות מהר יותר**.
 - **אפליקציה שנפתחת מוגדלת** עולה מיד בגודל המלא.
 - **הסרת אפליקציה** עם "להסיר גם חשבונות ונתונים" מוחקת את כל הנתונים שלה.
 - **הורדות שהסתיימו והתקנות שנקטעו** כבר לא תופסות מקום בדיסק.
