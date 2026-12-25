@@ -207,11 +207,8 @@ public class Display {
      *  runs fast. That is exactly the v1.0.568 "gameplay too fast" defect: the drive ran at the
      *  raw ~74/s display-link rate while this method returned a hardcoded 60f.
      *
-     *  Until v1.0.1102 this returned a literal 60f, which was SAFE but pinned every game to 60
-     *  even on a 120 Hz panel. It now returns the measured rate of the screen the window is on,
-     *  clamped to MACAPK_MAX_FPS (default 120) -- the SAME value, from the SAME native function
-     *  (CocoaDisplayHz), that sets MTKView.preferredFramesPerSecond and the guest drive cadence.
-     *  One source, so they cannot drift. Do not reintroduce a literal here.
+     *  It is the rate of the monitor the window is on, from the vsync clock every frame runs on
+     *  (host/vsync_clock.h), 59.94 when that is what it is. Do not reintroduce a literal here.
      *
      *  Falls back to 60f if the native side is not up yet (a guest can ask before the window
      *  exists), which is the pre-v1102 answer and the safest possible one. */
@@ -220,9 +217,9 @@ public class Display {
     /** The one place this class reads the paced refresh rate. See getRefreshRate(). */
     static float macapkDisplayHz() {
         try {
-            int hz = NativeCocoa.displayHz();
-            if (hz >= 24 && hz <= 480) { macapkAnnounceHz(hz, "native"); return (float) hz; }
-            macapkAnnounceHz(60, "out-of-range native value " + hz);
+            float hz = Math.round(1e11 / NativeCocoa.vsyncPeriodNanos()) / 100f;
+            macapkAnnounceHz(hz, "native");
+            return hz;
         } catch (Throwable t) {
             // Native not bound yet (a guest can ask before the window exists). That is legitimate
             // and 60f is the safest answer -- but a PERMANENT binding failure would land here too
@@ -234,7 +231,7 @@ public class Display {
     }
 
     private static boolean sHzAnnounced = false;
-    private static synchronized void macapkAnnounceHz(int hz, String src) {
+    private static synchronized void macapkAnnounceHz(float hz, String src) {
         if (sHzAnnounced) return;
         sHzAnnounced = true;
         System.err.println("[I] Display: getRefreshRate() = " + hz + " Hz [" + src + "]");

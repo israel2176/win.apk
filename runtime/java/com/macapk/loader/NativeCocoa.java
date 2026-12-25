@@ -9,9 +9,6 @@ public final class NativeCocoa {
     public static native boolean init();
 
     public static native void setPhoneSize(int width, int height);
-    /** Display refresh rate in Hz: the measured rate of the screen the window is on, clamped to
-     *  MACAPK_MAX_FPS (default 120). The SAME value paces the present loop and the guest drive
-     *  cadence, so android.view.Display.getRefreshRate() must report this and nothing else. */
     /** Real window backing scale. Touch mapping hardcoded 2.0f, which is wrong on a 1x display. */
     public static native float backingScale();
     /** HARNESS: post a real left-mouse NSEvent (0 down, 1 up, 2 dragged) into our own AppKit
@@ -23,7 +20,13 @@ public final class NativeCocoa {
      *  id, phase, nx, ny quadruples), kind 1 = a magnify event (a[2] phase, a[3] magnification).
      *  False = no window / no input view yet. */
     public static native boolean debugTrackpad(int kind, float[] a);
+    /** The refresh rate of the monitor the window is on, in whole Hz. */
     public static native int  displayHz();
+    /** The period of the display's vsync, in ns. */
+    public static native long vsyncPeriodNanos();
+    /** The vsync to tick at after the one at `ticked` (0: none yet), on System.nanoTime's clock, which is
+     *  at `now`: the newest one when it was not ticked, else the next. */
+    public static native long vsyncAfter(long ticked, long now);
     public static native int  phoneWidth();
     public static native int  phoneHeight();
 

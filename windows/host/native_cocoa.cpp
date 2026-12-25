@@ -48,7 +48,7 @@
 #include "win32_window.h"
 #include "winapk/arm64_guest.h"
 #include "stub_hits.h"
-#include "swap_pacing.h"
+#include "vsync_clock.h"
 #include "winapk/mini_bionic.h"
 #include "winapk/protector_compat.h"
 #include "winapk/url_schemes.h"
@@ -648,7 +648,11 @@ void JNICALL Cocoa_setPhoneSize(JNIEnv*, jclass, jint w, jint h) {
 
 jint JNICALL Cocoa_phoneWidth(JNIEnv*, jclass) { return g_phone_w; }
 jint JNICALL Cocoa_phoneHeight(JNIEnv*, jclass) { return g_phone_h; }
-jint JNICALL Cocoa_displayHz(JNIEnv*, jclass) { return kDisplayHz; }  // swap_pacing.h: what swaps are paced to
+// The app's display's vsync (vsync_clock.h), Java's Choreographer's: the rate, the period, and the vsync to tick
+// at after the one at `ticked`.
+jint JNICALL Cocoa_displayHz(JNIEnv*, jclass) { return vsync_clock().hz(); }
+jlong JNICALL Cocoa_vsyncPeriodNanos(JNIEnv*, jclass) { return vsync_clock().period_ns; }
+jlong JNICALL Cocoa_vsyncAfter(JNIEnv*, jclass, jlong ticked, jlong now) { return vsync_clock().after(ticked, now); }
 
 // Surface pixels per point. TouchDispatcher multiplies view points by it, and
 // the surface is the phone size at the device density, so the two must agree.
@@ -1289,10 +1293,20 @@ DWORD WINAPI render_thread(void*) {
     const jmethodID note = display ? env->GetStaticMethodID(display, "macapkNoteDisplay", "(III)Z") : nullptr;
     if (env->ExceptionCheck()) env->ExceptionClear();
     if (display) display = static_cast<jclass>(env->NewGlobalRef(display));
+    const jmethodID note_rate = display ? env->GetStaticMethodID(display, "macapkNoteRefreshRate", "()V") : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    VsyncClock rate = vsync_clock();
     int shown_w = 0, shown_h = 0, shown_dpi = 0, asked_w = 0, asked_h = 0, asked_dpi = 0, held = 0;
     TickClock clock;
     for (;;) {
         clock.wait();
+        vsync_clock_window(window_running() ? window_handle() : nullptr);
+        if (const VsyncClock now_rate = vsync_clock(); !now_rate.same_rate(rate)) {  // the window on another monitor
+            rate = now_rate;
+            std::fprintf(stderr, "[win.apk] display: %d Hz\n", rate.hz());
+            if (note_rate) env->CallStaticVoidMethod(display, note_rate);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
         // The surface: the window's box in pixels, or the phone at the density.
         const int dpi = g_density_dpi.load();
         int w = g_surface_w.load(), h = g_surface_h.load();
@@ -1638,6 +1652,8 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "phoneWidth", "()I", Cocoa_phoneWidth),
     WINAPK_HOST_NATIVE(kCls, "phoneHeight", "()I", Cocoa_phoneHeight),
     WINAPK_HOST_NATIVE(kCls, "displayHz", "()I", Cocoa_displayHz),
+    WINAPK_HOST_NATIVE(kCls, "vsyncPeriodNanos", "()J", Cocoa_vsyncPeriodNanos),
+    WINAPK_HOST_NATIVE(kCls, "vsyncAfter", "(JJ)J", Cocoa_vsyncAfter),
     WINAPK_HOST_NATIVE(kCls, "backingScale", "()F", Cocoa_backingScale),
     WINAPK_HOST_NATIVE(kCls, "postHostMouse", "(IFF)Z", Cocoa_postHostMouse),
     WINAPK_HOST_NATIVE(kCls, "debugTrackpad", "(I[F)Z", Cocoa_debugTrackpad),

@@ -84,7 +84,7 @@ EDITS = [
      '                        EGL_BIND_TO_TEXTURE_RGBA,\n                        EGL_TRUE,\n', 4),
     ('hwui/renderthread/EglManager.cpp',
      '    if (!eglDestroySurface(mEglDisplay, surface)) {\n',
-     '    winapk::hwui::windowSurfaceDestroyed(surface);\n    if (!eglDestroySurface(mEglDisplay, surface)) {\n'),
+     '    if (winapk::hwui::windowSurfaceReleased(surface)) return;\n    if (!eglDestroySurface(mEglDisplay, surface)) {\n'),
     ('hwui/renderthread/EglManager.cpp',
      '#include "EglManager.h"\n',
      '#include "EglManager.h"\n#include "window_surface.h"\n'),

@@ -49,6 +49,7 @@
 #include "guest_vk.h"
 #include "native_window.h"
 #include "swap_pacing.h"
+#include "vsync_clock.h"
 #include "winapk/arm64_guest.h"
 #include "winapk/guest_abi.h"
 
@@ -1077,7 +1078,7 @@ VkResult present_one(VkQueue queue, Swapchain* sc, uint32_t index, const VkSemap
     // FIFO waits for the display as a device's queue makes it wait; MAILBOX does not.
     const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                             std::chrono::steady_clock::now().time_since_epoch()).count();
-    const int64_t wait = sc->pacer.wait_ns(now, sc->mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 0);
+    const int64_t wait = sc->pacer.wait_ns(now, sc->mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 0, vsync_clock().period_ns);
     if (wait > 0) std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
     const VkExtent2D now_window = window_extent(sc->surface);
     if (now_window.width != sc->window_at_creation.width || now_window.height != sc->window_at_creation.height) {

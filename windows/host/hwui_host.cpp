@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "../hwui_build/glue/hwui_host_api.h"
+#include "vsync_clock.h"
 #include "win32_window.h"
 
 namespace winapk::host {
@@ -30,7 +31,6 @@ using shared_open_t = int (*)(void* const*, int, int, int, int);
 using shared_close_t = void (*)(int);
 using shared_dequeue_t = int (*)(int);
 using shared_queue_t = void (*)(int, int, int, int, int);
-using refresh_t = void (*)(double);
 using size_t_fn = void (*)(int*, int*);
 
 std::atomic<bool> g_active{false};
@@ -57,7 +57,13 @@ int wants_pixels() { return hwui_wants_frame_pixels() ? 1 : 0; }
 
 void pixels(const uint32_t* argb, int w, int h) { hwui_frame_pixels(argb, w, h); }
 
-const WinApkHwuiHost kHost = {sizeof(WinApkHwuiHost), host_window, layout, presented, wants_pixels, pixels};
+void vsync(int64_t* period_ns, int64_t* phase_ns) {
+    const VsyncClock c = vsync_clock();
+    *period_ns = c.period_ns;
+    *phase_ns = c.phase_ns;
+}
+
+const WinApkHwuiHost kHost = {sizeof(WinApkHwuiHost), host_window, layout, presented, wants_pixels, pixels, vsync};
 
 }  // namespace
 
@@ -66,7 +72,6 @@ bool hwui_attach() {
     auto attach = dll ? reinterpret_cast<attach_t>(GetProcAddress(dll, "winapk_hwui_attach")) : nullptr;
     g_recompose = dll ? reinterpret_cast<recompose_t>(GetProcAddress(dll, "winapk_hwui_recompose")) : nullptr;
     g_host_layer = dll ? reinterpret_cast<host_layer_t>(GetProcAddress(dll, "winapk_hwui_host_layer")) : nullptr;
-    auto refresh = dll ? reinterpret_cast<refresh_t>(GetProcAddress(dll, "winapk_hwui_refresh_rate")) : nullptr;
     g_host_layer_above =
         dll ? reinterpret_cast<host_layer_t>(GetProcAddress(dll, "winapk_hwui_host_layer_above")) : nullptr;
     g_display_size = dll ? reinterpret_cast<size_t_fn>(GetProcAddress(dll, "winapk_hwui_display_size")) : nullptr;
@@ -78,13 +83,6 @@ bool hwui_attach() {
     g_surface = reinterpret_cast<surface_t>(GetProcAddress(dll, "winapk_hwui_surface"));
     g_surface_places = reinterpret_cast<surface_places_t>(GetProcAddress(dll, "winapk_hwui_surface_places"));
     if (!g_surface || !g_surface_places || !g_shared_close || !g_shared_dequeue || !g_shared_queue) return false;
-    if (refresh) {
-        DEVMODEW mode{};
-        mode.dmSize = sizeof mode;
-        if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1) {
-            refresh(static_cast<double>(mode.dmDisplayFrequency));
-        }
-    }
     attach(&kHost);
     g_active = true;
     return true;

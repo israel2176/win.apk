@@ -69,8 +69,21 @@ public final class VelocityTracker {
         if (action == MotionEvent.ACTION_DOWN) {
             clear();
         }
-        Sample s = new Sample();
-        s.timeNs = ev.getEventTime() * 1_000_000L; // eventTime is ms in our impl
+        // Every sample of a batched event; not one the resampler made (VelocityTracker::addMovement).
+        final int history = ev.getHistorySize();
+        MotionEvent.PointerCoords c = new MotionEvent.PointerCoords();
+        for (int h = 0; h <= history; h++) {
+            Sample s = new Sample();
+            s.timeNs = h < history ? ev.getHistoricalEventTimeNanos(h) : ev.getEventTimeNanos();
+            for (int i = 0; i < ev.getPointerCount(); i++) {
+                if (h < history) ev.getHistoricalPointerCoords(i, h, c); else ev.getPointerCoords(i, c);
+                if (!c.isResampled()) s.pos.put(ev.getPointerId(i), new float[]{ c.x, c.y });
+            }
+            if (!s.pos.isEmpty()) add(s);
+        }
+    }
+
+    private void add(Sample s) {
         // POINTER-STOPPED RESET (AOSP `ASSUME_POINTER_STOPPED_TIME`, VelocityTracker.cpp:47).
         // If more than 40ms elapsed since the last movement the pointer is treated as having
         // STOPPED and the history is discarded, so the velocity computed at release reflects only
@@ -80,11 +93,6 @@ public final class VelocityTracker {
         if (!mSamples.isEmpty()) {
             long gap = s.timeNs - mSamples.get(mSamples.size() - 1).timeNs;
             if (gap > ASSUME_POINTER_STOPPED_NS) mSamples.clear();
-        }
-        int n = ev.getPointerCount();
-        for (int i = 0; i < n; i++) {
-            int id = ev.getPointerId(i);
-            s.pos.put(id, new float[]{ ev.getX(i), ev.getY(i) });
         }
         mSamples.add(s);
         // Drop samples older than the horizon relative to the newest, and bound

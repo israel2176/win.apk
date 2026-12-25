@@ -625,11 +625,11 @@ checked against its SHA-256.
   code calls without checking (Chromium loads every function at once and ends,
   or calls a null pointer, when one is missing): `AChoreographer`
   (`host/native_choreographer.cpp`: per thread on its ALooper, ticking on the
-  vsync Java's Choreographer runs on, the display period of `swap_pacing.h` on
-  the grid of the monotonic clock, so a native and a Java frame of one vsync
-  have one frame time; frame and vsync callbacks posted before a tick run at it,
+  vsync Java's Choreographer runs on, `vsync_clock.h`'s, so a native and a Java
+  frame of one vsync have one frame time; frame and vsync callbacks posted before a tick run at it,
   with one frame timeline, and a refresh-rate callback is told the period from
-  the looper after it registers, never inside the call, as AOSP posts it),
+  the looper after it registers, never inside the call, as AOSP posts it, and
+  again when it changes),
   `ASurfaceControl` and `ASurfaceTransaction` (`host/native_surface_control.cpp`:
   no surface can be made, `createFromWindow` and `fromJava` answer null as when
   SurfaceFlinger refuses one, so a client that prefers SurfaceControl falls back
@@ -676,8 +676,17 @@ Every window of an app (the activity's, a dialog's, a popup's, a toast's) is
 AOSP's `PhoneWindow` added to AOSP's `WindowManagerGlobal`, and its
 `ViewRootImpl` measures, lays out and draws it on `Choreographer`'s frames, as on
 a phone: `requestLayout` and `invalidate` schedule a traversal, and a view that
-cannot be seen asks for nothing. The frames come from a Java vsync clock at the
-host display's rate (`NativeDisplayEventReceiver`). Each window draws as on a
+cannot be seen asks for nothing. The frames come on the vsyncs of the monitor
+the window is on (`NativeDisplayEventReceiver`), from the one clock of
+`host/vsync_clock.h`: the period is the monitor's refresh rate, the phase the
+last vblank of Windows' compositor (`DwmGetCompositionTimingInfo`, when it runs
+at that monitor's rate), measured again twice a second. HWUI's render thread,
+the NDK's `AChoreographer`, and an app's `eglSwapBuffers` and Vulkan presents
+run on it too, and `Display` reports its rate, with a display change when the
+window moves to a monitor of another rate. A pointer's moves wait for the frame,
+as Android's `InputConsumer` has them (`aosp_views`' `InputConsumer`): one event
+per frame with the samples between as its history, a finger's position resampled
+to 5 ms before the frame. Each window draws as on a
 phone with hardware acceleration: `ThreadedRenderer` records the views'
 `RenderNode` display lists, and HWUI's render thread replays them with Skia's
 GPU backend (`SkiaOpenGLPipeline`, Ganesh on GLES over ANGLE) into the window's
@@ -690,7 +699,8 @@ on AOSP's classes. Each window's `SurfaceControl` is a layer in the DLL
 size, and the DLL's compositor, on the render thread, draws the layers bottom
 to top as `Compositor` (`windows/java/aosp_views`) orders them as
 WindowManagerService would, with the dim layer under a `FLAG_DIM_BEHIND`
-window, into the host window's ANGLE surface, placed where the window puts the
+window, each moved and faded as its window's animation or its activity's
+transition has it (`WindowAnimations`), into the host window's ANGLE surface, placed where the window puts the
 phone (`host/hwui_host.cpp`, `window_gpu_layout`); SurfaceFlinger's part. A
 buffer layer an app builds under a window's `SurfaceControl` (the text
 magnifier's popup, a drag shadow) is a layer as well, which Win.apk's
@@ -756,8 +766,8 @@ second pointer on, a gesture the activity owns goes to the activity with all
 its pointers, and one a floating window owns keeps following its first
 pointer only, because that router is single-pointer.
 
-A steady 60 Hz tick on a waitable timer drives the app's
-renderer. `WINAPK_HEADLESS=1` runs the same path without a window, which is
+A steady 60 Hz tick on a waitable timer drives the host's side of the window
+(its layers, dialogs of the runtime); the app's frames do not wait for it. `WINAPK_HEADLESS=1` runs the same path without a window, which is
 how CI boots apps.
 
 ### Audio, media, camera, location and the other devices

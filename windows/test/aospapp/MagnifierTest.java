@@ -18,6 +18,8 @@
 //
 // Prints each check, then "ALL PASSED" or "FAILED: ..." and exits 0 or 1.
 
+package com.winapk.lifecycletest;
+
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;

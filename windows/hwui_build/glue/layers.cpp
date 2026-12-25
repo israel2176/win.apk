@@ -43,7 +43,7 @@
 using android::uirenderer::renderthread::RenderThread;
 
 namespace winapk::hwui {
-void set_refresh_rate(double hz);  // choreographer.cpp
+extern std::atomic<void (*)(int64_t*, int64_t*)> g_host_vsync;  // choreographer.cpp
 void attach_blob_cache(EGLDisplay display);  // blob_cache.cpp
 }
 
@@ -217,6 +217,7 @@ struct Layer : ANativeWindow {
     // Render thread only.
     EGLSurface pbuffer = EGL_NO_SURFACE;
     int pb_w = 0, pb_h = 0;
+    bool kept = false;  // HWUI let the pbuffer go: the layer's own, its last frame, until the next or its end
     GLuint tex = 0;  // the pbuffer's texture name, bound with eglBindTexImage while drawn
     // A software frame (unlockCanvasAndPost), under sw_lock.
     std::mutex sw_lock;
@@ -330,7 +331,7 @@ int dequeue_buffer(ANativeWindow*, ANativeWindowBuffer**, int* fence) {
 int queue_buffer(ANativeWindow*, ANativeWindowBuffer*, int) { return -ENOSYS; }
 int cancel_buffer(ANativeWindow*, ANativeWindowBuffer*, int) { return -ENOSYS; }
 
-// Every live layer, for a pbuffer going away (windowSurfaceDestroyed).
+// Every live layer, for a pbuffer going away (windowSurfaceReleased).
 std::mutex g_layers_lock;
 std::vector<Layer*> g_layers;
 
@@ -359,13 +360,15 @@ Layer* layer_new(int w, int h) {
 void layer_unref(Layer* l) {
     if (l->refs.fetch_sub(1) != 1) return;
     const GLuint tex = l->tex, sw = l->sw_tex;
+    const EGLSurface kept = l->kept ? l->pbuffer : EGL_NO_SURFACE;
     {
         std::lock_guard<std::mutex> hold(g_layers_lock);
         g_layers.erase(std::remove(g_layers.begin(), g_layers.end(), l), g_layers.end());
     }
     delete l;
-    if ((tex || sw) && RenderThread::hasInstance()) {
-        RenderThread::getInstance().queue().post([tex, sw] {
+    if ((tex || sw || kept != EGL_NO_SURFACE) && RenderThread::hasInstance()) {
+        RenderThread::getInstance().queue().post([tex, sw, kept] {
+            if (kept != EGL_NO_SURFACE) eglDestroySurface(winapk::hwui::eglDisplay(), kept);
             if (tex) glDeleteTextures(1, &tex);
             if (sw) glDeleteTextures(1, &sw);
         });
@@ -376,13 +379,25 @@ void layer_unref(Layer* l) {
 
 struct Placed {
     Layer* layer;
-    int x, y;
-    int dim;  // alpha (0..255) of the black drawn over the display before it (FLAG_DIM_BEHIND)
+    float m[6];     // its pixels to the display's: x' = m0 x + m2 y + m4, y' = m1 x + m3 y + m5
+    float alpha;
+    float clip[4];  // the part of it that is drawn: left, top, right, bottom
+    float past[4];  // how far its edge pixels go on past that, on each side (an activity's edge extension)
+
+    bool still() const {
+        return m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1 && alpha == 1 && clip[0] <= 0 && clip[1] <= 0 &&
+               clip[2] >= 1e6f && clip[3] >= 1e6f && past[0] + past[1] + past[2] + past[3] == 0;
+    }
 };
 
 std::mutex g_scene_lock;
 std::vector<Placed> g_scene;  // each holds a reference
 int g_display_w = 0, g_display_h = 0;
+int g_dim_at = 0;    // black of alpha g_dim over what is under this layer (FLAG_DIM_BEHIND)
+float g_dim = 0;
+// The surfaces under the windows are under this layer, their activity's window, and move with it.
+int g_surfaces_at = 0;
+Placed g_surfaces_move{nullptr, {1, 0, 0, 1, 0, 0}, 1, {0, 0, 1e9f, 1e9f}, {}};
 bool g_clear_below = false;  // nothing under the windows is black, unless a surface shows through
 
 // The host's frames: under every window (a SurfaceView's surface, a native GL view read back) and
@@ -434,7 +449,8 @@ EGLDisplay g_display = EGL_NO_DISPLAY;
 
 struct Gl {
     bool ready = false;
-    GLuint tex_prog = 0, color_prog = 0;
+    GLuint tex_prog = 0, color_prog = 0, move_prog = 0;
+    GLint move_at = -1, move_ax = -1, move_ay = -1, move_part = -1, move_bottom = -1, move_alpha = -1;
     GLint tex_rect = -1, tex_flip = -1, tex_alpha = -1, tex_sampler = -1, tex_part = -1, tex_last = -1;
     GLint color_rect = -1, color_value = -1;
     EGLSurface screen = EGL_NO_SURFACE;
@@ -487,6 +503,27 @@ const char* kTexFs =
     "uniform float alpha;\n"
     "uniform vec2 last;\n"
     "void main() { gl_FragColor = texture2D(sampler, min(uv, last)) * alpha; }\n";
+// A quad anywhere: its corner (0..1, 0..1, from its top left) at `at` + corner.x `ax` + corner.y `ay`, the
+// texture's part there; what is past the texture is its edge.
+const char* kMoveVs =
+    "attribute vec2 corner;\n"
+    "uniform vec2 at;\n"
+    "uniform vec2 ax;\n"
+    "uniform vec2 ay;\n"
+    "uniform vec4 part;\n"
+    "uniform float bottom;\n"
+    "varying vec2 uv;\n"
+    "void main() {\n"
+    "  uv = mix(part.xy, part.zw, corner);\n"
+    "  uv.y = mix(uv.y, 1.0 - uv.y, bottom);\n"
+    "  gl_Position = vec4(at + corner.x * ax + corner.y * ay, 0.0, 1.0);\n"
+    "}\n";
+const char* kMoveFs =
+    "precision mediump float;\n"
+    "varying vec2 uv;\n"
+    "uniform sampler2D sampler;\n"
+    "uniform float alpha;\n"
+    "void main() { gl_FragColor = texture2D(sampler, uv) * alpha; }\n";
 const char* kColorVs =
     "attribute vec2 corner;\n"
     "uniform vec4 rect;\n"
@@ -508,6 +545,13 @@ bool gl_ready() {
     g_gl.color_prog = link(kColorVs, kColorFs);
     g_gl.color_rect = glGetUniformLocation(g_gl.color_prog, "rect");
     g_gl.color_value = glGetUniformLocation(g_gl.color_prog, "color");
+    g_gl.move_prog = link(kMoveVs, kMoveFs);
+    g_gl.move_at = glGetUniformLocation(g_gl.move_prog, "at");
+    g_gl.move_ax = glGetUniformLocation(g_gl.move_prog, "ax");
+    g_gl.move_ay = glGetUniformLocation(g_gl.move_prog, "ay");
+    g_gl.move_part = glGetUniformLocation(g_gl.move_prog, "part");
+    g_gl.move_bottom = glGetUniformLocation(g_gl.move_prog, "bottom");
+    g_gl.move_alpha = glGetUniformLocation(g_gl.move_prog, "alpha");
     g_gl.ready = true;
     return true;
 }
@@ -594,6 +638,41 @@ void draw_color(int x, int y, int w, int h, int cw, int ch, float r, float g, fl
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+// Draws the bound texture, a layer of w x h, as `p` places it in a display shown in `lay` at sx, sy.
+void draw_moved(const Placed& p, float w, float h, const WinApkHwuiLayout& lay, float sx, float sy, bool top_first) {
+    float l = std::max(0.0f, p.clip[0]), t = std::max(0.0f, p.clip[1]);
+    float r = std::min(w, p.clip[2]), b = std::min(h, p.clip[3]);
+    if (l >= r || t >= b || p.alpha <= 0) return;
+    l -= p.past[0];
+    t -= p.past[1];
+    r += p.past[2];
+    b += p.past[3];
+    const float up = g_gl.flip_y ? 1.0f : -1.0f;
+    const float kx = 2.0f * sx / std::max(1, lay.client_w), ky = up * 2.0f * sy / std::max(1, lay.client_h);
+    const float x0 = 2.0f * lay.x / std::max(1, lay.client_w) - 1.0f;
+    const float y0 = up * (2.0f * lay.y / std::max(1, lay.client_h) - 1.0f);
+    glUseProgram(g_gl.move_prog);
+    glUniform2f(g_gl.move_at, x0 + kx * (p.m[0] * l + p.m[2] * t + p.m[4]),
+                y0 + ky * (p.m[1] * l + p.m[3] * t + p.m[5]));
+    glUniform2f(g_gl.move_ax, kx * p.m[0] * (r - l), ky * p.m[1] * (r - l));
+    glUniform2f(g_gl.move_ay, kx * p.m[2] * (b - t), ky * p.m[3] * (b - t));
+    glUniform4f(g_gl.move_part, l / w, t / h, r / w, b / h);
+    glUniform1f(g_gl.move_bottom, top_first ? 0.0f : 1.0f);
+    glUniform1f(g_gl.move_alpha, std::min(1.0f, p.alpha));
+    glUniform1i(glGetUniformLocation(g_gl.move_prog, "sampler"), 0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+// A surface under the windows, moving with them: opaque whatever its own alpha says, but for the animation's.
+void draw_moved_surface(const Placed& p, float w, float h, const WinApkHwuiLayout& lay, float sx, float sy,
+                        bool top_first) {
+    glEnable(GL_BLEND);
+    glBlendColor(0, 0, 0, std::min(1.0f, p.alpha));
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_CONSTANT_ALPHA);
+    draw_moved(p, w, h, lay, sx, sy, top_first);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 GLuint new_texture() {
     GLuint t = 0;
     glGenTextures(1, &t);
@@ -666,7 +745,9 @@ void compose_now() {
     RenderThread& rt = RenderThread::getInstance();
     rt.requireGlContext();
     std::vector<Placed> scene;
-    int dw, dh;
+    int dw, dh, dim_at, surfaces_at;
+    float dim;
+    Placed surfaces_move;
     bool clear_below;
     {
         std::lock_guard<std::mutex> hold(g_scene_lock);
@@ -675,6 +756,10 @@ void compose_now() {
         dw = g_display_w;
         dh = g_display_h;
         clear_below = g_clear_below;
+        dim_at = g_dim_at;
+        dim = g_dim;
+        surfaces_at = g_surfaces_at;
+        surfaces_move = g_surfaces_move;
     }
     struct Unref {
         std::vector<Placed>& s;
@@ -775,8 +860,21 @@ void compose_now() {
                 ALOGE("compositor: eglBindTexImage of the app's frame 0x%x", eglGetError());
                 return;
             }
-            glDisable(GL_BLEND);
             const float sw = static_cast<float>(s.w), sh = static_cast<float>(s.h);
+            if (opaque && !surfaces_move.still()) {
+                // Of the texture only front_w x front_h is the frame, its first corner (GL's bottom left).
+                Placed p = surfaces_move;
+                const float fw = static_cast<float>(dw) * sw / s.front_w, fh = static_cast<float>(dh) * sh / s.front_h;
+                const float up = fh - dh;  // the texture's top is above the frame's
+                p.m[4] -= p.m[2] * up;
+                p.m[5] -= p.m[3] * up;
+                p.clip[1] = up;
+                p.clip[2] = static_cast<float>(dw);
+                draw_moved_surface(p, fw, fh, lay, static_cast<float>(sx), static_cast<float>(sy), false);
+                eglReleaseTexImage(d, s.pb[s.front], EGL_BACK_BUFFER);
+                return;
+            }
+            glDisable(GL_BLEND);
             draw_tex(lay.x, lay.y, lay.w, lay.h, cw, ch, false, 1.0f, s.front_w / sw, s.front_h / sh,
                      (s.front_w - 0.5f) / sw, (s.front_h - 0.5f) / sh);
             glEnable(GL_BLEND);
@@ -788,6 +886,11 @@ void compose_now() {
             l.dirty = false;
         }
         glBindTexture(GL_TEXTURE_2D, l.tex);
+        if (opaque && !surfaces_move.still()) {
+            draw_moved_surface(surfaces_move, static_cast<float>(dw), static_cast<float>(dh), lay,
+                               static_cast<float>(sx), static_cast<float>(sy), true);
+            return;
+        }
         if (opaque) glDisable(GL_BLEND);
         draw_tex(lay.x, lay.y, lay.w, lay.h, cw, ch, true, 1.0f);
         if (opaque) glEnable(GL_BLEND);
@@ -805,13 +908,23 @@ void compose_now() {
                 l.dirty = false;
             }
             glBindTexture(GL_TEXTURE_2D, l.tex);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(lay.x, g_gl.flip_y ? lay.y : ch - lay.y - lay.h, lay.w, lay.h);
+            if (!surfaces_move.still()) {
+                Placed at = surfaces_move;
+                at.m[4] += at.m[0] * p.x + at.m[2] * p.y;
+                at.m[5] += at.m[1] * p.x + at.m[3] * p.y;
+                draw_moved_surface(at, static_cast<float>(p.w), static_cast<float>(p.h), lay, static_cast<float>(sx),
+                                   static_cast<float>(sy), true);
+                glDisable(GL_BLEND);
+                glDisable(GL_SCISSOR_TEST);
+                continue;
+            }
             // Both edges rounded, so that neighbours stay neighbours; cut at the display's edge.
             const int x0 = lay.x + static_cast<int>(std::lround(p.x * sx));
             const int y0 = lay.y + static_cast<int>(std::lround(p.y * sy));
             const int x1 = lay.x + static_cast<int>(std::lround((p.x + p.w) * sx));
             const int y1 = lay.y + static_cast<int>(std::lround((p.y + p.h) * sy));
-            glEnable(GL_SCISSOR_TEST);
-            glScissor(lay.x, g_gl.flip_y ? lay.y : ch - lay.y - lay.h, lay.w, lay.h);
             draw_tex(x0, y0, x1 - x0, y1 - y0, cw, ch, true, 1.0f);
             glDisable(GL_SCISSOR_TEST);
         }
@@ -821,14 +934,25 @@ void compose_now() {
             g_surface_textures.clear();
         }
     };
-    draw_host(g_host_below, true);
-    draw_surfaces(false);
-    for (Placed& p : scene) {
+    // What is under layer `i`: the surfaces of its activity, the dim. A window that moves is cut at the
+    // display's edge.
+    auto draw_under = [&](int i) {
+        glDisable(GL_SCISSOR_TEST);
+        if (i == surfaces_at) {
+            draw_host(g_host_below, true);
+            draw_surfaces(false);
+        }
+        if (i == dim_at && dim > 0) draw_color(lay.x, lay.y, lay.w, lay.h, cw, ch, 0, 0, 0, dim);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(lay.x, g_gl.flip_y ? lay.y : ch - lay.y - lay.h, lay.w, lay.h);
+    };
+    for (size_t i = 0; i < scene.size(); i++) {
+        const Placed& p = scene[i];
         Layer* l = p.layer;
-        if (p.dim > 0) draw_color(lay.x, lay.y, lay.w, lay.h, cw, ch, 0, 0, 0, p.dim / 255.0f);
-        if (!l->has_frame) continue;
-        const int px = lay.x + static_cast<int>(p.x * sx + (p.x >= 0 ? 0.5 : -0.5));
-        const int py = lay.y + static_cast<int>(p.y * sy + (p.y >= 0 ? 0.5 : -0.5));
+        draw_under(static_cast<int>(i));
+        if (!l->has_frame || p.alpha <= 0) continue;
+        const int px = lay.x + static_cast<int>(p.m[4] * sx + (p.m[4] >= 0 ? 0.5 : -0.5));
+        const int py = lay.y + static_cast<int>(p.m[5] * sy + (p.m[5] >= 0 ? 0.5 : -0.5));
         if (l->software) {
             std::lock_guard<std::mutex> hold(l->sw_lock);
             if (l->sw_w <= 0) continue;
@@ -837,8 +961,13 @@ void compose_now() {
                 l->sw_dirty = false;
             }
             glBindTexture(GL_TEXTURE_2D, l->sw_tex);
-            draw_tex(px, py, static_cast<int>(l->sw_w * sx + 0.5), static_cast<int>(l->sw_h * sy + 0.5), cw, ch,
-                     true, 1.0f);
+            if (p.still()) {
+                draw_tex(px, py, static_cast<int>(l->sw_w * sx + 0.5), static_cast<int>(l->sw_h * sy + 0.5), cw, ch,
+                         true, 1.0f);
+            } else {
+                draw_moved(p, static_cast<float>(l->sw_w), static_cast<float>(l->sw_h), lay, static_cast<float>(sx),
+                           static_cast<float>(sy), true);
+            }
         } else if (l->pbuffer != EGL_NO_SURFACE) {
             if (!l->tex) l->tex = new_texture();
             glBindTexture(GL_TEXTURE_2D, l->tex);
@@ -846,11 +975,18 @@ void compose_now() {
                 ALOGE("compositor: eglBindTexImage 0x%x", eglGetError());
                 continue;
             }
-            draw_tex(px, py, static_cast<int>(l->pb_w * sx + 0.5), static_cast<int>(l->pb_h * sy + 0.5), cw, ch,
-                     false, 1.0f);
+            if (p.still()) {
+                draw_tex(px, py, static_cast<int>(l->pb_w * sx + 0.5), static_cast<int>(l->pb_h * sy + 0.5), cw, ch,
+                         false, 1.0f);
+            } else {
+                draw_moved(p, static_cast<float>(l->pb_w), static_cast<float>(l->pb_h), lay, static_cast<float>(sx),
+                           static_cast<float>(sy), false);
+            }
             eglReleaseTexImage(d, l->pbuffer, EGL_BACK_BUFFER);
         }
     }
+    draw_under(static_cast<int>(scene.size()));
+    glDisable(GL_SCISSOR_TEST);
     draw_surfaces(true);
     draw_host(g_host_above, false);  // straight alpha 0 or 255: the same premultiplied
     {
@@ -1002,6 +1138,11 @@ EGLSurface createWindowSurface(EGLDisplay display, EGLConfig config, ANativeWind
     a.push_back(EGL_NONE);
     EGLSurface s = eglCreatePbufferSurface(display, config, a.data());
     if (s != EGL_NO_SURFACE) {
+        if (l->kept) {
+            eglDestroySurface(display, l->pbuffer);
+            l->kept = false;
+            l->has_frame = l->software.load();
+        }
         l->pbuffer = s;
         l->pb_w = w;
         l->pb_h = h;
@@ -1025,14 +1166,15 @@ void windowPosted(ANativeWindow* window, EGLSurface surface, long long vsyncNs) 
     request_compose();
 }
 
-void windowSurfaceDestroyed(EGLSurface surface) {
+bool windowSurfaceReleased(EGLSurface surface) {
     std::lock_guard<std::mutex> hold(g_layers_lock);
     for (Layer* l : g_layers) {
         if (l->pbuffer == surface) {
-            l->pbuffer = EGL_NO_SURFACE;
-            l->has_frame = l->software.load();
+            l->kept = true;
+            return true;
         }
     }
+    return false;
 }
 
 }  // namespace winapk::hwui
@@ -1140,20 +1282,31 @@ void JNICALL layers_post_bitmap(JNIEnv*, jclass, jlong h, jlong bitmap) {
     request_compose();
 }
 
-// The scene: layers bottom to top, their (x, y) in the display, the dim before each, the display.
-void JNICALL layers_set_scene(JNIEnv* env, jclass, jlongArray handles, jintArray xy, jintArray dim, jint dw, jint dh,
-                              jboolean clear_below) {
+// The scene: layers bottom to top, each 15 floats as Placed has them, the dim and the layer it is under, the
+// layer the surfaces are under and how they are moved (m, alpha), the display.
+void JNICALL layers_set_scene(JNIEnv* env, jclass, jlongArray handles, jfloatArray at, jint dim_at, jfloat dim,
+                              jint surfaces_at, jfloatArray surfaces_move, jint dw, jint dh, jboolean clear_below) {
     const jsize n = env->GetArrayLength(handles);
     std::vector<jlong> hs(n);
-    std::vector<jint> pos(2 * n), dims(n);
+    std::vector<jfloat> f(15 * n);
     env->GetLongArrayRegion(handles, 0, n, hs.data());
-    env->GetIntArrayRegion(xy, 0, 2 * n, pos.data());
-    env->GetIntArrayRegion(dim, 0, n, dims.data());
+    env->GetFloatArrayRegion(at, 0, 15 * n, f.data());
+    Placed move{nullptr, {}, 1, {0, 0, 1e9f, 1e9f}, {}};
+    jfloat mf[7];
+    env->GetFloatArrayRegion(surfaces_move, 0, 7, mf);
+    std::copy_n(mf, 6, move.m);
+    move.alpha = mf[6];
     std::vector<Placed> scene;
     for (jsize i = 0; i < n; i++) {
         Layer* l = reinterpret_cast<Layer*>(hs[i]);
         l->refs.fetch_add(1);
-        scene.push_back(Placed{l, pos[2 * i], pos[2 * i + 1], dims[i]});
+        Placed p{l, {}, 1, {}, {}};
+        const jfloat* o = &f[15 * i];
+        std::copy_n(o, 6, p.m);
+        p.alpha = o[6];
+        std::copy_n(o + 7, 4, p.clip);
+        std::copy_n(o + 11, 4, p.past);
+        scene.push_back(p);
     }
     {
         std::lock_guard<std::mutex> hold(g_scene_lock);
@@ -1161,6 +1314,10 @@ void JNICALL layers_set_scene(JNIEnv* env, jclass, jlongArray handles, jintArray
         g_display_w = dw;
         g_display_h = dh;
         g_clear_below = clear_below;
+        g_dim_at = dim_at;
+        g_dim = dim;
+        g_surfaces_at = surfaces_at;
+        g_surfaces_move = move;
     }
     for (Placed& p : scene) layer_unref(p.layer);
     request_compose();
@@ -1171,7 +1328,7 @@ const JNINativeMethod kLayersMethods[] = {
     {const_cast<char*>("nResize"), const_cast<char*>("(JII)V"), reinterpret_cast<void*>(layers_resize)},
     {const_cast<char*>("nRelease"), const_cast<char*>("(J)V"), reinterpret_cast<void*>(layers_release)},
     {const_cast<char*>("nPostBitmap"), const_cast<char*>("(JJ)V"), reinterpret_cast<void*>(layers_post_bitmap)},
-    {const_cast<char*>("nSetScene"), const_cast<char*>("([J[I[IIIZ)V"), reinterpret_cast<void*>(layers_set_scene)},
+    {const_cast<char*>("nSetScene"), const_cast<char*>("([J[FIFI[FIIZ)V"), reinterpret_cast<void*>(layers_set_scene)},
 };
 
 }  // namespace
@@ -1201,7 +1358,10 @@ void register_layers(JNIEnv* env) {
 
 extern "C" {
 
-void winapk_hwui_attach(const WinApkHwuiHost* host) { g_host = host; }
+void winapk_hwui_attach(const WinApkHwuiHost* host) {
+    g_host = host;
+    winapk::hwui::g_host_vsync = host->vsync;
+}
 
 void winapk_hwui_recompose(void) {
     if (RenderThread::hasInstance()) request_compose();
@@ -1333,7 +1493,5 @@ void winapk_hwui_display_size(int* w, int* h) {
     *w = g_display_w;
     *h = g_display_h;
 }
-
-void winapk_hwui_refresh_rate(double hz) { winapk::hwui::set_refresh_rate(hz); }
 
 }  // extern "C"

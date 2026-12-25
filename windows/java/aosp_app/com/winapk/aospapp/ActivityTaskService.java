@@ -46,7 +46,7 @@ public final class ActivityTaskService {
         copy.setComponent(new android.content.ComponentName(info.packageName, info.name));
         app.tasks.handler.post(() -> {
             Tasks.Record source = resultTo != null ? app.tasks.find(resultTo) : null;
-            app.tasks.startFrom(info, copy, callingPackage, source, resultWho, requestCode);
+            app.tasks.startFrom(info, copy, callingPackage, source, resultWho, requestCode, options);
         });
         return ActivityManager.START_SUCCESS;
     }

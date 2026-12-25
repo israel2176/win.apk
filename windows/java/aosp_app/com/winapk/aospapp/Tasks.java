@@ -89,6 +89,8 @@ public final class Tasks {
          *  saved state, false from its resume on. A record without it does not survive the process
          *  (handleAppDied). */
         boolean haveState = true;
+        /** The ActivityOptions it was started with, until its launch. */
+        android.app.ActivityOptions options;
         /** The icicle and persistent state as the saved task writes them (SavedTask.marshall), made
          *  once when the activity reports them. */
         byte[] marshalledIcicle;
@@ -378,6 +380,8 @@ public final class Tasks {
         if (inBackground || terminating) return;
         inBackground = true;
         System.err.println("[aosp-app] the task behind (the host's window minimized or the task moved back)");
+        // Nothing of it is on show, a transition neither: what waited for one stops now.
+        stopWaiting();
         Record r = top();
         if (r == null || r.state != State.RESUMED) return;
         r.state = State.STOPPING;
@@ -584,7 +588,8 @@ public final class Tasks {
      *  when it asked for a result (a request code, and not finishing); with
      *  FLAG_ACTIVITY_FORWARD_RESULT the source's own target, which the source then no longer has
      *  (a trampoline passes its caller's request on). */
-    void startFrom(ActivityInfo info, Intent intent, String from, Record source, String resultWho, int requestCode) {
+    void startFrom(ActivityInfo info, Intent intent, String from, Record source, String resultWho, int requestCode,
+                   Bundle options) {
         Record resultTo = null;
         if ((intent.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT) != 0 && source != null) {
             resultTo = source.resultTo;
@@ -599,8 +604,13 @@ public final class Tasks {
             resultWho = null;
             requestCode = -1;
         }
+        mStartOptions = options != null ? android.app.ActivityOptions.fromBundle(options) : null;
         start(info, intent, from, resultTo, resultWho, requestCode);
+        mStartOptions = null;
     }
+
+    /** Of the start being made. */
+    private android.app.ActivityOptions mStartOptions;
 
     /** ActivityStarter.startActivityInner, for the standard launch mode in one task: the record goes
      *  on top; the resumed activity is paused first. */
@@ -676,9 +686,11 @@ public final class Tasks {
             }
         }
         Record r = new Record(info, intent, from, resultTo, resultWho, requestCode);
+        r.options = mStartOptions;
         Record prev = top();
         windowOnStart(r, prev == null);
         task.add(r);
+        if (prev != null) toTop(r);
         if (prev != null && prev.state == State.RESUMED) {
             pendingLaunch = r;
             pause(prev, true);
@@ -727,6 +739,21 @@ public final class Tasks {
             realStart(r);
         }
         persist();
+    }
+
+    /** The transition to `r` is prepared (AppTransition.prepareAppTransition, with the start's options): its
+     *  window shows with it once it has drawn. */
+    private void toTop(Record r) {
+        android.app.ActivityOptions o = r.options;
+        r.options = null;
+        int type = o != null ? o.getAnimationType() : android.app.ActivityOptions.ANIM_NONE;
+        if (!r.launched && (r.intent.getFlags() & Intent.FLAG_ACTIVITY_NO_ANIMATION) != 0) {
+            type = com.winapk.aospviews.WindowAnimations.ANIM_OFF;
+        }
+        boolean custom = type == android.app.ActivityOptions.ANIM_CUSTOM;
+        com.winapk.aospviews.WindowAnimations.activityResuming(r.token, !occludesParent(r.info), type,
+                custom ? o.getPackageName() : null, custom ? o.getCustomEnterResId() : 0,
+                custom ? o.getCustomExitResId() : 0);
     }
 
     /** ActivityTaskSupervisor.realStartActivityLocked: launch, then resume, in one transaction. */
@@ -852,6 +879,11 @@ public final class Tasks {
     boolean finish(Record r, int resultCode, Intent data) {
         if (r.finishing) return true;
         r.finishing = true;
+        // ActivityRecord.finishIfPossible prepares the close transition of a visible one, before the client's
+        // overridePendingTransition.
+        if (r.state == State.RESUMED && task.size() > 1) {
+            com.winapk.aospviews.WindowAnimations.activityFinishing(r.token);
+        }
         if (r.resultTo != null && r.requestCode >= 0) {
             r.resultTo.results.add(new ResultInfo(r.resultWho, r.requestCode, resultCode, data));
         }
@@ -998,6 +1030,7 @@ public final class Tasks {
             Record next = top();
             stopping.add(r);
             if (next != null) {
+                toTop(next);
                 resume(next);
             } else {
                 // The task's last activity: nothing will be idle to wait for; what is finishing goes.
@@ -1010,9 +1043,19 @@ public final class Tasks {
      *  finishing, is destroyed). */
     void idle(IBinder token) {
         Record r = find(token);
-        if (r == null || r != top() || shuttingDown) return;
+        if (r == null || r != top() || shuttingDown || stopping.isEmpty()) return;
+        // processStoppingAndFinishingActivities: not one that is still being animated.
+        com.winapk.aospviews.WindowAnimations.whenSettled(() -> handler.post(this::stopWaiting));
+    }
+
+    private void stopWaiting() {
+        Record top = top();
+        // What came to the top meanwhile has its own idle to wait for.
+        if (shuttingDown || top == null || !inBackground && top.state != State.RESUMED) return;
         for (Record s : new ArrayList<>(stopping)) {
-            if (s.finishing) {
+            if (s == top) {
+                stopping.remove(s);
+            } else if (s.finishing) {
                 destroy(s);
             } else if (s.state == State.PAUSED) {
                 s.state = State.STOPPING;
@@ -1049,6 +1092,7 @@ public final class Tasks {
         r.state = State.DESTROYED;
         task.remove(r);
         stopping.remove(r);
+        com.winapk.aospviews.WindowAnimations.activityDestroyed(r.token);
         persist();
         if (!task.isEmpty()) return;
         if (terminating) {

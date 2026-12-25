@@ -43,15 +43,21 @@ final class HwuiLayers {
         nPostBitmap(layer, frame.getNativeInstance());
     }
 
-    /** The layers bottom to top, each at (x, y) in the display with the dim (0..255) before it. */
-    static void setScene(long[] layers, int[] xy, int[] dim, int displayWidth, int displayHeight, boolean clearBelow) {
-        nSetScene(layers, xy, dim, displayWidth, displayHeight, clearBelow);
+    /** The layers bottom to top, 15 floats each: its pixels to the display's (a, b, c, d, tx, ty: x' = a x +
+     *  c y + tx, y' = b x + d y + ty), its alpha, the rectangle of it that is drawn, and how far its edges are
+     *  drawn on past that (left, top, right, bottom). Black of alpha `dim` over what is under layer
+     *  `dimAt`; the SurfaceViews' frames that go under the windows under layer `surfacesAt`, moved in the display
+     *  as `surfacesMove` (a, b, c, d, tx, ty, alpha). */
+    static void setScene(long[] layers, float[] at, int dimAt, float dim, int surfacesAt, float[] surfacesMove,
+            int displayWidth, int displayHeight, boolean clearBelow) {
+        nSetScene(layers, at, dimAt, dim, surfacesAt, surfacesMove, displayWidth, displayHeight, clearBelow);
     }
 
     private static native long nCreate(int width, int height);
     private static native void nResize(long layer, int width, int height);
     private static native void nRelease(long layer);
     private static native void nPostBitmap(long layer, long bitmap);
-    private static native void nSetScene(long[] layers, int[] xy, int[] dim, int displayWidth, int displayHeight,
+    private static native void nSetScene(long[] layers, float[] at, int dimAt, float dim, int surfacesAt,
+                                         float[] surfacesMove, int displayWidth, int displayHeight,
                                          boolean clearBelow);
 }

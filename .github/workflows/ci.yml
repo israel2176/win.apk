@@ -296,11 +296,12 @@ jobs:
         with:
           path: thirdparty/aosp-gfx
           key: aosp-gfx-${{ hashFiles('windows/test/aospgfx/fetch.sh') }}
-      # AOSP 14's sources of the graphics DLL (windows/hwui_build/fetch.sh, ~700 MB unpacked).
+      # AOSP 14's sources of the graphics DLL (windows/hwui_build/fetch.sh, ~700 MB unpacked),
+      # kept as patch_src.py left them: an edit of its changed would be made on top of the old one.
       - uses: actions/cache@v6
         with:
           path: thirdparty/aosp-hwui/src
-          key: aosp-hwui-src-${{ hashFiles('windows/hwui_build/fetch.sh') }}
+          key: aosp-hwui-src-${{ hashFiles('windows/hwui_build/fetch.sh', 'windows/hwui_build/patch_src.py') }}
       - name: Build the graphics DLL (AOSP 14's HWUI, Skia with Ganesh GL; windows/hwui_build)
         run: |
           ccache -z
@@ -532,6 +533,8 @@ jobs:
         run: ./build/winapk-machine-load-test.exe
       - name: Run the swap pacing test (a native game's swaps at the display's rate, a slow one never held)
         run: ./build/winapk-swap-pacing-test.exe
+      - name: Run the vsync clock test (frames on the monitor's vblanks, at its rate)
+        run: ./build/winapk-vsync-clock-test.exe
       - name: Run the AChoreographer test (callbacks from the looper on the vsync grid, the refresh rate told after registering)
         run: ./build/winapk-choreographer-test.exe
       - name: Run the GL turn test (an app's GL threads take turns on their display, each with its own context's state)
@@ -1036,6 +1039,15 @@ jobs:
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/volume-test windows/test/java/android/media/AudioManagerVolumeTest.java
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/volume-test)" android.media.AudioManagerVolumeTest
+      - name: Run the input batching test
+        run: |
+          # A window's moves batched until the frame and a finger's position resampled to it, as Android's
+          # libinput does (com.winapk.aospviews.InputConsumer), on a plain JVM (#149).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(for j in aosp-app aosp-views aosp-resources aosp-graphics android-framework macapk-loader; do printf '%s;' "$(cygpath -w "stage/lib/$j.jar")"; done)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/input-consumer-test windows/test/java/com/winapk/aospviews/InputConsumerTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp$(cygpath -w build/input-consumer-test)" com.winapk.aospviews.InputConsumerTest | tee input-consumer-test.log
+          grep -q "ALL PASSED" input-consumer-test.log
       - name: Run the wake locks test
         run: |
           # What Windows is asked for by an app's wake locks and keep-screen-on windows, on a plain JVM (#332).
@@ -1768,6 +1780,12 @@ jobs:
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           windows/test/surfaces/build.sh surfaces
           windows/test/surfaces/run.sh ./stage/bin/winapk-runtime.exe surfaces/surfaces.apk surfaces-run
+      - name: Window animations (windows/test/animations)
+        run: |
+          # An activity opened and closed, a dialog: when the lifecycle calls come, and a frame in the middle.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          windows/test/animations/build.sh animations
+          windows/test/animations/run.sh ./stage/bin/winapk-runtime.exe animations/animations.apk animations-run
       - name: Images in native code (AImageDecoder, AndroidBitmap_compress)
         run: |
           mkdir -p image-decoder
@@ -1810,6 +1828,7 @@ jobs:
             frames-aosp.log
             glthread-run/*.log
             surfaces-run/surfaces.*
+            animations-run/animations.*
             ndklibs-run/*.log
             nogfx.log
             host.log

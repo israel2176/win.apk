@@ -164,7 +164,7 @@ public class MotionEvent extends InputEvent implements Parcelable {
     // values at sample s; the LAST entry is the current sample and everything
     // before it is history (Input.cpp:388, :456). sampleTimes is parallel.
     private PointerCoords[][] samples;
-    private long[] sampleTimes;
+    private long[] sampleTimes;  // in ns
 
     // The single global location offset. offsetLocation/setLocation move only
     // this; transform() rewrites it plus every stored sample.
@@ -246,7 +246,7 @@ public class MotionEvent extends InputEvent implements Parcelable {
         samples = new PointerCoords[1][];
         samples[0] = new PointerCoords[n];
         for (int i = 0; i < n; i++) samples[0][i] = new PointerCoords();
-        sampleTimes = new long[]{ eventTimeMillis };
+        sampleTimes = new long[]{ eventTimeMillis * 1000000L };
     }
 
     // ------------------------------------------------------------------
@@ -623,9 +623,11 @@ public class MotionEvent extends InputEvent implements Parcelable {
     public int  getFlags()            { return flags; }
     public int  getClassification()   { return CLASSIFICATION_NONE; }
     public int  getPointerCount()     { tt("getPointerCount=" + pointerCount); return pointerCount; }
-    public long getEventTime()        { return sampleTimes[sampleTimes.length - 1]; }
+    public long getEventTime()        { return getEventTimeNanos() / 1000000L; }
     public long getDownTime()         { return downTime; }
-    public long getEventTimeNanos()   { return getEventTime() * 1000000L; }
+    public long getEventTimeNanos()   { return sampleTimes[sampleTimes.length - 1]; }
+    /** The current sample's time to the ns, as the input reader stamps it (obtain takes ms). */
+    public void macapkSetEventTimeNanos(long ns) { sampleTimes[sampleTimes.length - 1] = ns; }
     public int  getMetaState()        { return metaState; }
     public int  getButtonState()      { return buttonState; }
     public int  getEdgeFlags()        { return edgeFlags; }
@@ -758,17 +760,13 @@ public class MotionEvent extends InputEvent implements Parcelable {
 
     public long getHistoricalEventTime(int pos) {
         checkHistoryPos(pos);
-        return sampleTimes[pos];
+        return sampleTimes[pos] / 1000000L;
     }
     /** AOSP MotionEvent.getHistoricalEventTimeNanos(int):3262 (API 34): the same
-     *  historical sample time at NANOSECOND resolution. This tree stores sample
-     *  times in milliseconds (sampleTimes, fed from the Cocoa bridge's
-     *  millisecond timestamps), so the nanosecond form is that value scaled --
-     *  exactly what a device reports when its own source clock has millisecond
-     *  granularity. */
+     *  historical sample time at NANOSECOND resolution. */
     public long getHistoricalEventTimeNanos(int pos) {
         checkHistoryPos(pos);
-        return sampleTimes[pos] * 1000000L;
+        return sampleTimes[pos];
     }
     public float getHistoricalX(int pos) { return hist(0, pos, AXIS_X); }
     public float getHistoricalY(int pos) { return hist(0, pos, AXIS_Y); }
@@ -827,6 +825,10 @@ public class MotionEvent extends InputEvent implements Parcelable {
 
     /** AOSP MotionEvent.java:3293. */
     public final void addBatch(long eventTime, PointerCoords[] pointerCoords, int metaState) {
+        macapkAddBatchNanos(eventTime * 1000000L, pointerCoords, metaState);
+    }
+    /** addBatch with the sample's time to the ns (nativeAddBatch's). */
+    public final void macapkAddBatchNanos(long eventTimeNanos, PointerCoords[] pointerCoords, int metaState) {
         if (pointerCoords == null) {
             throw new IllegalArgumentException("pointerCoords array must not be null");
         }
@@ -851,7 +853,7 @@ public class MotionEvent extends InputEvent implements Parcelable {
         System.arraycopy(samples, 0, grown, 0, n);
         System.arraycopy(sampleTimes, 0, grownTimes, 0, n);
         grown[n] = added;
-        grownTimes[n] = eventTime;
+        grownTimes[n] = eventTimeNanos;
         samples = grown;
         sampleTimes = grownTimes;
         this.metaState |= metaState;
@@ -1085,11 +1087,9 @@ public class MotionEvent extends InputEvent implements Parcelable {
     public static final class PointerCoords {
         /** AOSP MotionEvent.PointerCoords.isResampled():4470 (API 34): was this
          *  sample SYNTHESISED by the platform's input resampler rather than
-         *  reported by the digitiser? Mac.apk feeds every sample straight from a
-         *  Cocoa NSEvent (cocoa_bridge.mm) and runs no resampler, so every
-         *  sample is real -- the same answer a device gives with resampling
-         *  disabled. */
-        public boolean isResampled() { return false; }
+         *  reported by the digitiser (com.winapk.aospviews.InputConsumer)? */
+        public boolean isResampled() { return macapkResampled; }
+        public boolean macapkResampled;
 
         private static final int INITIAL_PACKED_AXIS_VALUES = 8;
         // Sparse storage for every axis that does not have a named field. AOSP
@@ -1132,6 +1132,7 @@ public class MotionEvent extends InputEvent implements Parcelable {
             touchMajor = other.touchMajor; touchMinor = other.touchMinor;
             toolMajor = other.toolMajor; toolMinor = other.toolMinor; orientation = other.orientation;
             relativeX = other.relativeX; relativeY = other.relativeY;
+            macapkResampled = other.macapkResampled;
         }
         /** AOSP MotionEvent.java:3933: resets ALL axes to zero. */
         public void clear() {
@@ -1139,6 +1140,7 @@ public class MotionEvent extends InputEvent implements Parcelable {
             x = y = pressure = size = 0f;
             touchMajor = touchMinor = toolMajor = toolMinor = orientation = 0f;
             relativeX = relativeY = 0f;
+            macapkResampled = false;
         }
         public float getAxisValue(int axis) {
             switch (axis) {

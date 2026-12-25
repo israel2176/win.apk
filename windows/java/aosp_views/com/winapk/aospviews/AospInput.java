@@ -25,6 +25,7 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
+import com.macapk.loader.InputSamples;
 import com.macapk.loader.NativeCocoa;
 import com.macapk.loader.TouchDispatcher;
 import com.macapk.loader.view.ViewHost;
@@ -68,6 +69,12 @@ public final class AospInput extends TouchDispatcher {
         main().post(hover ? r : InputTimeout.track(r));
     }
 
+    /** The event's time, to the ns (obtain takes ms): what InputConsumer resamples by. */
+    private static MotionEvent stamped(MotionEvent ev) {
+        InputSamples.setEventTimeNanos(ev, System.nanoTime());
+        return ev;
+    }
+
     private static void real() { TouchDispatcher.noteRealInputFromHostView(); }
 
     // ---- touch ------------------------------------------------------------------------------
@@ -83,7 +90,7 @@ public final class AospInput extends TouchDispatcher {
         if (action == MotionEvent.ACTION_DOWN) mTouchDownTime = now;
         MotionEvent ev = MotionEvent.obtain(mTouchDownTime, now, action, sx, sy, 0);
         ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        post(ev);
+        post(stamped(ev));
     }
 
     @Override public void dispatchHostTouch(int action, int index, int[] ids, float[] xs, float[] ys,
@@ -115,7 +122,7 @@ public final class AospInput extends TouchDispatcher {
         MotionEvent ev = MotionEvent.obtain(mTouchDownTime, now, act, n, props, coords, 0, buttonState, 1f, 1f,
                 0, 0, stylus ? InputDevice.SOURCE_STYLUS | InputDevice.SOURCE_TOUCHSCREEN : InputDevice.SOURCE_TOUCHSCREEN,
                 0);
-        post(ev);
+        post(stamped(ev));
     }
 
     /** Ctrl+wheel, a precision touchpad's pinch: two fingers either side of the center. */

@@ -8,9 +8,8 @@
 // shown API 36): looked up by name and called, a missing one was a call through a null pointer.
 //
 // The vsync is the one Java's Choreographer runs on (NativeDisplayEventReceiver): the display's period
-// from swap_pacing.h (kVsyncPeriodNs, what NativeCocoa.displayHz gives Java), on the frame grid of
-// CLOCK_MONOTONIC (the shim's clock_gettime and System.nanoTime both read QueryPerformanceCounter, and
-// the Java clock ticks on multiples of the period too), so a native frame callback and a Java frame of
+// and phase from vsync_clock.h, on CLOCK_MONOTONIC (the shim's clock_gettime and System.nanoTime both
+// read QueryPerformanceCounter), so a native frame callback and a Java frame of
 // the same vsync see the same frame time. Each choreographer is a timerfd on its thread's ALooper (the
 // shim's: Java's Looper and the native one are one there, looper.cpp), armed for the next grid tick while
 // callbacks are pending; the looper calls back on that thread, which runs what was posted before the
@@ -22,7 +21,7 @@
 // register while holding the lock their callback takes (Swappy's NDKChoreographerThread).
 
 #include "native_choreographer.h"
-#include "swap_pacing.h"
+#include "vsync_clock.h"
 
 #include <algorithm>
 #include <atomic>
@@ -67,6 +66,7 @@ int64_t monotonic_ns() {
 struct FrameData {
     int64_t frame_time_ns = 0;
     int64_t vsync_id = 0;
+    int64_t period_ns = 0;
 };
 
 struct Pending {
@@ -86,6 +86,7 @@ struct Choreographer {
     std::vector<Pending> pending;
     std::vector<std::pair<RefreshRateCallback, void*>> rate_callbacks;
     std::vector<std::pair<RefreshRateCallback, void*>> rate_untold;  // registered, not told the period yet
+    VsyncClock told;  // the rate the others were told
 };
 
 std::atomic<int64_t> g_vsync_id{1};
@@ -96,20 +97,22 @@ Choreographer* choreographer_of(void* p) {
     return c && c->magic == 0x4f524843 ? c : nullptr;
 }
 
-// The next 60 Hz tick after now, on the timerfd (one shot). Caller holds the lock.
+// The display's next vsync after now, on the timerfd (one shot). Caller holds the lock.
 void arm(Choreographer* c, int64_t not_before_ns) {
     static const auto settime =
         shim<int(WINAPK_GUEST_ABI*)(int, int, const GuestItimerspec*, GuestItimerspec*)>("timerfd_settime");
     if (!settime || c->timer_fd < 0) return;
     const int64_t now = monotonic_ns();
-    int64_t due = (now / kVsyncPeriodNs + 1) * kVsyncPeriodNs;
-    if (due < not_before_ns) due = (not_before_ns / kVsyncPeriodNs + 1) * kVsyncPeriodNs;
+    const VsyncClock clock = vsync_clock();
+    const int64_t due = clock.last(std::max(now, not_before_ns)) + clock.period_ns;
     GuestItimerspec spec{};
     spec.value.sec = due / 1000000000LL;
     spec.value.nsec = due % 1000000000LL;
     settime(c->timer_fd, 1 /* TFD_TIMER_ABSTIME */, &spec, nullptr);
     c->armed = true;
 }
+
+void signal_message(Choreographer* c);
 
 // The looper's callback on the choreographer's thread: a tick. Runs what is due, in the order posted.
 int WINAPK_GUEST_ABI on_tick(int fd, int, void* data) {
@@ -118,7 +121,9 @@ int WINAPK_GUEST_ABI on_tick(int fd, int, void* data) {
     if (read) read(fd, &expirations, sizeof(expirations));
     auto* c = static_cast<Choreographer*>(data);
     const int64_t now = monotonic_ns();
-    const int64_t frame_time = now / kVsyncPeriodNs * kVsyncPeriodNs;
+    const VsyncClock clock = vsync_clock();
+    const int64_t frame_time = clock.last(now);
+    bool rate_changed = false;
     std::vector<Pending> run;
     {
         std::lock_guard<std::mutex> hold(c->lock);
@@ -131,8 +136,14 @@ int WINAPK_GUEST_ABI on_tick(int fd, int, void* data) {
             for (const Pending& p : c->pending) next = std::min(next, p.due_ns);
             arm(c, next);
         }
+        if (!clock.same_rate(c->told)) {
+            c->told = clock;
+            c->rate_untold = c->rate_callbacks;
+            rate_changed = !c->rate_untold.empty();
+        }
     }
-    FrameData frame{frame_time, g_vsync_id.fetch_add(1)};
+    if (rate_changed) signal_message(c);
+    FrameData frame{frame_time, g_vsync_id.fetch_add(1), clock.period_ns};
     for (const Pending& p : run) {
         if (p.frame) {
             reinterpret_cast<FrameCallback>(arm64::host_callable(reinterpret_cast<void*>(p.frame)))(frame_time, p.data);
@@ -162,12 +173,13 @@ int WINAPK_GUEST_ABI on_message(int fd, int, void* data) {
         std::lock_guard<std::mutex> hold(c->lock);
         tell.swap(c->rate_untold);
     }
+    const int64_t period = vsync_clock().period_ns;
     for (const auto& r : tell) {
         {
             std::lock_guard<std::mutex> hold(c->lock);  // unregistered meanwhile (or by an earlier callback)
             if (std::find(c->rate_callbacks.begin(), c->rate_callbacks.end(), r) == c->rate_callbacks.end()) continue;
         }
-        reinterpret_cast<RefreshRateCallback>(arm64::host_callable(reinterpret_cast<void*>(r.first)))(kVsyncPeriodNs,
+        reinterpret_cast<RefreshRateCallback>(arm64::host_callable(reinterpret_cast<void*>(r.first)))(period,
                                                                                                     r.second);
     }
     return 1;  // keep watching
@@ -226,8 +238,7 @@ WINAPK_GUEST_ABI void AChoreographer_postFrameCallbackDelayed64(void* ch, void* 
 WINAPK_GUEST_ABI void AChoreographer_postVsyncCallback(void* ch, void* cb, void* data) {
     post(choreographer_of(ch), Pending{monotonic_ns(), nullptr, reinterpret_cast<VsyncCallback>(cb), data});
 }
-// The period never changes: a callback hears it once, from the looper after it registers (Android tells
-// the current rate that way, then each change).
+// A callback hears the period from the looper after it registers, then at each change (a frame notices it).
 WINAPK_GUEST_ABI void AChoreographer_registerRefreshRateCallback(void* ch, void* cb, void* data) {
     Choreographer* c = choreographer_of(ch);
     if (!c || !cb) return;
@@ -264,10 +275,10 @@ WINAPK_GUEST_ABI int64_t AChoreographerFrameCallbackData_getFrameTimelineVsyncId
 // The frame is presented a period after its vsync; the app's work is due before then.
 WINAPK_GUEST_ABI int64_t AChoreographerFrameCallbackData_getFrameTimelineExpectedPresentationTimeNanos(const void* d,
                                                                                                        size_t) {
-    return d ? data_of(d)->frame_time_ns + kVsyncPeriodNs : 0;
+    return d ? data_of(d)->frame_time_ns + data_of(d)->period_ns : 0;
 }
 WINAPK_GUEST_ABI int64_t AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos(const void* d, size_t) {
-    return d ? data_of(d)->frame_time_ns + kVsyncPeriodNs : 0;
+    return d ? data_of(d)->frame_time_ns + data_of(d)->period_ns : 0;
 }
 
 #define WINAPK_CH(fn) {#fn, reinterpret_cast<void*>(&fn)}
