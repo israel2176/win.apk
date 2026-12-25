@@ -2507,6 +2507,8 @@ every such change is listed here:
 - `runtime/java/android/security/keystore/AndroidKeyStoreKeyFactorySpi.java`:
   delegates to the other providers only, instead of recursing into itself
   until the stack overflows. Not Windows-specific.
+- `runtime/java/dalvik/system/VMRuntime.java`, `com/macapk/loader/NativeLinker.java`: `setTargetSdkVersion` also
+  gives the version to native code (`android_get_application_target_sdk_version`), as ART does; `AospApp.start` calls it.
 - `runtime/java/android/os/Build.java`, `dalvik/system/VMRuntime.java`,
   `com/macapk/loader/Boot.java` (`os.arch`), `InstalledSplits.java` and
   `MacApkPackageManager.java`: the device ABI is the host's, so x86_64 on
