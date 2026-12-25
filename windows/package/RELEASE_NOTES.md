@@ -20,6 +20,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - **The mouse pointer** takes the shape the app gives it.
 - **Bluetooth headsets** connected to Windows are seen by apps.
 - **An on-screen keyboard** for an app that needs one, turned on in its App details.
+- **Smoother movement**: apps draw at your monitor's refresh rate, and screens and dialogs open and close with Android's animations.
 
 ### Stability
 - A click on an app's starting window no longer brings up "isn't responding".
@@ -47,6 +48,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - **סמן העכבר** מקבל את הצורה שהאפליקציה קובעת.
 - **אוזניות Bluetooth** שמחוברות ל-Windows מזוהות באפליקציות.
 - **מקלדת על המסך** לאפליקציה שצריכה אותה. מפעילים אותה בפרטי האפליקציה.
+- **תנועה חלקה יותר**: אפליקציות מציירות בקצב הרענון של המסך, ומסכים וחלונות דו-שיח נפתחים ונסגרים עם האנימציות של אנדרואיד.
 
 ### יציבות
 - **לחיצה על חלון הפתיחה** של אפליקציה כבר לא מקפיצה "האפליקציה לא מגיבה".
