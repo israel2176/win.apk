@@ -53,7 +53,7 @@ the existing design; "feature" and "structural" start as an issue.
 | # | Gap | Evidence | Impact | Layer | Kind |
 |---|---|---|---|---|---|
 | 1 | No measurement past the first screen: no conformance number for the shim, JNI, the framework or GLES | Zero stub hits in 102 logs while 483 libc symbols are absent; every gap below was found by reading code or by a user's crash | all | all | structural (section 3) |
-| 2 | (Since done, but for handlers in arm64 libraries: `src/bionic/signal.cpp`, `timers.cpp`.) Signals are recorded, never delivered; timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
+| 2 | (Since done, but for faults in arm64 code: `src/bionic/signal.cpp`, `timers.cpp`.) Signals are recorded, never delivered; timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
 | 3 | `fork`/`vfork`/`clone` fail with ENOSYS; no ptys | `fork` 10 apps, `execvp` 7, `waitpid` 9, `popen` 5, `system` 6; Terminal draws blank; [#117](https://github.com/israel2176/win.apk/issues/117) | 10 | shim | feature |
 | 4 | `swprintf` missing: the stub returns 0, which says "wrote nothing" and leaves the buffer as it was | 18 apps (every statically linked libc++: `std::to_wstring`) | 18, rarely called | shim | fix |
 | 5 | `symlink` fails with EPERM | 11 apps | 11 | shim | feature |

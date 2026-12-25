@@ -486,6 +486,80 @@ EXPORT int arm64_fdsan(void) {
     return ok;
 }
 
+// Handlers in an arm64 library: a signal the thread sends itself runs one at once, with arm64's
+// ucontext_t; one sent while it is blocked, when it is unblocked; one from another thread ends a
+// sleep. A bit for each step that is right.
+struct a64_sigaction { int flags; void* handler; unsigned long mask; void* restorer; };
+struct a64_ucontext {
+    unsigned long flags;
+    void* link;
+    struct { void* sp; int flags; unsigned long size; } stack;
+    unsigned long sigmask;
+    char padding[120];
+    __attribute__((aligned(16))) unsigned long fault_address;
+    unsigned long regs[31], sp, pc, pstate;
+    __attribute__((aligned(16))) unsigned records[4];
+};
+int sigaction(int, const struct a64_sigaction*, struct a64_sigaction*);
+int sigprocmask(int, const unsigned long*, unsigned long*);
+int raise(int);
+int pthread_kill(pthread_t, int);
+pthread_t pthread_self(void);
+int usleep(unsigned);
+void* signal(int, void*);
+static volatile int g_sig_plain, g_sig_info, g_sig_code_ok, g_sig_blocked, g_sig_sp_ok;
+static unsigned long g_sig_sp;
+static void on_plain(int sig) { g_sig_plain += sig; }
+static void on_info(int sig, void* info, struct a64_ucontext* uc) {
+    unsigned long now;
+    g_sig_info += sig == 12 && *(int*)info == 12;
+    g_sig_code_ok = uc->pc >= (unsigned long)&arm64_ctor_ran - 0x100000 &&
+                    uc->pc < (unsigned long)&arm64_ctor_ran + 0x100000 && uc->records[0] == 0x46508001;
+    g_sig_sp_ok = uc->sp <= g_sig_sp && uc->sp > g_sig_sp - 4096 && (unsigned long)&now < uc->sp;
+    sigprocmask(0, 0, &now);
+    g_sig_blocked = (now & 0x800) != 0;
+}
+static volatile int g_sig_slept;
+static void* sig_sleeper(void* started) {
+    *(volatile int*)started = 1;
+    g_sig_slept = usleep(20000000) == -1 && *__errno() == 4;
+    return 0;
+}
+EXPORT int arm64_signal_handlers(void) {
+    int ok = 0;
+    g_sig_plain = g_sig_info = g_sig_code_ok = g_sig_blocked = g_sig_sp_ok = g_sig_slept = 0;  // once an engine
+    signal(10, (void*)on_plain);
+    raise(10);
+    ok |= (g_sig_plain == 10) << 0;
+    struct a64_sigaction act = {4, (void*)on_info, 0, 0};  // SA_SIGINFO
+    sigaction(12, &act, 0);
+    g_sig_sp = (unsigned long)__builtin_frame_address(0);
+    raise(12);
+    ok |= (g_sig_info == 1 && g_sig_code_ok) << 1;
+    ok |= g_sig_sp_ok << 2;
+    unsigned long set = 0x800, now = 0;
+    sigprocmask(0, 0, &now);
+    ok |= (g_sig_blocked && !(now & 0x800)) << 3;
+    sigprocmask(0, &set, 0);
+    raise(12);
+    const int waited = g_sig_info == 1;
+    sigprocmask(1, &set, 0);
+    ok |= (waited && g_sig_info == 2) << 4;
+    volatile int started = 0;
+    pthread_t t;
+    struct a64_sigaction plain = {0, (void*)on_plain, 0, 0};
+    sigaction(10, &plain, 0);
+    pthread_create(&t, 0, sig_sleeper, (void*)&started);
+    while (!started) usleep(1000);
+    usleep(50000);
+    pthread_kill(t, 10);
+    pthread_join(t, 0);
+    ok |= (g_sig_slept && g_sig_plain == 20) << 5;
+    signal(10, 0);
+    signal(12, 0);
+    return ok;
+}
+
 // WebRTC's interface listing on Android (rtc::getifaddrs, ifaddrs_android.cc), as Provision Home's
 // libjingle_peerconnection_so does it (#360): an RTM_GETADDR dump sent over a
 // NETLINK_ROUTE socket and read in 4096-byte reads (with sendto() and recvfrom(), what Bionic's fortified
