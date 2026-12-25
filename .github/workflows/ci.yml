@@ -1186,12 +1186,13 @@ jobs:
           # calls them: org.json, ErrnoException's message, JobWorkItem, MediaFormat, MacAddress,
           # AudioFormat, ScanRecord, ExifInterface reading and saving a JPEG, OsConstants' fields; and a
           # file whose descriptor native code was given deletes once its stream is closed. In
-          # winapk-runtime (--java-test): Os's natives.
+          # winapk-runtime (--java-test): Os's natives. aosp-resources.jar, after the framework: libcore's
+          # Linux, which ErrnoException's message asks for the error's text.
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/macapk-loader.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/data-classes-test windows/test/java/com/macapk/loader/DataClassesTest.java
           MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
-            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/data-classes-test)" \
+            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-resources.jar);$(cygpath -w build/data-classes-test)" \
             com.macapk.loader.DataClassesTest "$(cygpath -w "$RUNNER_TEMP/data-classes")" | tee data-classes-test.log
           grep -q "ALL PASSED" data-classes-test.log
       - name: Run the PBE providers test
@@ -1428,11 +1429,15 @@ jobs:
       - name: Run the scan record test
         run: |
           # android.bluetooth.le.ScanRecord's parser over the advertising bytes
-          # the LE scan delivers, and ScanFilter over the result.
+          # the LE scan delivers, and ScanFilter over the result. In winapk-runtime (--java-test):
+          # AOSP's parser logs a malformed record, and the log is the host's.
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/scan-test windows/test/java/ScanRecordTest.java
-          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/scan-test)" ScanRecordTest
+          MACAPK_LOG_LEVEL=7 ./stage/bin/winapk-runtime.exe --data "$(cygpath -w "$PWD/jtdata")" \
+            --java-test "$(cygpath -w build/java/android-framework.jar);$(cygpath -w build/scan-test)" \
+            ScanRecordTest | tee scan-test.log
+          grep -q "ALL PASSED" scan-test.log
       - name: Run the GATT characteristic test
         run: |
           # BluetoothGattCharacteristic's value by format type as AOSP 14 reads and writes it (integers, SFLOAT,

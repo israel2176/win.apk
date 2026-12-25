@@ -290,6 +290,14 @@ members Win.apk's lacked. Some of what was wrong showed only in the exchange:
 - `ErrnoException`'s message had no error name: `open failed: ENOENT (No such
   file or directory)` on a phone.
 
+libcore's `Os` came with that message (`Libcore.os.strerror`): `Libcore`, `Os`,
+`ForwardingOs` and `BlockGuardOs` are taken whole, over Win.apk's `Linux`. The
+closures of `aosp-graphics.jar` and `aosp-resources.jar` each take a part, and
+which part depends on what the framework lacks, so the first build without
+Win.apk's `ErrnoException` had a `Libcore` with no `BlockGuardOs`. In
+`aosp-app.jar` its calls to `BlockGuard`'s VM policy, which Win.apk's has not
+got, are inert, so `Libcore.os.open` opens a file; before, it did not link.
+
 `OsConstants` stays Win.apk's file and has every constant of AOSP's now, 400
 more, computed from Bionic's headers. A device sets them at run time, so an
 app reads the field, and each missing one was a `NoSuchFieldError`; the 138 it

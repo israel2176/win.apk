@@ -58,11 +58,14 @@ PLATFORM_TAKE+='|IMediaRoute2ProviderServiceCallback)([$].*)?'
 # DATA_TAKE: classes that hold or format data and reach nothing of the host, which Win.apk had written
 # again with members missing (docs/research/core-compat.md, section 5): org.json, whose tokener lacked
 # eight public methods; the media, Bluetooth, MIDI and job records; ErrnoException, whose
-# message lacked the error's name; and what they name.
+# message lacked the error's name; and what they name. libcore's Os with its wrappers, whole, for that
+# message (Libcore.os.strerror): the graphics' and resources' closures each take a part of it, and which
+# part depends on what the framework lacks. Its Linux is Win.apk's (windows/java/aosp_res).
 DATA_TAKE='org/json/.*|android/media/(ExifInterface|ExifInterfaceUtils|AudioFormat|MediaFormat|MediaDescription)|android/media/midi/MidiDeviceInfo'
 DATA_TAKE+='|android/bluetooth/BluetoothClass|android/bluetooth/le/(ScanRecord|BluetoothLeUtils|TransportDiscoveryData|TransportBlock)'
 DATA_TAKE+='|android/system/ErrnoException|android/net/MacAddress|android/net/connectivity/com/android/net/module/util/MacAddressUtils'
 DATA_TAKE+='|android/app/job/JobWorkItem|android/text/BidiFormatter'
+DATA_TAKE+='|libcore/io/(Libcore|Os|ForwardingOs|BlockGuardOs)|dalvik/system/SocketTagger'
 
 PARSED_TAKE='android/os/PatternMatcher|android/content/(IntentFilter|ComponentName)'
 PARSED_TAKE+='|android/content/pm/(PermissionInfo|PermissionGroupInfo|Signature|ActivityInfo|ServiceInfo|ProviderInfo|ApplicationInfo)'

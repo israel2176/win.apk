@@ -138,6 +138,10 @@ public class DataClassesTest {
         try (FileInputStream in = new FileInputStream(plain)) {
             eq("lseek on a stream's descriptor", 8L, Os.lseek(in.getFD(), 0, OsConstants.SEEK_END));
         }
+        // Through libcore's own Os, BlockGuardOs around Win.apk's Linux, as reflection reaches it.
+        java.io.FileDescriptor fd = libcore.io.Libcore.os.open(plain.getPath(), OsConstants.O_RDONLY, 0);
+        eq("Libcore.os.open", true, fd.valid());
+        libcore.io.Libcore.os.close(fd);
         eq("the file deletes once its stream is closed", true, plain.delete());
     }
 

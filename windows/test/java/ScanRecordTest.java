@@ -4,11 +4,11 @@
 // against records as phones and beacons send them, and ScanFilter.matches
 // over the result.
 //
-//   javac -cp "<runtime>/lib/android-framework.jar" -d out windows/test/java/ScanRecordTest.java
-//   java  -cp "<runtime>/lib/android-framework.jar;out" ScanRecordTest
+//   javac -cp "<build>/java/android-framework.jar;<runtime>/lib/aosp-app.jar" -d out windows/test/java/ScanRecordTest.java
+//   <runtime>/bin/winapk-runtime --data <dir> --java-test "<build>/java/android-framework.jar;out" ScanRecordTest
 //
-// Exits 0 when every check passes. Pure parsing: no radio, store or native
-// runtime is needed.
+// Prints ALL PASSED when every check passes. Pure parsing, with no radio or store; the host is
+// there for its log, where AOSP's parser reports a malformed record.
 
 import android.bluetooth.le.ScanFilter;
 import android.bluetooth.le.ScanRecord;
@@ -118,7 +118,7 @@ public final class ScanRecordTest {
         check(new ScanFilter.Builder().setManufacturerData(0x004C, bytes(0x02, 0x15)).build().matches(beaconResult),
                 "filter by manufacturer data");
 
-        System.out.println(failures == 0 ? "OK" : failures + " FAILED");
+        System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
     }
 }
