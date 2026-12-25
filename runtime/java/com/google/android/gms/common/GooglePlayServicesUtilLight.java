@@ -1,65 +1,11 @@
-// com.google.android.gms.common.GooglePlayServicesUtilLight -- the DEVICE ORACLE.
+// com.google.android.gms.common.GooglePlayServicesUtilLight -- whether Google Play services are there, for
+// an app that names this class and bundles no play-services-basement of its own.
 //
-// This is the class play-services-basement uses to answer "what does this device
-// have". Every other availability entry point funnels through it: an app's own
-// GoogleApiAvailabilityLight.isGooglePlayServicesAvailable(Context,int) is an
-// `invokestatic` straight to the method below (measured on Crossy Road's own
-// bundled basement 18.9.0, bytecode offset 19), and GoogleApiAvailability
-// inherits that. So this one class decides the verdict for the whole family.
-//
-// WHY IT IS PARENT-FIRST even though the GMS family is child-first.
-// A class that answers "what does this DEVICE have" is answered by the device;
-// a class that CARRIES THE APP'S DATA stays the app's. Mac.apk is the device.
-// That is not a new rule -- it is the parent-first arm of the decision tree in
-// docs/gms-shadow-classloader-contract_2026-06-21.md, already applied to
-// play.core.assetpacks.* and to gms.tasks.* for Play-Asset-Delivery apps. What
-// is new is recognising the availability oracle as a real implementation of a
-// device question rather than a stand-in for an app type. The admission rule
-// and why it is safe here live in AppClassLoader.PARENT_FIRST_DEVICE_ORACLES.
-//
-// WHY THE VERDICT CANNOT BE FIXED AT THE PackageManager LAYER INSTEAD (measured,
-// 2026-08-01, from the app's own bytecode -- do not re-derive this).
-// The bundled client's own decision tree is:
-//   requiresPlayStore = !isWearableWithoutPlayStore(ctx) && !DeviceProperties.zzd(ctx)
-//                       // zzd = hasSystemFeature("android.hardware.type.embedded"/"...iot")
-//   if requiresPlayStore: getPackageInfo("com.android.vending") -- NameNotFound
-//                         -> log "requires the Google Play Store, but it is
-//                            missing." -> return 9 (SERVICE_INVALID)
-//   then unconditionally: getPackageInfo("com.google.android.gms") -- NameNotFound
-//                         -> return 1 (SERVICE_MISSING)
-//                         else GoogleSignatureVerifier.zza(pkgInfo, true), which
-//                         does Arrays.equals() of the package's signing
-//                         certificate against Google's own DER bytes embedded in
-//                         com.google.android.gms.common.zzn -> our cert is not
-//                         Google's -> return 9.
-// So NO answer PackageManager can give yields SUCCESS unless we present Google's
-// own signing certificate for a package that does not exist. That is forging
-// someone else's signing identity and spoofing a Play-certified device, which
-// CLAUDE.md puts explicitly out of scope. Claiming a store-less device class
-// (wearable/IoT) does not help either: it only skips the STORE check, and the
-// GMS check below it is unconditional, so the best case is 1 instead of 9 -- and
-// Firebase hard-fails identically on every non-zero verdict
-// (firebase-cpp-sdk ConnectionResultToAvailability maps only 0 to available).
-// Answering here, from the provider that actually exists, is the only route that
-// does not require a lie.
-//
-// EVERY MEMBER IS public ON PURPOSE. An app's own GooglePlayServicesUtil
-// (play-services-base) EXTENDS this class, so after the parent-first move an
-// app-loaded subclass sits over this parent-loaded superclass. JVMS SE21 5.4.4:
-// a public member is accessible, while a package-private one requires the same
-// RUN-TIME package -- and a run-time package is (name, defining loader), which a
-// different loader never matches. Declaring everything public is a legal
-// widening of basement's surface and removes the IllegalAccessError hazard that
-// bit us as the BouncyCastle ASN1UniversalType failure (see AppClassLoader).
-//
-// The member list is the measured UNION of this class across the corpus's
-// basement versions. Every descriptor is primitives / java.lang.String /
-// java.util.concurrent.atomic.AtomicBoolean / android.* -- i.e. LOADER-NEUTRAL,
-// which is what makes a single-class parent-first island safe from the
-// loader-constraint LinkageError family (JVMS SE21 5.3.4 imposes constraints on
-// exactly the return type and formal parameter types). Do NOT add a member whose
-// descriptor mentions a com.google.* type; that is precisely the mistake that
-// produced the v1.0.510 "GMS loader-constraint JNI poison" crash.
+// An app that bundles it gets its own copy, as the rest of the GMS family does (AppClassLoader,
+// GMS_CHILD_FIRST_PREFIXES) and as on a phone, whose platform has no such class. That copy asks
+// PackageManager for com.android.vending and com.google.android.gms and compares their certificates with
+// the ones it carries; MacApkPackageManager answers both, with Google services on or off, with Google's
+// certificate (com.macapk.gms.GoogleGmsCertificate), so it reaches SUCCESS by itself (issue #384).
 package com.google.android.gms.common;
 
 import android.app.PendingIntent;
@@ -79,14 +25,10 @@ public class GooglePlayServicesUtilLight {
 
     public static final int GOOGLE_PLAY_SERVICES_VERSION_CODE = PlayServices.VERSION_CODE;
 
-    // Package-private in basement; public here per the access note above. These
-    // are compile-time int constants, so a subclass compiled against basement
-    // inlined them and never reads ours -- declared for surface completeness.
+    // Package-private in basement.
     public static final int GMS_AVAILABILITY_NOTIFICATION_ID  = 10436;
     public static final int GMS_GENERAL_ERROR_NOTIFICATION_ID = 10437;
 
-    // NOT a compile-time constant, so a subclass DOES resolve it against this
-    // class at run time -- it must be public or the subclass gets IllegalAccessError.
     public static final AtomicBoolean sCanceledAvailabilityNotification = new AtomicBoolean();
 
     // GMS internals write these directly.
@@ -113,14 +55,6 @@ public class GooglePlayServicesUtilLight {
 
     // Must stay false: the caller remaps a true here into SERVICE_UPDATING(18),
     // i.e. "ask the user to wait", which would be a lie about a transient state.
-    // Win.apk: the same question with its parameters the other way round. R8 reorders a method's
-    // parameters when that lets it share a prototype, and does so across the app's whole copy of
-    // play-services-basement, so the app's GoogleApiAvailabilityLight calls this class, which is
-    // answered here and not by the app's copy (a device oracle, AppClassLoader), by a descriptor
-    // the library never had. eBay's start met NoSuchMethodError on three threads.
-    public static int isGooglePlayServicesAvailable(int minApkVersion, Context context) {
-        return isGooglePlayServicesAvailable(context, minApkVersion);
-    }
     public static boolean isPlayServicesPossiblyUpdating(Context context, int errorCode) { return false; }
     public static boolean isPlayStorePossiblyUpdating(Context context, int errorCode)    { return false; }
     public static boolean isUninstalledAppPossiblyUpdating(Context context, String pkg)  { return false; }
@@ -192,17 +126,7 @@ public class GooglePlayServicesUtilLight {
      *  GooglePlayServicesUtilLight.uidHasPackageName -> UidVerifier
      *  .uidHasPackageName -> Wrappers.packageManager(ctx).zza(uid, pkg), which
      *  is AppOpsManager.checkPackage(uid, pkg) with SecurityException mapped to
-     *  false and a null app-ops service thrown as an NPE with this message.
-     *
-     *  This used to return false unconditionally. Because this class is a
-     *  PARENT-FIRST device oracle (AppClassLoader.PARENT_FIRST_DEVICE_ORACLES),
-     *  that constant reached every app's OWN bundled SDK, and admission rule
-     *  (2) there -- "our shadow is a REAL implementation of that answer" -- was
-     *  quietly broken by it. The caller that exposed it: an app's in-app
-     *  AppMeasurementService checks its binder caller with exactly this call
-     *  (zzjd.zzO) and threw "Unknown calling package name '<its own
-     *  package>'" at the app itself, so no analytics call was ever answered and
-     *  Temple Run 2 never left its loading screen (v1.0.1635). */
+     *  false and a null app-ops service thrown as an NPE with this message. */
     public static boolean uidHasPackageName(Context context, int uid, String pkg) {
         android.app.AppOpsManager ops =
                 (android.app.AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
