@@ -354,8 +354,8 @@ final class Compositor {
             }
             AospWindows.Win dims = null, leavingDim = null;
             for (AospWindows.Win w : order) {
-                if ((w.attrs.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0 || w.attrs.dimAmount <= 0f) continue;
-                if (!w.shown) continue;
+                if ((w.attrs.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0) continue;
+                if (w.attrs.dimAmount <= 0f || !w.shown) continue;
                 if (isLeaving(w)) leavingDim = w; else dims = w;
             }
             if (dims != null) {

@@ -652,7 +652,8 @@ void draw_moved(const Placed& p, float w, float h, const WinApkHwuiLayout& lay, 
     const float x0 = 2.0f * lay.x / std::max(1, lay.client_w) - 1.0f;
     const float y0 = up * (2.0f * lay.y / std::max(1, lay.client_h) - 1.0f);
     glUseProgram(g_gl.move_prog);
-    glUniform2f(g_gl.move_at, x0 + kx * (p.m[0] * l + p.m[2] * t + p.m[4]), y0 + ky * (p.m[1] * l + p.m[3] * t + p.m[5]));
+    glUniform2f(g_gl.move_at, x0 + kx * (p.m[0] * l + p.m[2] * t + p.m[4]),
+                y0 + ky * (p.m[1] * l + p.m[3] * t + p.m[5]));
     glUniform2f(g_gl.move_ax, kx * p.m[0] * (r - l), ky * p.m[1] * (r - l));
     glUniform2f(g_gl.move_ay, kx * p.m[2] * (b - t), ky * p.m[3] * (b - t));
     glUniform4f(g_gl.move_part, l / w, t / h, r / w, b / h);
