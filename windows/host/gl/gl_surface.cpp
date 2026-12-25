@@ -121,25 +121,43 @@ void argb_from_rgba(const uint32_t* rgba, uint32_t* argb, int W, int H) {
     }
 }
 
+constexpr GLint kHalfFloatOes = 0x8D61;  // OES_texture_half_float's name for it, not ES 3's
+
 // The current draw surface's W x H pixels, glReadPixels' RGBA bytes, bottom row first.
 const std::vector<uint32_t>& read_rgba(int W, int H) {
     thread_local std::vector<uint32_t> rgba;
     rgba.resize(static_cast<size_t>(W) * H);
     // Whatever the app left bound stays its own: the frame is FBO 0, read
     // into client memory (no pixel pack buffer, ES 3 only) with no row padding.
+    // ES 3 has a framebuffer to read of its own, and only that one matters here.
     EGLint version = 2;
     eglQueryContext(eglGetCurrentDisplay(), eglGetCurrentContext(), EGL_CONTEXT_CLIENT_VERSION, &version);
     GLint fbo = 0, align = 4, pbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+    const GLenum target = version >= 3 ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER;
+    glGetIntegerv(version >= 3 ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &fbo);
     glGetIntegerv(GL_PACK_ALIGNMENT, &align);
     if (version >= 3) glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pbo);
-    if (fbo) glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (fbo) glBindFramebuffer(target, 0);
     if (pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     if (align != 4) glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    // A floating-point window's pixels are read as floats alone (EXT_color_buffer_half_float); on the screen they
+    // are what is in 0 to 1.
+    GLint type = GL_UNSIGNED_BYTE;
+    glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &type);
+    if (type == GL_HALF_FLOAT || type == kHalfFloatOes || type == GL_FLOAT) {
+        thread_local std::vector<float> floats;
+        floats.resize(rgba.size() * 4);
+        glReadPixels(0, 0, W, H, GL_RGBA, GL_FLOAT, floats.data());
+        auto* bytes = reinterpret_cast<uint8_t*>(rgba.data());
+        for (size_t i = 0; i < floats.size(); ++i) {
+            bytes[i] = static_cast<uint8_t>(!(floats[i] > 0) ? 0 : floats[i] >= 1 ? 255 : floats[i] * 255 + 0.5f);
+        }
+    } else {
+        glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    }
     if (align != 4) glPixelStorei(GL_PACK_ALIGNMENT, align);
     if (pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(pbo));
-    if (fbo) glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fbo));
+    if (fbo) glBindFramebuffer(target, static_cast<GLuint>(fbo));
     return rgba;
 }
 

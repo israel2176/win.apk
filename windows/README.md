@@ -357,7 +357,7 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `test/java/com/macapk/loader/SessionUpdateTest.java` (CI) | AOSP's update rules (`PackageInstallerBackend.checkUpdate`: the same signer, another refused `UPDATE_INCOMPATIBLE`, a key rotation either way accepted, a downgrade refused `VERSION_DOWNGRADE` with AOSP's message, `GENTLE_UPDATE`); then a session in a child JVM with a stand-in install helper: base APK, config split and dex metadata written, committed, one bundle without the `.dm` handed to the helper, `STATUS_SUCCESS` with its package, the staging removed; declined `STATUS_FAILURE_ABORTED`, failed `STATUS_FAILURE` with the reason, a helper that prints `[helper] exit <code>` and stays up 30 s has its status sent at that line, empty `STATUS_FAILURE_INVALID` without the helper |
 | `test/java/com/macapk/gms/GmsTokensTest.java` (CI) | The Google master token held by the account's owner alone, on a plain JVM with a stand-in for DPAPI: an older install's `gms_state.properties` with the master token and a token in the clear is listed but not readable in an app's process, and the owner's first read moves both into the sealed `tokens.dat` (the public file keeps the account, without them); `masterToken`, `putAccount`, `removeAccount` in the owner, refused in an app; an app's peek, put, invalidate, scoped and app-token requests through `GmsTokenService` with the reasons as `lastError()`, another app's cached ID token and a token minted for another package or certificate refused; the broker's plain accounts table moved into `accounts_ce.dat`, sealed; and a scan that no app-side source reads the master token or the token files |
 | `test/java/com/winapk/tools/AppInstallTest.java` (CI) | `com.winapk.tools.AppInstall` on a made-up `.apkm`: installed as a device leaves it (base.apk, the splits by their installed names, the split's x86_64 library, the `.installed` stamp and the record); then from what the library keeps of it (`<name>.apk` and `<name>.splits\`, hard links) installed again with every split and its library (a library the app made read-only replaced all the same, as Linux removes a file whatever its own mode), the installed APKs still the library's files; a plain APK alone; the install session's checks as PackageInstallerSession makes them (a split alone, a base that requires its splits alone or without a required split type, another app's or version's split, a split twice), each refused with Android's message and the installed app left as it was, a store's bundle with its files named otherwise installed by its manifests' names, and `--set`'s lines |
-| `winapk-gl-test` | ANGLE makes a context, clears a pbuffer and the read-back frame has the right colors (WARP or SwiftShader on CI); the extension list an app's native code is told (`host/gl/guest_gl_extensions.h`) is a subset of ANGLE's in its order, exactly the declared extensions whose every function ANGLE resolves, `GL_CHROMIUM_bind_uniform_location` among them when ANGLE reports it; the configs offered (`host/gl/gl_configs.h`) have no RGBA4444 or RGBA5551 one, and each is given for its ID |
+| `winapk-gl-test` | ANGLE makes a context, clears a pbuffer and the read-back frame has the right colors (WARP or SwiftShader on CI); the extension list an app's native code is told (`host/gl/guest_gl_extensions.h`) is a subset of ANGLE's in its order, exactly the declared extensions whose every function ANGLE resolves, `GL_CHROMIUM_bind_uniform_location` among them when ANGLE reports it; the configs offered (`host/gl/gl_configs.h`) have no RGBA4444 or RGBA5551 one, and each is given for its ID; a copy into an `EGLImage`'s texture (`host/gl/gl_images.h`); an `AHardwareBuffer` written by the CPU and read by GL and the other way, in seven formats (`host/ndk_hardware_buffer.h`); a floating-point surface's frame read back |
 | `winapk-vulkan-test` | Run from `stage/bin` (the Vulkan loader and SwiftShader beside it; CI's runners have no GPU, so SwiftShader): libvulkan as an app's native code calls it (`host/vk/guest_vk.cpp`, System V): the version at most 1.3, the window system's extensions offered and Windows' hidden (and refused), an instance with a debug messenger whose System V callback a submitted message reaches, a device with `VK_KHR_swapchain`, `vkGet*ProcAddr`'s answers, a surface on the runtime's window (size, formats, FIFO), a swapchain whose red and blue frames are presented and shown in those colours, `VK_ERROR_OUT_OF_DATE_KHR` after a resize, and the version `PackageManager` reports |
 | `winapk-jvm-run <jni_guest.so> <classes>` | A real HotSpot JVM loads a guest library through the linker: its `JNI_OnLoad` registers a native through the guest `RegisterNatives`, another native is bound by name through the `NativeMethodBind` hook, both are called from Java and call back through the variadic bridge. Run with the x86_64 and the arm64 build of the library, and again on the staged `android-framework.jar` for libjnigraphics |
 | `test/java/android/net/HostNetworkTest.java` | Run by hand against the built jars (`MACAPK_LOG_LEVEL=7`, no natives): what `ConnectivityManager` makes of the host's default network (`MacApkHostNetwork.fromHost`: the transport for each adapter type, addresses with prefix lengths, DNS servers, no default route, junk in the answer) |
@@ -1262,14 +1262,16 @@ to the Linux plain-JVM tests (`test/aospgfx`, `test/aospviews`,
   `System.nanoTime` reads. There is no CPU path: the window draws nothing with
   GDI, and the runtime stops (`error: AOSP graphics`) when the DLL has no
   compositor. A Direct3D 11 device that fails falls back to WARP.
-- What the host has as pixels is two host layers at the display's size:
-  under the windows (an EGL window surface read back, a SurfaceView's `lockCanvas`, an
-  app's native window below its view, a video frame) and over them
-  (`setZOrderOnTop`, a native window on top). `PixelCopy` of a window reads
+- What the host has is two host layers at the display's size:
+  under the windows (an EGL window surface's frame, as a texture; as pixels an
+  app's native window below its view) and over them
+  (a native window on top). A SurfaceView's own frames (`lockCanvas`, a video) are a layer
+  each at the view's rectangle (`winapk_hwui_surface`, `winapk_hwui_surface_places`), over the first or,
+  `setZOrderOnTop`, over the windows, stretched by the GPU. `PixelCopy` of a window reads
   its layer back (`Readback::copySurfaceInto`); `Bitmap.copy(HARDWARE)` is a
   heap bitmap with the pixels (no AHardwareBuffer); a TextureView draws
   through its own layer. `test/surfaces/build.sh` builds the APK that shows
-  all four, each logging a `SURFACES` line.
+  all four, each logging a `SURFACES` line, and `run.sh` checks them and the frame.
 - An app's own GL (a `GLSurfaceView`, native EGL, a `NativeActivity`, an
   `EGL14` thread) is on an ANGLE display of its own (`host/gl/gl_surface.cpp`),
   not the DLL's: ANGLE has one Direct3D 11 device and immediate context per
@@ -1280,9 +1282,14 @@ to the Linux plain-JVM tests (`test/aospgfx`, `test/aospviews`,
   ANGLE keys as the DLL's, and the render thread crashed in `libGLESv2` as an
   EGL14 thread made its surface) all answer that one display, as Android's
   libEGL has one default display per process, and an app's `eglTerminate` of
-  it does not reach ANGLE while another of its APIs holds it. Nothing crosses between the two
-  displays: the app's frames reach the compositor as the host layer's pixels, read back on the
-  app's GL thread at its swap. The host draws nothing on the app's display: the render tick's GL
+  it does not reach ANGLE while another of its APIs holds it. What crosses between the two
+  displays is the app's frames: `host/gl/shared_frames.cpp` copies each one on the GPU, on the app's GL
+  thread at its swap, into one of three pbuffers of the app's display, waits for the copy to be done
+  (a Direct3D 11 share handle has no lock of its own), and the compositor draws from their textures,
+  which it opened on its device (`winapk_hwui_shared_open`), never from one being written: the one on
+  show, and the one before until the GPU has drawn the last frame with it, are not given out. The log says
+  which way it went (`GL: the window surface's 360x800 frames stay on the GPU`, or `are read back`: no
+  share handles, as under Wine). The host draws nothing on the app's display: the render tick's GL
   view (the SurfaceViews' native window) is no GL, a black frame until a producer draws. It was a
   pbuffer of the host's on that display, which a resize remade beside the app's GL threads
   whenever it came between Flutter's destroying its window surface and making the new one; City
@@ -1297,8 +1304,8 @@ to the Linux plain-JVM tests (`test/aospgfx`, `test/aospviews`,
   `winapk-gl-turn-test`, and `winapk-gl-test`'s two GL threads on real ANGLE.
   A `GLSurfaceView` is AOSP's: its renderer runs on its own GLThread, which
   makes an EGL window surface on the view's holder (the host's window surface
-  on the SurfaceView, read back at each swap), as does an app's own copy of
-  it, on EGL10 or EGL14; `test/glthread/` checks both, and a resize, with a loader thread
+  on the SurfaceView, shown at each swap), as does an app's own copy of
+  it, on EGL10 or EGL14; `test/glthread/` checks both, the frame on the screen, and a resize, with a loader thread
   uploading textures on a shared context beside the app's own GL thread.
 - The snapshot (Ctrl+Shift+F12) and the headless frame file
   (`WINAPK_HEADLESS_FRAME`) read the composed frame back on the render thread.
@@ -1731,7 +1738,7 @@ whatever is asked for. The files are for analysis only and are not committed.
 
 What the first pass (89 apps, 2026-11) left open: the NDK's `AMediaCodec`,
 `AMediaFormat` and `AMediaExtractor` (10 apps), `ASensorManager` (10) and
-`AHardwareBuffer` (mostly weak references); the rest of wide-character
+`AHardwareBuffer` (mostly weak references; all three there since); the rest of wide-character
 stdio (`getwc`, in every statically linked libc++ but rarely called) and `<fenv.h>`;
 12 oversize methods in 8 apps the splitter cannot cut (a `synchronized` block from end to
 end: WhatsApp's `DeepLinkActivity.onCreate`; X's `Item$$serializer.deserialize`; two oversize
@@ -3168,15 +3175,14 @@ every such change is listed here:
   object, and Chrome's context wrapper overrides the two the other way round:
   a `StackOverflowError` at its start. `android/view/Display.java`:
   `getDeviceProductInfo()` (null), which Chrome's first activity needs to
-  attach. `com/google/android/gms/common/GooglePlayServicesUtilLight.java`:
-  `isGooglePlayServicesAvailable(int, Context)`, the form R8 leaves when it
-  reorders the parameters across an app's copy of play-services-basement
-  (eBay). `com/macapk/loader/AppClassLoader.java` (`oracleAnswersAppCopy`):
-  that class stands in for the app's own copy only when the copy declares no
-  non-private member ours lacks; an app whose R8 renamed the members gets its
-  own copy, as the rest of the GMS family (Baseus: its
-  GoogleApiAvailabilityLight read the version code as field `a`,
-  `NoSuchFieldError` at start; `GmsDeviceOracleTest`).
+  attach. `com/macapk/loader/AppClassLoader.java`: an app's own
+  `com.google.android.gms.common.GooglePlayServicesUtilLight` is loaded, as the
+  rest of the GMS family. Upstream put its class in the place of the app's, and
+  R8, which renames and reorders the members across an app's whole copy of
+  play-services-basement, broke that at start in eBay (`NoSuchMethodError`) and
+  Baseus (`NoSuchFieldError`). The app's copy reaches the same answer,
+  available, from `MacApkPackageManager`'s packages with Google's certificate
+  (#384, `GmsOwnCopyTest`).
 - `runtime/java/com/macapk/dex/MethodSplitter.java` (`cloneableHandlers`),
   `Translator.java` (`emitHandlerClones`, `labelFor`): a handler copied into
   each part may hold a short forward branch to an instruction of its own
@@ -4677,6 +4683,8 @@ every such change is listed here:
   ask them when an app asks (`hostFeature`). With Windows' Smart Card service stopped (its usual state on a PC
   without a card reader) the NFC answer took 5 s, measured in a clean Windows Sandbox, and every app's start waited
   for it; `host/native_nfc.cpp` also asks `SCardAccessStartedEvent` first and treats a stopped service as no reader.
+- `runtime/java/android/hardware/HardwareBuffer.java`: the AHardwareBuffer native code gets of one
+  (`host/native_hardware_buffer.cpp`), made when it asks, and a Java object of native code's own.
 - `runtime/java/android/view/SurfaceView.java`, `Surface.java`: every `lockCanvas` and `lockHardwareCanvas` gives a
   canvas in its initial state, as AOSP's does (a canvas on the next buffer). It kept the last frame's matrix and clip,
   so an app that scales its canvas once a frame (Pou, #429) shrank out of sight. `FrameworkStubsTest`.
@@ -4747,6 +4755,8 @@ every such change is listed here:
     AOSP's names; `android/os/FileUtils.java`: `convertToModernFd`.
   - `com/macapk/loader/NativeOs.java`: the descriptor number made for a stream's file closes with the stream (left
     open, it kept Windows from deleting the file); `android/os/ParcelFileDescriptor.java`: `detachFd` keeps its number.
+- `runtime/java/com/macapk/loader/Boot.java`: the system fonts are made on a thread of their own beside the manifest and
+  the resources (`docs/research/startup-cds.md`).
 
 ## License
 

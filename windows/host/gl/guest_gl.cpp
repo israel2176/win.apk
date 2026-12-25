@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -46,7 +47,10 @@
 #include "gl/gl_surface.h"
 #include "gl/gl_turn.h"
 #include "gl/guest_gl_extensions.h"
+#include "gl/shared_frames.h"
+#include "guest_remote.h"
 #include "native_window.h"
+#include "ndk_hardware_buffer.h"
 #include "swap_pacing.h"
 
 typedef khronos_int32_t GLclampx;
@@ -88,6 +92,9 @@ struct WindowSurface {
     // presenting swap takes (swap_pacing.h). EGL's default is 1.
     int interval = 1;
     bool unclear = true;  // a new pbuffer, before clear_new
+    // Its frames on the GPU (shared_frames.h), of up to this size; null where they go as pixels.
+    std::shared_ptr<SharedFrames> frames;
+    int frames_w = 0, frames_h = 0;
 };
 
 // The window's size: what the app should draw (eglQuerySurface) and what the
@@ -382,6 +389,29 @@ void wait_ns(int64_t ns) {
     WaitForSingleObject(timer, INFINITE);
 }
 
+// The frame of `surface`'s pbuffer, shown from the GPU; false for one that has to go as pixels.
+bool present_shared(EGLDisplay dpy, EGLSurface surface, WindowSurface& ws, int w, int h) {
+    if (guest_remote_sender()) return false;  // another process's window
+    if (w > ws.frames_w || h > ws.frames_h) {
+        const bool first = ws.frames_w == 0;
+        ws.frames = SharedFrames::create(dpy, ws.real, w, h);
+        ws.frames_w = ws.frames ? ws.frames->width() : w;
+        ws.frames_h = ws.frames ? ws.frames->height() : h;
+        if (first || ws.frames) {
+            std::fprintf(stderr, "[win.apk] GL: the window surface's %dx%d frames %s\n", w, h,
+                         ws.frames ? "stay on the GPU" : "are read back (the GPU does not share them)");
+        }
+        std::lock_guard<std::mutex> hold(g_lock);
+        auto it = g_window_surfaces.find(surface);
+        if (it != g_window_surfaces.end()) {
+            it->second.frames = ws.frames;
+            it->second.frames_w = ws.frames_w;
+            it->second.frames_h = ws.frames_h;
+        }
+    }
+    return ws.frames && ws.frames->present(ws.real, w, h);
+}
+
 WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     WindowSurface ws;
     {
@@ -395,8 +425,9 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf
     if (eglGetCurrentSurface(EGL_DRAW) != ws.real) return EGL_TRUE;
     int w = 0, h = 0;
     live_size(ws, &w, &h);
-    // The readback hands the frame to the CPU for the window's GDI compositor:
-    // glReadPixels, which stalls the GL thread on the GPU->CPU copy. An
+    // The screen's frame stays on the GPU (shared_frames.h). A SurfaceTexture's window queues it on
+    // its stream as pixels, and so does every window where the GPU cannot share it: glReadPixels,
+    // which stalls the GL thread on the GPU->CPU copy. An
     // asynchronous double pixel pack buffer was tried behind an opt-in switch
     // (WINAPK_GL_ASYNC_READBACK) and removed: its one frame of latency left an
     // on-demand renderer's last frame (a Flutter UI that draws a burst, then
@@ -408,15 +439,16 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf
     // it over the views under it); the screen's is the guest layer.
     const bool texture = native_window_is_texture(ws.window);
     const auto t0 = clock::now();
+    const bool shared = !texture && present_shared(dpy, surface, ws, w, h);
     if (texture) {
         gl_read_current_with_alpha(&argb, w, h);
-    } else {
+    } else if (!shared) {
         gl_read_current(&argb, w, h);
     }
     const auto t1 = clock::now();
     if (texture) {
         native_window_texture_frame(ws.window, argb.data(), w, h);
-    } else {
+    } else if (!shared) {
         guest_frame_present(argb.data(), w, h);
     }
     const auto t2 = clock::now();
@@ -424,8 +456,8 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf
     present_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count();
     if (++frames % 120 == 0) {
         std::fprintf(stderr,
-                     "[win.apk] GL: window surface frames %lld: readback %.2f ms present %.2f ms (avg of 120)\n",
-                     frames, read_ns / 120.0 / 1e6, present_ns / 120.0 / 1e6);
+                     "[win.apk] GL: window surface frames %lld: %s %.2f ms present %.2f ms (avg of 120)\n",
+                     frames, shared ? "on the GPU, copy" : "readback", read_ns / 120.0 / 1e6, present_ns / 120.0 / 1e6);
         read_ns = present_ns = 0;
     }
     // The frame is out; the producer waits for its next vsync slot, as a full
@@ -496,17 +528,46 @@ WINAPK_GUEST_ABI EGLint guest_eglDupNativeFenceFDANDROID(EGLDisplay, EGLSyncKHR)
         GlTurn turn(false);                                                                       \
         return fn ? fn args : ret{};                                                              \
     }
-#define WINAPK_EGL_EXT(ret, name, params, args) WINAPK_EGL_EXT_AS(ret, guest_##name, name, params, args)
-WINAPK_EGL_EXT(EGLImageKHR, eglCreateImageKHR,
-               (EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLint* a), (d, c, t, b, a))
-WINAPK_EGL_EXT(EGLBoolean, eglDestroyImageKHR, (EGLDisplay d, EGLImageKHR i), (d, i))
+WINAPK_EGL_EXT_AS(EGLImageKHR, guest_angle_eglCreateImageKHR, eglCreateImageKHR,
+                  (EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLint* a), (d, c, t, b, a))
+WINAPK_EGL_EXT_AS(EGLBoolean, guest_angle_eglDestroyImageKHR, eglDestroyImageKHR, (EGLDisplay d, EGLImageKHR i), (d, i))
 WINAPK_EGL_EXT_AS(EGLSyncKHR, guest_angle_eglCreateSyncKHR, eglCreateSyncKHR, (EGLDisplay d, EGLenum t, const EGLint* a), (d, t, a))
 WINAPK_EGL_EXT_AS(EGLBoolean, guest_angle_eglDestroySyncKHR, eglDestroySyncKHR, (EGLDisplay d, EGLSyncKHR s), (d, s))
 WINAPK_EGL_EXT_AS(EGLint, guest_angle_eglClientWaitSyncKHR, eglClientWaitSyncKHR, (EGLDisplay d, EGLSyncKHR s, EGLint f, EGLTimeKHR t), (d, s, f, t))
 WINAPK_EGL_EXT_AS(EGLint, guest_angle_eglWaitSyncKHR, eglWaitSyncKHR, (EGLDisplay d, EGLSyncKHR s, EGLint f), (d, s, f))
 WINAPK_EGL_EXT_AS(EGLBoolean, guest_angle_eglGetSyncAttribKHR, eglGetSyncAttribKHR, (EGLDisplay d, EGLSyncKHR s, EGLint a, EGLint* v), (d, s, a, v))
-#undef WINAPK_EGL_EXT
 #undef WINAPK_EGL_EXT_AS
+
+// EGL_ANDROID_get_native_client_buffer and EGL_ANDROID_image_native_buffer, which Android requires: an image of an
+// AHardwareBuffer (ndk_hardware_buffer.h). The client buffer is the buffer. What is no buffer is ANGLE's to refuse,
+// with the error EGL has for it.
+WINAPK_GUEST_ABI EGLClientBuffer guest_eglGetNativeClientBufferANDROID(const struct AHardwareBuffer* buffer) {
+    return reinterpret_cast<EGLClientBuffer>(const_cast<struct AHardwareBuffer*>(buffer));
+}
+WINAPK_GUEST_ABI EGLImageKHR guest_eglCreateImageKHR(EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b,
+                                                     const EGLint* a) {
+    if (t == EGL_NATIVE_BUFFER_ANDROID && c == EGL_NO_CONTEXT) {
+        if (const EGLImage image = hardware_buffer_image(d, b)) return image;
+    }
+    return guest_angle_eglCreateImageKHR(d, c, t, b, a);
+}
+WINAPK_GUEST_ABI EGLImage guest_eglCreateImage(EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b,
+                                               const EGLAttrib* a) {
+    if (t == EGL_NATIVE_BUFFER_ANDROID && c == EGL_NO_CONTEXT) {
+        if (const EGLImage image = hardware_buffer_image(d, b)) return image;
+    }
+    return eglCreateImage(d, c, t, b, a);
+}
+WINAPK_GUEST_ABI EGLBoolean guest_eglDestroyImageKHR(EGLDisplay d, EGLImageKHR i) {
+    const EGLBoolean ok = guest_angle_eglDestroyImageKHR(d, i);
+    if (ok) hardware_buffer_image_destroyed(i);
+    return ok;
+}
+WINAPK_GUEST_ABI EGLBoolean guest_eglDestroyImage(EGLDisplay d, EGLImage i) {
+    const EGLBoolean ok = eglDestroyImage(d, i);
+    if (ok) hardware_buffer_image_destroyed(i);
+    return ok;
+}
 
 // EGL_KHR_fence_sync and EGL_KHR_wait_sync, which Android requires of every device and code counts on
 // (Chrome's GL fences call eglCreateSyncKHR(EGL_SYNC_FENCE_KHR) on Android without asking): ANGLE's
@@ -631,14 +692,16 @@ WINAPK_GUEST_ABI const char* guest_eglQueryString(EGLDisplay dpy, EGLint name) {
     if (name != EGL_EXTENSIONS) return s;
     const char* out = guest_extensions_filtered(s);
     if (dpy == EGL_NO_DISPLAY || !out) return out;
-    // A display's: with the fence syncs every Android device has (guest_eglCreateSyncKHR).
+    // A display's: with the fence syncs every Android device has (guest_eglCreateSyncKHR), and its images of an
+    // AHardwareBuffer.
     static std::mutex lock;
-    static std::unordered_map<std::string, std::string> with_fences;
+    static std::unordered_map<std::string, std::string> with_android;
     std::lock_guard<std::mutex> hold(lock);
-    std::string& e = with_fences[out];
+    std::string& e = with_android[out];
     if (e.empty()) {
         e = out;
-        for (const char* add : {"EGL_KHR_fence_sync", "EGL_KHR_wait_sync"}) {
+        for (const char* add : {"EGL_KHR_fence_sync", "EGL_KHR_wait_sync", "EGL_ANDROID_get_native_client_buffer",
+                                "EGL_ANDROID_image_native_buffer"}) {
             if ((" " + e + " ").find(std::string(" ") + add + " ") == std::string::npos) e += e.empty() ? add : std::string(" ") + add;
         }
     }
@@ -707,6 +770,9 @@ const std::unordered_map<std::string, void*>& symbols() {
         WINAPK_GUEST_GL(eglDupNativeFenceFDANDROID),
         WINAPK_GUEST_GL(eglCreateImageKHR),
         WINAPK_GUEST_GL(eglDestroyImageKHR),
+        WINAPK_GUEST_GL(eglCreateImage),
+        WINAPK_GUEST_GL(eglDestroyImage),
+        WINAPK_GUEST_GL(eglGetNativeClientBufferANDROID),
         WINAPK_GUEST_GL(eglCreateSyncKHR),
         WINAPK_GUEST_GL(eglQueryDeviceAttribEXT),
         WINAPK_GUEST_GL(eglQueryDeviceStringEXT),

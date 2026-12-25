@@ -31,6 +31,7 @@
 #include <string>
 #include <cstdarg>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -391,9 +392,37 @@ struct HostLayer {
     int w = 0, h = 0;
     bool dirty = false;
     GLuint tex = 0;  // render thread
+    int shared = 0;  // a Shared's id: its frame, of w x h px, in place of px
 };
 std::mutex g_host_lock;
 HostLayer g_host_below, g_host_above;
+std::map<int, HostLayer> g_surfaces;  // the SurfaceViews' frames, by key
+std::vector<WinApkHwuiPlace> g_surface_places;
+std::vector<GLuint> g_surface_textures;  // of dropped surfaces, for the render thread to delete
+
+// g_host_lock held.
+bool surface_shown() {
+    for (const WinApkHwuiPlace& p : g_surface_places) {
+        if (g_surfaces.count(p.key)) return true;
+    }
+    return false;
+}
+
+// The app's GL frames on the GPU (hwui_host_api.h, winapk_hwui_shared_open): another device's
+// textures, opened here as pbuffers. A queue of buffers as BufferQueue keeps them: the one on show, the
+// one before it until the GPU has drawn its last compose, the newest queued, one being drawn into.
+struct Shared {
+    static constexpr int kMax = 3;
+    int count = 0, w = 0, h = 0;
+    EGLSurface pb[kMax] = {};
+    GLuint tex = 0;
+    int ready = -1, front = -1, retired = -1;
+    int ready_w = 0, ready_h = 0, front_w = 0, front_h = 0;
+    GLuint fence = 0;  // set after the last compose that drew `retired`
+    bool closed = false;
+};
+std::map<int, Shared> g_shared;  // g_host_lock; the GL in it is the render thread's
+int g_shared_next = 1;
 
 const WinApkHwuiHost* g_host = nullptr;
 std::atomic<bool> g_compose_pending{false};
@@ -406,7 +435,7 @@ EGLDisplay g_display = EGL_NO_DISPLAY;
 struct Gl {
     bool ready = false;
     GLuint tex_prog = 0, color_prog = 0;
-    GLint tex_rect = -1, tex_flip = -1, tex_alpha = -1, tex_sampler = -1;
+    GLint tex_rect = -1, tex_flip = -1, tex_alpha = -1, tex_sampler = -1, tex_part = -1, tex_last = -1;
     GLint color_rect = -1, color_value = -1;
     EGLSurface screen = EGL_NO_SURFACE;
     bool interval_set = false;  // eglSwapInterval(0) on the screen surface
@@ -445,9 +474,10 @@ const char* kVs =
     "attribute vec2 corner;\n"
     "uniform vec4 rect;\n"
     "uniform float flip;\n"
+    "uniform vec2 part;\n"
     "varying vec2 uv;\n"
     "void main() {\n"
-    "  uv = vec2(corner.x, mix(corner.y, 1.0 - corner.y, flip));\n"
+    "  uv = vec2(corner.x, mix(corner.y, 1.0 - corner.y, flip)) * part;\n"
     "  gl_Position = vec4(mix(rect.xy, rect.zw, corner), 0.0, 1.0);\n"
     "}\n";
 const char* kTexFs =
@@ -455,7 +485,8 @@ const char* kTexFs =
     "varying vec2 uv;\n"
     "uniform sampler2D sampler;\n"
     "uniform float alpha;\n"
-    "void main() { gl_FragColor = texture2D(sampler, uv) * alpha; }\n";
+    "uniform vec2 last;\n"
+    "void main() { gl_FragColor = texture2D(sampler, min(uv, last)) * alpha; }\n";
 const char* kColorVs =
     "attribute vec2 corner;\n"
     "uniform vec4 rect;\n"
@@ -472,6 +503,8 @@ bool gl_ready() {
     g_gl.tex_flip = glGetUniformLocation(g_gl.tex_prog, "flip");
     g_gl.tex_alpha = glGetUniformLocation(g_gl.tex_prog, "alpha");
     g_gl.tex_sampler = glGetUniformLocation(g_gl.tex_prog, "sampler");
+    g_gl.tex_part = glGetUniformLocation(g_gl.tex_prog, "part");
+    g_gl.tex_last = glGetUniformLocation(g_gl.tex_prog, "last");
     g_gl.color_prog = link(kColorVs, kColorFs);
     g_gl.color_rect = glGetUniformLocation(g_gl.color_prog, "rect");
     g_gl.color_value = glGetUniformLocation(g_gl.color_prog, "color");
@@ -528,8 +561,10 @@ bool ensure_screen(EGLDisplay d, int frame_w, int frame_h) {
 
 // Draws texture `tex` (currently bound) over client pixels [x, x+w) x [y, y+h) (top-left origin)
 // of a client area cw x ch. flip: the texture's first row is the top (CPU pixels); a pbuffer's is
-// the bottom (GL's).
-void draw_tex(int x, int y, int w, int h, int cw, int ch, bool top_first, float alpha) {
+// the bottom (GL's). part_w, part_h: how much of the texture is drawn, from its first corner, and
+// last_u, last_v the last texel's centre in it, past which the filter reads nothing.
+void draw_tex(int x, int y, int w, int h, int cw, int ch, bool top_first, float alpha, float part_w = 1,
+              float part_h = 1, float last_u = 1, float last_v = 1) {
     const float x0 = 2.0f * x / cw - 1.0f, x1 = 2.0f * (x + w) / cw - 1.0f;
     float y0 = 1.0f - 2.0f * (y + h) / ch, y1 = 1.0f - 2.0f * y / ch;
     if (g_gl.flip_y) {
@@ -540,6 +575,8 @@ void draw_tex(int x, int y, int w, int h, int cw, int ch, bool top_first, float 
     glUniform4f(g_gl.tex_rect, x0, y0, x1, y1);
     glUniform1f(g_gl.tex_flip, top_first ? 1.0f : 0.0f);
     glUniform1f(g_gl.tex_alpha, alpha);
+    glUniform2f(g_gl.tex_part, part_w, part_h);
+    glUniform2f(g_gl.tex_last, last_u, last_v);
     glUniform1i(g_gl.tex_sampler, 0);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
@@ -576,6 +613,54 @@ void upload(GLuint* tex, const uint32_t* px, int w, int h, bool bgra) {
     glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, px);
 }
 
+// GL_NV_fence, which ANGLE's Direct3D 11 has in every context (HWUI's is ES 2).
+struct Fences {
+    PFNGLGENFENCESNVPROC gen = reinterpret_cast<PFNGLGENFENCESNVPROC>(eglGetProcAddress("glGenFencesNV"));
+    PFNGLSETFENCENVPROC set = reinterpret_cast<PFNGLSETFENCENVPROC>(eglGetProcAddress("glSetFenceNV"));
+    PFNGLFINISHFENCENVPROC finish = reinterpret_cast<PFNGLFINISHFENCENVPROC>(eglGetProcAddress("glFinishFenceNV"));
+    PFNGLDELETEFENCESNVPROC del = reinterpret_cast<PFNGLDELETEFENCESNVPROC>(eglGetProcAddress("glDeleteFencesNV"));
+};
+const Fences& fences() {
+    static const Fences f;
+    return f;
+}
+
+// The newest queued buffer becomes the one on show. Render thread, its context current; g_host_lock held.
+void shared_latch(Shared& s) {
+    if (s.ready < 0) return;
+    if (s.retired >= 0) {  // two frames back: nearly always long done
+        if (s.fence) fences().finish(s.fence);
+        s.retired = -1;
+    }
+    if (s.front >= 0) {
+        if (!s.fence && fences().gen) fences().gen(1, &s.fence);
+        if (s.fence) fences().set(s.fence, 0x84F2 /*GL_ALL_COMPLETED_NV*/);
+        else glFinish();
+        s.retired = s.front;
+    }
+    s.front = s.ready;
+    s.front_w = s.ready_w;
+    s.front_h = s.ready_h;
+    s.ready = -1;
+}
+
+// Streams whose producer is gone and that no layer shows. Render thread; g_host_lock held.
+void shared_sweep(EGLDisplay d) {
+    for (auto it = g_shared.begin(); it != g_shared.end();) {
+        Shared& s = it->second;
+        if (!s.closed || g_host_below.shared == it->first || g_host_above.shared == it->first) {
+            ++it;
+            continue;
+        }
+        for (EGLSurface pb : s.pb) {
+            if (pb != EGL_NO_SURFACE) eglDestroySurface(d, pb);
+        }
+        if (s.tex) glDeleteTextures(1, &s.tex);
+        if (s.fence && fences().del) fences().del(1, &s.fence);
+        it = g_shared.erase(it);
+    }
+}
+
 void compose_now() {
     g_compose_pending = false;
     RenderThread& rt = RenderThread::getInstance();
@@ -610,7 +695,8 @@ void compose_now() {
         for (const Placed& p : scene) drawn |= p.layer->has_frame.load();
         {
             std::lock_guard<std::mutex> hold(g_host_lock);
-            drawn |= (g_host_below.w > 0 && g_host_below.h > 0) || (g_host_above.w > 0 && g_host_above.h > 0);
+            drawn |= (g_host_below.w > 0 && g_host_below.h > 0) || (g_host_above.w > 0 && g_host_above.h > 0) ||
+                     surface_shown();
         }
         if (!drawn) return;
         shown_once = true;
@@ -677,6 +763,26 @@ void compose_now() {
     auto draw_host = [&](HostLayer& l, bool opaque) {
         std::lock_guard<std::mutex> hold(g_host_lock);
         if (l.w <= 0 || l.h <= 0) return;
+        if (l.shared) {
+            auto it = g_shared.find(l.shared);
+            if (it == g_shared.end()) return;
+            Shared& s = it->second;
+            shared_latch(s);
+            if (s.front < 0) return;
+            if (!s.tex) s.tex = new_texture();
+            glBindTexture(GL_TEXTURE_2D, s.tex);
+            if (!eglBindTexImage(d, s.pb[s.front], EGL_BACK_BUFFER)) {
+                ALOGE("compositor: eglBindTexImage of the app's frame 0x%x", eglGetError());
+                return;
+            }
+            glDisable(GL_BLEND);
+            const float sw = static_cast<float>(s.w), sh = static_cast<float>(s.h);
+            draw_tex(lay.x, lay.y, lay.w, lay.h, cw, ch, false, 1.0f, s.front_w / sw, s.front_h / sh,
+                     (s.front_w - 0.5f) / sw, (s.front_h - 0.5f) / sh);
+            glEnable(GL_BLEND);
+            eglReleaseTexImage(d, s.pb[s.front], EGL_BACK_BUFFER);
+            return;
+        }
         if (l.dirty) {
             upload(&l.tex, l.px.data(), l.w, l.h, true);
             l.dirty = false;
@@ -686,7 +792,37 @@ void compose_now() {
         draw_tex(lay.x, lay.y, lay.w, lay.h, cw, ch, true, 1.0f);
         if (opaque) glEnable(GL_BLEND);
     };
+    // The SurfaceViews' frames, each stretched over its view by the GPU, as SurfaceFlinger does.
+    auto draw_surfaces = [&](bool above) {
+        std::lock_guard<std::mutex> hold(g_host_lock);
+        glDisable(GL_BLEND);
+        for (const WinApkHwuiPlace& p : g_surface_places) {
+            auto it = g_surfaces.find(p.key);
+            if ((p.above != 0) != above || it == g_surfaces.end() || p.w <= 0 || p.h <= 0) continue;
+            HostLayer& l = it->second;
+            if (l.dirty) {
+                upload(&l.tex, l.px.data(), l.w, l.h, true);
+                l.dirty = false;
+            }
+            glBindTexture(GL_TEXTURE_2D, l.tex);
+            // Both edges rounded, so that neighbours stay neighbours; cut at the display's edge.
+            const int x0 = lay.x + static_cast<int>(std::lround(p.x * sx));
+            const int y0 = lay.y + static_cast<int>(std::lround(p.y * sy));
+            const int x1 = lay.x + static_cast<int>(std::lround((p.x + p.w) * sx));
+            const int y1 = lay.y + static_cast<int>(std::lround((p.y + p.h) * sy));
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(lay.x, g_gl.flip_y ? lay.y : ch - lay.y - lay.h, lay.w, lay.h);
+            draw_tex(x0, y0, x1 - x0, y1 - y0, cw, ch, true, 1.0f);
+            glDisable(GL_SCISSOR_TEST);
+        }
+        glEnable(GL_BLEND);
+        if (!g_surface_textures.empty()) {
+            glDeleteTextures(static_cast<GLsizei>(g_surface_textures.size()), g_surface_textures.data());
+            g_surface_textures.clear();
+        }
+    };
     draw_host(g_host_below, true);
+    draw_surfaces(false);
     for (Placed& p : scene) {
         Layer* l = p.layer;
         if (p.dim > 0) draw_color(lay.x, lay.y, lay.w, lay.h, cw, ch, 0, 0, 0, p.dim / 255.0f);
@@ -715,7 +851,12 @@ void compose_now() {
             eglReleaseTexImage(d, l->pbuffer, EGL_BACK_BUFFER);
         }
     }
+    draw_surfaces(true);
     draw_host(g_host_above, false);  // straight alpha 0 or 255: the same premultiplied
+    {
+        std::lock_guard<std::mutex> hold(g_host_lock);
+        shared_sweep(d);
+    }
     glDisableVertexAttribArray(0);
     // The frame as pixels for the host: headless, the frame file; in a window, a snapshot (the box,
     // clipped to the client area).
@@ -1069,6 +1210,7 @@ void winapk_hwui_recompose(void) {
 static void set_host_layer(HostLayer& l, const uint32_t* argb, int w, int h) {
     {
         std::lock_guard<std::mutex> hold(g_host_lock);
+        l.shared = 0;
         if (!argb || w <= 0 || h <= 0) {
             l.w = l.h = 0;
             l.px.clear();
@@ -1084,6 +1226,107 @@ static void set_host_layer(HostLayer& l, const uint32_t* argb, int w, int h) {
 
 void winapk_hwui_host_layer(const uint32_t* argb, int w, int h) { set_host_layer(g_host_below, argb, w, h); }
 void winapk_hwui_host_layer_above(const uint32_t* argb, int w, int h) { set_host_layer(g_host_above, argb, w, h); }
+
+void winapk_hwui_surface(int key, const uint32_t* argb, int w, int h) {
+    std::lock_guard<std::mutex> hold(g_host_lock);
+    if (!argb || w <= 0 || h <= 0) {
+        auto it = g_surfaces.find(key);
+        if (it == g_surfaces.end()) return;
+        if (it->second.tex) g_surface_textures.push_back(it->second.tex);
+        g_surfaces.erase(it);
+        return;
+    }
+    HostLayer& l = g_surfaces[key];
+    l.px.assign(argb, argb + static_cast<size_t>(w) * h);
+    l.w = w;
+    l.h = h;
+    l.dirty = true;
+    if (RenderThread::hasInstance()) request_compose();
+}
+
+void winapk_hwui_surface_places(const WinApkHwuiPlace* places, int count) {
+    std::lock_guard<std::mutex> hold(g_host_lock);
+    const size_t n = places && count > 0 ? static_cast<size_t>(count) : 0;
+    if (n == g_surface_places.size() &&
+        (n == 0 || std::memcmp(places, g_surface_places.data(), n * sizeof(WinApkHwuiPlace)) == 0)) {
+        return;
+    }
+    g_surface_places.assign(places, places + n);
+    if (RenderThread::hasInstance()) request_compose();
+}
+
+int winapk_hwui_shared_open(void* const* handles, int count, int w, int h, int config_id) {
+    if (!handles || count <= 0 || count > Shared::kMax || w <= 0 || h <= 0) return 0;
+    Shared s;
+    s.count = count;
+    s.w = w;
+    s.h = h;
+    const bool ok = RenderThread::getInstance().queue().runSync([&]() -> bool {
+        RenderThread::getInstance().requireGlContext();
+        EGLDisplay d = eglGetCurrentDisplay();
+        const EGLint by_id[] = {EGL_CONFIG_ID, config_id, EGL_NONE};
+        EGLConfig config = nullptr;
+        EGLint n = 0, rgba = 0;
+        if (!eglChooseConfig(d, by_id, &config, 1, &n) || n < 1) return false;
+        eglGetConfigAttrib(d, config, EGL_BIND_TO_TEXTURE_RGBA, &rgba);
+        if (!rgba) return false;
+        const EGLint attribs[] = {EGL_WIDTH, w, EGL_HEIGHT, h, EGL_TEXTURE_FORMAT, EGL_TEXTURE_RGBA,
+                                  EGL_TEXTURE_TARGET, EGL_TEXTURE_2D, EGL_NONE};
+        for (int i = 0; i < count; i++) {
+            s.pb[i] = eglCreatePbufferFromClientBuffer(d, 0x3200 /*EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE*/,
+                                                       handles[i], config, attribs);
+            if (s.pb[i] == EGL_NO_SURFACE) {
+                ALOGE("compositor: the app's frames are not shared (EGL error 0x%x)", eglGetError());
+                for (int k = 0; k < i; k++) eglDestroySurface(d, s.pb[k]);
+                return false;
+            }
+        }
+        return true;
+    });
+    if (!ok) return 0;
+    std::lock_guard<std::mutex> hold(g_host_lock);
+    const int id = g_shared_next++;
+    g_shared[id] = s;
+    return id;
+}
+
+void winapk_hwui_shared_close(int id) {
+    std::lock_guard<std::mutex> hold(g_host_lock);
+    auto it = g_shared.find(id);
+    if (it != g_shared.end()) it->second.closed = true;  // freed by a compose
+}
+
+int winapk_hwui_shared_dequeue(int id) {
+    std::lock_guard<std::mutex> hold(g_host_lock);
+    auto it = g_shared.find(id);
+    if (it == g_shared.end()) return -1;
+    Shared& s = it->second;
+    for (int i = 0; i < s.count; i++) {
+        if (i != s.ready && i != s.front && i != s.retired) return i;
+    }
+    const int i = s.ready;  // never shown: the next frame takes its place
+    s.ready = -1;
+    return i;
+}
+
+void winapk_hwui_shared_queue(int id, int index, int w, int h, int above) {
+    {
+        std::lock_guard<std::mutex> hold(g_host_lock);
+        auto it = g_shared.find(id);
+        if (it == g_shared.end() || index < 0 || index >= it->second.count) return;
+        Shared& s = it->second;
+        s.ready = index;
+        s.ready_w = std::min(w, s.w);
+        s.ready_h = std::min(h, s.h);
+        HostLayer& l = above ? g_host_above : g_host_below;
+        l.shared = id;
+        l.w = s.ready_w;
+        l.h = s.ready_h;
+        l.px.clear();
+        l.dirty = false;
+    }
+    if (RenderThread::hasInstance()) request_compose();
+}
 
 void winapk_hwui_display_size(int* w, int* h) {
     std::lock_guard<std::mutex> hold(g_scene_lock);

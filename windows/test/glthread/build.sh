@@ -37,7 +37,9 @@ mkdir -p "$W/classes" "$W/dex"
     --manifest "$(native "$HERE/AndroidManifest.xml")"
 sources=()
 for f in "$HERE"/src/dev/winapk/glthread/*.java; do sources+=("$(native "$f")"); done
+# core-lambda-stubs.jar: what javac asks of a lambda, which the platform's jar leaves out.
 "${JBIN}javac" -source 8 -target 8 -Xlint:-options -encoding UTF-8 -bootclasspath "$(native "$ANDROID_JAR")" \
+    -cp "$(native "$BT/core-lambda-stubs.jar")" \
     -d "$(native "$W/classes")" "${sources[@]}"
 # d8 and apksigner as jars: their .bat and shell wrappers differ between the SDK's hosts.
 classes=()

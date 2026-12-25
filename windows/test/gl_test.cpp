@@ -13,12 +13,15 @@
 // draws, the other makes its context current, the first draws again without
 // making its own current, as Telegram's welcome screen did beside a second GL
 // view (issue #195: an access violation in StateManager11::updateState); then
-// both draw at once, many times. Each must see its own colour.
+// both draw at once, many times. Each must see its own colour. Between them, textures made from an EGLImage: a
+// copy into one (gl/gl_images.h), and an AHardwareBuffer's, whose pixels the CPU and GL both see
+// (ndk_hardware_buffer.h).
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -26,11 +29,15 @@
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
+#define GL_GLEXT_PROTOTYPES
+#include <GLES2/gl2ext.h>
 
 #include "gl/gl_loader.h"
 #include "gl/gl_surface.h"
 #include "gl/gl_turn.h"
 #include "gl/guest_gl_extensions.h"
+#include "ndk_hardware_buffer.h"
+#include "winapk/guest_abi.h"
 
 namespace {
 
@@ -302,6 +309,170 @@ void check_configs() {
     check("the first has at least RGB565's green", green >= 6, static_cast<unsigned>(green));
 }
 
+// The color of one of the texture's pixels, through a framebuffer of the calling context.
+uint32_t texture_pixel(GLuint texture, int x, int y, bool floats = false) {
+    GLuint fbo = 0;
+    unsigned char p[4] = {};
+    float f[4] = {};
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glReadPixels(x, y, 1, 1, GL_RGBA, floats ? GL_FLOAT : GL_UNSIGNED_BYTE, floats ? static_cast<void*>(f) : p);
+    for (int i = 0; floats && i < 4; ++i) p[i] = static_cast<unsigned char>(f[i] * 255);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 |
+           p[3];
+}
+
+// glCopyTexSubImage2D into a texture made from an EGLImage (gl/gl_images.h), an access violation in ANGLE.
+void check_copy_into_image() {
+    const EGLDisplay dpy = winapk::host::gl_shared_display();
+    GLuint t[2] = {};
+    glGenTextures(2, t);
+    glBindTexture(GL_TEXTURE_2D, t[0]);
+    const std::vector<uint32_t> white(16 * 16, 0xffffffffu);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, white.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    const EGLImage image = eglCreateImage(dpy, eglGetCurrentContext(), EGL_GL_TEXTURE_2D,
+                                          reinterpret_cast<EGLClientBuffer>(static_cast<uintptr_t>(t[0])), nullptr);
+    check("an EGLImage of a texture", image != EGL_NO_IMAGE);
+    glBindTexture(GL_TEXTURE_2D, t[1]);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);  // no part of a copy
+    glScissor(0, 0, 1, 1);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 4, 4, 0, 0, 8, 8);
+    check("glCopyTexSubImage2D into the texture made from it", glGetError() == GL_NO_ERROR);
+    check("  ... leaves the scissor test on", glIsEnabled(GL_SCISSOR_TEST) == GL_TRUE);
+    glDisable(GL_SCISSOR_TEST);
+    const uint32_t in = texture_pixel(t[1], 8, 8), out = texture_pixel(t[1], 2, 2), source = texture_pixel(t[0], 8, 8);
+    check("  ... red inside", in == 0xff0000ffu, in);
+    check("  ... white outside", out == 0xffffffffu, out);
+    check("  ... red in the image's first texture", source == 0xff0000ffu, source);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, -1, 1);
+    check("a size below zero is an error still", glGetError() == GL_INVALID_VALUE);
+    glDeleteTextures(2, t);
+    eglDestroyImage(dpy, image);
+}
+
+// An AHardwareBuffer (ndk_hardware_buffer.h): the CPU's pixels in GL, and GL's in the CPU's memory.
+template <typename R, typename... A> auto guest_function(const char* name) {
+    using Fn = R(WINAPK_GUEST_ABI*)(A...);
+    return reinterpret_cast<Fn>(winapk::host::ndk_hardware_buffer_resolve(name));
+}
+void check_hardware_buffer() {
+    using winapk::host::HardwareBufferDesc;
+    const auto allocate = guest_function<int, const HardwareBufferDesc*, void**>("AHardwareBuffer_allocate");
+    const auto supported = guest_function<int, const HardwareBufferDesc*>("AHardwareBuffer_isSupported");
+    const auto describe = guest_function<void, void*, HardwareBufferDesc*>("AHardwareBuffer_describe");
+    const auto lock = guest_function<int, void*, uint64_t, int32_t, void*, void**>("AHardwareBuffer_lock");
+    const auto unlock = guest_function<int, void*, int32_t*>("AHardwareBuffer_unlock");
+    const auto release = guest_function<void, void*>("AHardwareBuffer_release");
+    const EGLDisplay dpy = winapk::host::gl_shared_display();
+    constexpr uint64_t kCpu = 0x33, kGpu = 0x300;
+    const HardwareBufferDesc wrong[] = {
+        {0, 16, 1, 1, kCpu, 0, 0, 0}, {16, 16, 1, 0x99, kCpu, 0, 0, 0}, {16, 16, 1, 1, kCpu, 0, 1, 0},
+        {16, 2, 1, 0x21, kCpu, 0, 0, 0}, {16, 16, 2, 1, kGpu, 0, 0, 0}, {16, 16, 1, 0x30, kCpu | kGpu, 0, 0, 0},
+    };
+    bool refused = true;
+    void* b = nullptr;
+    for (const HardwareBufferDesc& d : wrong) refused = refused && !supported(&d) && allocate(&d, &b) == -22;
+    check("AHardwareBuffer_allocate refuses what it says is not supported", refused && !b);
+
+    const EGLContext context = eglGetCurrentContext();
+    // RGBA8888, RGBX, RGB888, RGB565, half floats, 10-10-10-2, R8
+    for (uint32_t format : {1u, 2u, 3u, 4u, 0x16u, 0x2bu, 0x38u}) {
+        const std::string name = "AHardwareBuffer of format " + std::to_string(format);
+        HardwareBufferDesc d{16, 8, 1, format, kCpu | kGpu, 0, 0, 0}, got{};
+        void* bits = nullptr;
+        const bool made = supported(&d) && allocate(&d, &b) == 0 && b;
+        check(name.c_str(), made);
+        if (!made) continue;
+        describe(b, &got);
+        const size_t bytes = format == 0x16 ? 8 : format == 3 ? 3 : format == 4 ? 2 : format == 0x38 ? 1 : 4;
+        const unsigned char red[8] = {static_cast<unsigned char>(format == 4 ? 0x00 : 0xff), 0xf8, 0, 0xff};
+        const uint16_t half_red[4] = {0x3c00, 0, 0, 0x3c00};
+        const uint32_t red_10 = 0xc00003ffu;
+        unsigned char one[8] = {};
+        std::memcpy(one, format == 0x16 ? static_cast<const void*>(half_red)
+                         : format == 0x2b ? static_cast<const void*>(&red_10) : red, bytes);
+        if (format != 4 && format != 0x16 && format != 0x2b && format != 0x38) one[1] = 0;
+        check("  ... locks", lock(b, 0x30, -1, nullptr, &bits) == 0 && bits && got.stride >= 16);
+        for (size_t i = 0; i < got.stride * d.height; ++i) std::memcpy(static_cast<char*>(bits) + i * bytes, one, bytes);
+        check("  ... unlocks", unlock(b, nullptr) == 0);
+        const EGLImage image = winapk::host::hardware_buffer_image(dpy, b);
+        check("  ... an EGLImage of it, this thread's context as it was",
+              image != EGL_NO_IMAGE && eglGetCurrentContext() == context);
+        GLuint t = 0;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+        const uint32_t p = texture_pixel(t, 3, 3, format == 0x16);
+        check("  ... the CPU's red in GL", p == 0xff0000ffu, p);
+        // Drawn into: black, and the CPU sees it.
+        GLuint fbo = 0;
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &fbo);
+        const bool relocked = lock(b, 0x3, -1, nullptr, &bits) == 0;
+        check("  ... GL's black in the CPU's memory", relocked && *static_cast<unsigned char*>(bits) == 0);
+        unlock(b, nullptr);
+        // Written again: the same texture has it. The image keeps the buffer once the app has let go of it.
+        lock(b, 0x30, -1, nullptr, &bits);
+        for (size_t i = 0; i < got.stride * d.height; ++i) std::memcpy(static_cast<char*>(bits) + i * bytes, one, bytes);
+        unlock(b, nullptr);
+        release(b);
+        const uint32_t again = texture_pixel(t, 3, 3, format == 0x16);
+        check("  ... and red again in GL", again == 0xff0000ffu, again);
+        glDeleteTextures(1, &t);
+        eglDestroyImage(dpy, image);
+        winapk::host::hardware_buffer_image_destroyed(image);
+        check("  ... with no GL error", glGetError() == GL_NO_ERROR);
+    }
+}
+
+// A window's frame in a floating-point config, with another framebuffer bound to read from.
+void check_float_frame() {
+    const EGLDisplay dpy = winapk::host::gl_shared_display();
+    const EGLint attribs[] = {EGL_RED_SIZE, 16, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
+                              EGL_OPENGL_ES3_BIT, 0x3339 /*EGL_COLOR_COMPONENT_TYPE_EXT*/,
+                              0x333B /*EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT*/, EGL_NONE};
+    EGLConfig config = nullptr;
+    EGLint n = 0;
+    if (!eglChooseConfig(dpy, attribs, &config, 1, &n) || n < 1) {
+        std::printf("  (no floating-point config here)\n");
+        return;
+    }
+    const EGLContext was = eglGetCurrentContext();
+    const EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
+    const EGLint ctx_attribs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    const EGLint pb_attribs[] = {EGL_WIDTH, 8, EGL_HEIGHT, 8, EGL_NONE};
+    const EGLContext ctx = eglCreateContext(dpy, config, EGL_NO_CONTEXT, ctx_attribs);
+    const EGLSurface s = eglCreatePbufferSurface(dpy, config, pb_attribs);
+    check("a floating-point surface", eglMakeCurrent(dpy, s, s, ctx) == EGL_TRUE);
+    glClearColor(2.0f, 0.0f, -1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    GLuint fbo = 0;
+    GLint read = 0;
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(0x8CA8 /*GL_READ_FRAMEBUFFER*/, fbo);
+    std::vector<uint32_t> px;
+    winapk::host::gl_read_current(&px, 8, 8);
+    check("  ... its frame is read, clamped to the screen's range", px[0] == 0xffff0000u, px[0]);
+    glGetIntegerv(0x8CAA /*GL_READ_FRAMEBUFFER_BINDING*/, &read);
+    check("  ... with no GL error, the framebuffer to read from as it was",
+          glGetError() == GL_NO_ERROR && read == static_cast<GLint>(fbo));
+    eglMakeCurrent(dpy, surface, surface, was);
+    eglDestroySurface(dpy, s);
+    eglDestroyContext(dpy, ctx);
+}
+
 int main() {
     // Unbuffered: a crash in ANGLE must not take the lines before it along.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -333,6 +504,15 @@ int main() {
 
     std::printf("\nThe configs an app is offered\n");
     check_configs();
+
+    std::printf("\nTextures made from an EGLImage\n");
+    check_copy_into_image();
+
+    std::printf("\nAHardwareBuffer\n");
+    check_hardware_buffer();
+
+    std::printf("\nA floating-point window's frame\n");
+    check_float_frame();
 
     std::printf("\nTwo GL threads on the app's display\n");
     check_two_gl_threads();

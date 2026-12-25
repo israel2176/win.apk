@@ -78,11 +78,21 @@ sockaddr_storage start_server() {
     at.sin_family = AF_INET;
     at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int length = sizeof at;
-    const SOCKET tcp = socket(AF_INET, SOCK_STREAM, 0), udp = socket(AF_INET, SOCK_DGRAM, 0);
-    bind(tcp, reinterpret_cast<sockaddr*>(&at), sizeof at);
-    getsockname(tcp, reinterpret_cast<sockaddr*>(&at), &length);
+    SOCKET tcp = INVALID_SOCKET, udp = INVALID_SOCKET;
+    // A port free for TCP may be taken, or kept by Windows, for UDP: then another.
+    for (int tries = 0; tries < 50; ++tries) {
+        tcp = socket(AF_INET, SOCK_STREAM, 0);
+        udp = socket(AF_INET, SOCK_DGRAM, 0);
+        at.sin_port = 0;
+        bind(tcp, reinterpret_cast<sockaddr*>(&at), sizeof at);
+        getsockname(tcp, reinterpret_cast<sockaddr*>(&at), &length);
+        if (bind(udp, reinterpret_cast<sockaddr*>(&at), sizeof at) == 0) break;
+        closesocket(tcp);
+        closesocket(udp);
+        udp = INVALID_SOCKET;
+    }
+    if (udp == INVALID_SOCKET) check("the test's server", false);
     listen(tcp, 4);
-    if (bind(udp, reinterpret_cast<sockaddr*>(&at), sizeof at) != 0) check("the test's server", false);
     std::thread([udp] {
         for (;;) {
             uint8_t q[2048];

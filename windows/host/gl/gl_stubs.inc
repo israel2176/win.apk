@@ -1317,8 +1317,7 @@ extern "C" void GL_APIENTRY glCopyTexSubImage2D(GLenum target, GLint level, GLin
     using Fn = void(GL_APIENTRY*)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height);
     static const Fn fn = reinterpret_cast<Fn>(winapk::host::gl_proc("glCopyTexSubImage2D", winapk::host::GlLib::Gles));
     if (!fn) return;
-    winapk::host::GlTurn turn(true);
-    fn(target, level, xoffset, yoffset, x, y, width, height);
+    return winapk::host::gl_copy_tex_sub_image_2d(fn, target, level, xoffset, yoffset, x, y, width, height);
 }
 
 extern "C" void GL_APIENTRY glCopyTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height) {
@@ -2301,8 +2300,7 @@ extern "C" void GL_APIENTRY glEGLImageTargetTexture2DOES(GLenum target, GLeglIma
     using Fn = void(GL_APIENTRY*)(GLenum target, GLeglImageOES image);
     static const Fn fn = reinterpret_cast<Fn>(winapk::host::gl_proc("glEGLImageTargetTexture2DOES", winapk::host::GlLib::Gles));
     if (!fn) return;
-    winapk::host::GlTurn turn(true);
-    fn(target, image);
+    return winapk::host::gl_image_target_texture(fn, target, image);
 }
 
 extern "C" void GL_APIENTRY glEGLImageTargetTextureStorageEXT(GLuint texture, GLeglImageOES image, const GLint* attrib_list) {

@@ -50,6 +50,29 @@ __declspec(dllexport) void winapk_hwui_host_layer(const uint32_t* argb, int w, i
 // The same over every window (a setZOrderOnTop surface, a native window on top): 0xAARRGGBB with
 // alpha 0 where nothing is, stretched over the display; NULL drops it.
 __declspec(dllexport) void winapk_hwui_host_layer_above(const uint32_t* argb, int w, int h);
+// A SurfaceView's frame as pixels (0xAARRGGBB, top row first, drawn opaque), at its own size; NULL drops the
+// surface `key`. Copied. Shown where winapk_hwui_surface_places last put it.
+__declspec(dllexport) void winapk_hwui_surface(int key, const uint32_t* argb, int w, int h);
+// Where the surfaces are shown, in the display's px, bottom to top: over the host's layer under the windows,
+// or (`above`) over every window. A surface not named is not shown.
+typedef struct WinApkHwuiPlace {
+    int key, x, y, w, h, above;
+} WinApkHwuiPlace;
+__declspec(dllexport) void winapk_hwui_surface_places(const WinApkHwuiPlace* places, int count);
+// A frame that stays on the GPU, in place of the pixels above. `handles` are the Direct3D share handles
+// of `count` (at most 3) textures of w x h px on another ANGLE display's device (EGL_ANGLE_surface_d3d_texture_2d_
+// share_handle), their first row the bottom one, of the config with EGL_CONFIG_ID config_id: a
+// stream's id, or 0 when this display cannot open them (another adapter, no share handles). Waits for
+// the render thread.
+__declspec(dllexport) int winapk_hwui_shared_open(void* const* handles, int count, int w, int h, int config_id);
+// The producer is gone; a frame on show stays until another replaces it.
+__declspec(dllexport) void winapk_hwui_shared_close(int id);
+// A buffer the compositor neither shows nor still draws from (a queued one not shown yet, when there is
+// no other); -1 for no such stream.
+__declspec(dllexport) int winapk_hwui_shared_dequeue(int id);
+// The bottom left w x h px of buffer `index` are the next frame, its drawing done on the GPU: shown
+// under every window or over every window, opaque, stretched over the display, until the next one or a layer of pixels there.
+__declspec(dllexport) void winapk_hwui_shared_queue(int id, int index, int w, int h, int above);
 // The app's display in px, as the window manager last gave it (0 x 0 before).
 __declspec(dllexport) void winapk_hwui_display_size(int* w, int* h);
 // The display's refresh rate, for the render thread's vsync.

@@ -42,6 +42,7 @@
 #include "guest_remote.h"
 #include "host_url.h"
 #include "machine_load.h"
+#include "../hwui_build/glue/hwui_host_api.h"
 #include "hwui_host.h"
 #include "native_window.h"
 #include "win32_window.h"
@@ -741,12 +742,7 @@ bool is_gl_view(jlong view) {
     std::lock_guard<std::mutex> hold(g_gl_views_lock);
     return g_gl_views.count(view) != 0;
 }
-void clear_composite_gl();
-void JNICALL Cocoa_setContentView(JNIEnv*, jclass, jlong, jlong view) {
-    // A new content view starts without the previous GL view's frame (a GL game must not sit under
-    // the splash it replaced).
-    if (g_content_view.exchange(view) != view) clear_composite_gl();
-}
+void JNICALL Cocoa_setContentView(JNIEnv*, jclass, jlong, jlong view) { g_content_view = view; }
 void JNICALL Cocoa_closeWindow(JNIEnv*, jclass, jlong) {}
 
 // FLAG_SECURE: kept out of screenshots, recording and screen sharing.
@@ -1050,24 +1046,21 @@ bool guest_live() {
 // view's rect (APPLICATION_MEDIA_SUBLAYER), the view tree over it -- seen
 // through the transparent hole SurfaceView.draw punches -- and a
 // setZOrderOnTop surface above the tree. The windows are HWUI's layers on the
-// GPU (hwui_host.h); what the host has as pixels is two layers at the display's
-// size around them: under them the content GL view's frame (when the content is
-// one) and the lockCanvas surfaces (presentSurfaceBitmap) at the rects their
-// SurfaceViews report, over them the setZOrderOnTop surfaces.
+// GPU (hwui_host.h); around them are the host's: under them the content GL
+// view's frame (when the content is one) and the surfaces that come as pixels
+// (presentSurfaceBitmap: lockCanvas, a video) at the rects their SurfaceViews
+// report, over them the setZOrderOnTop surfaces.
 //
 // Without it, a window whose content had become the shared GL view (a
 // SurfaceView joined the tree after setContentView: a camera preview, a video
 // player) dropped every view-tree frame and showed only the GL view's empty
 // pbuffer, and a surface's own frames went nowhere: WhatsApp's "Link a device"
 // screen was solid black, its "link with phone number" button included.
-struct SurfaceLayer {
-    std::vector<uint32_t> px;
-    int w = 0, h = 0;
-};
 std::mutex g_comp_lock;
-std::map<int, SurfaceLayer> g_surface_layers;
-std::vector<uint32_t> g_comp_gl, g_comp_out;
-int g_comp_gl_w = 0, g_comp_gl_h = 0;
+std::set<int> g_surface_keys;  // the surfaces with a frame at the compositor
+// Whether they are shown: not once an app's native window has drawn after them (the same SurfaceView's
+// first lockCanvas frame, say, under its GL).
+std::atomic<bool> g_surfaces_shown{false};
 std::atomic<bool> g_have_surfaces{false};
 
 jclass g_sv_cls = nullptr;
@@ -1104,7 +1097,7 @@ std::vector<LayerPlace> pull_layer_places(JNIEnv* env) {
     if (!g_have_surfaces.load()) return places;
     {
         std::lock_guard<std::mutex> hold(g_comp_lock);
-        for (auto& [key, layer] : g_surface_layers) places.push_back({key, -1, false});
+        for (int key : g_surface_keys) places.push_back({key, -1, false});
     }
     resolve_surface_view_pulls(env);
     for (auto& pl : places) {
@@ -1122,86 +1115,22 @@ std::vector<LayerPlace> pull_layer_places(JNIEnv* env) {
     return places;
 }
 
-// Nearest-sampled copy of src (sw x sh) into the rect (x, y, w, h) of dst.
-void blit_scaled(uint32_t* dst, int dw, int dh, const uint32_t* src, int sw, int sh, int x, int y, int w,
-                 int h) {
-    if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
-    const int y0 = y < 0 ? 0 : y, y1 = (y + h) > dh ? dh : (y + h);
-    const int x0 = x < 0 ? 0 : x, x1 = (x + w) > dw ? dw : (x + w);
-    for (int yy = y0; yy < y1; ++yy) {
-        const uint32_t* srow = src + static_cast<size_t>((yy - y) * sh / h) * sw;
-        uint32_t* drow = dst + static_cast<size_t>(yy) * dw;
-        for (int xx = x0; xx < x1; ++xx) drow[xx] = srow[(xx - x) * sw / w] | 0xff000000u;
-    }
-}
-
-// Builds the two host layers from what is stored, at the display's size (the
-// one the layer rects are given in); nothing before the first windows.
-void compose_and_present(JNIEnv* env) {
-    const std::vector<LayerPlace> places = pull_layer_places(env);
-    std::lock_guard<std::mutex> hold(g_comp_lock);
-    for (const auto& pl : places) {
-        if (pl.packed == 0) g_surface_layers.erase(pl.key);
-    }
-    g_have_surfaces = !g_surface_layers.empty();
-    int W = 0, H = 0;
-    if (!hwui_display_size(&W, &H)) return;
-    g_comp_out.assign(static_cast<size_t>(W) * H, 0xff000000u);
-    uint32_t* out = g_comp_out.data();
-    if (!g_comp_gl.empty() && is_gl_view(g_content_view.load())) {
-        // Both are drawn at the surface size. One from before a resize is
-        // copied as it is (the next tick draws it at the new size), never
-        // stretched to pretend otherwise.
-        blit_scaled(out, W, H, g_comp_gl.data(), g_comp_gl_w, g_comp_gl_h, 0, 0, g_comp_gl_w, g_comp_gl_h);
-    }
-    auto draw_layers = [&](bool on_top) {
-        for (const auto& pl : places) {
-            if (!pl.shown() || pl.on_top != on_top) continue;
-            auto it = g_surface_layers.find(pl.key);
-            if (it == g_surface_layers.end() || it->second.px.empty()) continue;
-            const auto u = static_cast<unsigned long long>(pl.packed);
-            const int x = static_cast<int16_t>((u >> 48) & 0xffff), y = static_cast<int16_t>((u >> 32) & 0xffff);
-            const int w = static_cast<int>((u >> 16) & 0xffff), h = static_cast<int>(u & 0xffff);
-            blit_scaled(out, W, H, it->second.px.data(), it->second.w, it->second.h, x, y, w, h);
+// Tells the compositor where the surfaces are now; those whose SurfaceView is gone are dropped.
+void place_surfaces(JNIEnv* env) {
+    std::vector<WinApkHwuiPlace> shown;
+    for (const LayerPlace& pl : pull_layer_places(env)) {
+        if (pl.packed == 0) {
+            std::lock_guard<std::mutex> hold(g_comp_lock);
+            g_surface_keys.erase(pl.key);
+            g_have_surfaces = !g_surface_keys.empty();
+            hwui_surface(pl.key, nullptr, 0, 0);
         }
-    };
-    draw_layers(false);
-    bool any_above = false;
-    for (const auto& pl : places) any_above |= pl.shown() && pl.on_top && g_surface_layers.count(pl.key);
-    hwui_host_layer(out, W, H);
-    if (any_above) {
-        g_comp_out.assign(static_cast<size_t>(W) * H, 0u);
-        out = g_comp_out.data();
-        draw_layers(true);
-        hwui_host_layer_above(g_comp_out.data(), W, H);
-    } else {
-        hwui_host_layer_above(nullptr, 0, 0);
+        if (!pl.shown()) continue;
+        const auto u = static_cast<unsigned long long>(pl.packed);
+        shown.push_back({pl.key, static_cast<int16_t>((u >> 48) & 0xffff), static_cast<int16_t>((u >> 32) & 0xffff),
+                         static_cast<int>((u >> 16) & 0xffff), static_cast<int>(u & 0xffff), pl.on_top ? 1 : 0});
     }
-}
-
-void clear_composite_gl() {
-    std::lock_guard<std::mutex> hold(g_comp_lock);
-    g_comp_gl.clear();
-    g_comp_gl_w = g_comp_gl_h = 0;
-}
-
-// The content GL view's frame. Alone (no surfaces) it is the layer under the windows as it is; an
-// unchanged frame is not re-composited.
-void composite_gl_frame(JNIEnv* env, const std::vector<uint32_t>& px, int w, int h) {
-    bool alone;
-    {
-        std::lock_guard<std::mutex> hold(g_comp_lock);
-        alone = g_surface_layers.empty();
-        if (!alone && g_comp_gl_w == w && g_comp_gl_h == h && g_comp_gl == px) return;
-        g_comp_gl = px;
-        g_comp_gl_w = w;
-        g_comp_gl_h = h;
-    }
-    if (alone) {
-        present_pixels(px.data(), w, h);
-        return;
-    }
-    compose_and_present(env);
+    hwui_surface_places(shown.data(), static_cast<int>(shown.size()));
 }
 
 void JNICALL Cocoa_presentSurfaceBitmap(JNIEnv* env, jclass, jint key, jintArray argb, jint w, jint h) {
@@ -1210,14 +1139,19 @@ void JNICALL Cocoa_presentSurfaceBitmap(JNIEnv* env, jclass, jint key, jintArray
     if (!px) return;
     {
         std::lock_guard<std::mutex> hold(g_comp_lock);
-        SurfaceLayer& layer = g_surface_layers[key];
-        layer.px.assign(reinterpret_cast<const uint32_t*>(px), reinterpret_cast<const uint32_t*>(px) + static_cast<size_t>(w) * h);
-        layer.w = w;
-        layer.h = h;
+        g_surface_keys.insert(key);
         g_have_surfaces = true;
+        hwui_surface(key, reinterpret_cast<const uint32_t*>(px), w, h);
     }
     env->ReleaseIntArrayElements(argb, px, JNI_ABORT);
-    if (!guest_live()) compose_and_present(env);
+    if (guest_live()) return;
+    if (!g_surfaces_shown.exchange(true)) {
+        // In the place of what an app's native window last drew, under and over the windows.
+        const uint32_t black = 0xff000000u;
+        hwui_host_layer(&black, 1, 1);
+        hwui_host_layer_above(nullptr, 0, 0);
+    }
+    place_surfaces(env);
 }
 
 // One GL view's tick: the renderer's lifecycle and frame, then, when the view is the content and
@@ -1255,7 +1189,7 @@ void gl_tick(JNIEnv* env, jlong view, Renderer& r, jobject callbacks, jmethodID 
     }
     static std::vector<uint32_t> black;
     black.assign(static_cast<size_t>(w) * h, 0xff000000u);
-    composite_gl_frame(env, black, w, h);
+    if (!g_surfaces_shown.load()) present_pixels(black.data(), w, h);
 }
 
 // The first frame another process of the app drew on this window's native window was shown: the
@@ -1402,6 +1336,8 @@ DWORD WINAPI render_thread(void*) {
         guest_remote_publish_size(w, h);
         if (guest_remote_take_first()) note_remote_producer(env);
         if (g_guest_last_ms.load() != 0) pull_guest_layer_z(env);
+        // A surface follows its view between its frames too (a paused video in a list that scrolls).
+        if (g_surfaces_shown.load()) place_surfaces(env);
         std::vector<std::pair<jlong, jobject>> now;
         {
             std::lock_guard<std::mutex> hold(g_renderer_lock);
@@ -1630,9 +1566,10 @@ void phone_size_dp(int* w, int* h) {
     *h = g_phone_h.load();
 }
 
-void guest_frame_present(const uint32_t* argb, int w, int h) {
-    // A child process of the app has no window: its frames go to the window process's.
-    if (guest_remote_sender() && guest_remote_send(argb, w, h)) return;
+namespace {
+
+// A frame of the app's native window: where it goes, and that the other place holds none.
+bool guest_frame_above(int w, int h) {
     if (g_guest_last_ms.exchange(GetTickCount64()) == 0) {
         std::fprintf(stderr, "[win.apk] native window: first frame from the app's native code (%dx%d)\n", w, h);
     }
@@ -1645,15 +1582,24 @@ void guest_frame_present(const uint32_t* argb, int w, int h) {
     static std::atomic<int> last_z{-1};
     const int z = g_guest_layer_z.load() == 1 ? 1 : 0;
     const int was = last_z.exchange(z);
-    if (z == 1) {
-        if (was == 0) hwui_host_layer_above(nullptr, 0, 0);
-        hwui_host_layer(argb, w, h);
-    } else {
-        if (was == 1) hwui_host_layer(nullptr, 0, 0);
-        hwui_host_layer_above(argb, w, h);
-    }
+    if (g_surfaces_shown.exchange(false)) hwui_surface_places(nullptr, 0);
+    if (z == 1 && was == 0) hwui_host_layer_above(nullptr, 0, 0);
+    if (z == 0 && was == 1) hwui_host_layer(nullptr, 0, 0);
+    return z == 0;
 }
 
+}  // namespace
+
+void guest_frame_present(const uint32_t* argb, int w, int h) {
+    // A child process of the app has no window: its frames go to the window process's.
+    if (guest_remote_sender() && guest_remote_send(argb, w, h)) return;
+    if (guest_frame_above(w, h)) hwui_host_layer_above(argb, w, h);
+    else hwui_host_layer(argb, w, h);
+}
+
+void guest_frame_present_shared(int id, int index, int w, int h) {
+    hwui_shared_queue(id, index, w, h, guest_frame_above(w, h));
+}
 
 namespace {
 
