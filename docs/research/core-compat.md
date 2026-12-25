@@ -549,7 +549,7 @@ themselves. By Bionic's suite:
 
 | Suite | Not passing | Mostly |
 |---|---:|---|
-| `stdio`, `stdio_ext` (each test twice, with and without FORTIFY) | 248 | `fmemopen`, `open_memstream`, `funopen`, the wide `scanf` family, `%a` and `%La` digits, `%C`/`%S`, `%m`, the stream's buffer and its close-on-exec flag |
+| `stdio`, `stdio_ext` (each test twice, with and without FORTIFY) | 248 | `fmemopen`, `open_memstream`, `funopen`, the wide `scanf` family, `%a` and `%La` digits, `%C`/`%S`, `%m`, the stream's buffer and its close-on-exec flag (since written, `streams.cpp` and `scanf.cpp`: about 20 of 199 are left, `fork` and a shell to `popen`) |
 | `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `pathconf`, `brk`, `sysconf(_SC_ARG_MAX)` |
 | Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
@@ -586,7 +586,10 @@ tzdata file every Android has) are plain C with the licences the shim already
 carries; built into the shim over its `read`, `write` and `lseek`, they would
 give Android's answers by construction and close most of 286 tests' worth at
 once. That replaces a layer, so it
-is an issue (#388), not a change made here.
+is an issue (#388), not a change made here. (Since: `stdio` is Win.apk's own,
+`streams.cpp`, `scanf.cpp` and the rest of `printf.cpp`, written to Bionic's
+behaviour over the shim's descriptors. `libm` stays the host's: six tests differ,
+each in the last digit.)
 
 ## 9. CtsJniTestCases in Win.apk
 

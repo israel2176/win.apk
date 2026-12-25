@@ -181,7 +181,9 @@ const char* linux_strerror(int e) {
 WINAPK_GUEST_ABI char* g_strerror(int e) { return const_cast<char*>(errno_text(e)); }
 // XSI strerror_r (Bionic's default for C), and the GNU one.
 WINAPK_GUEST_ABI int g_strerror_r(int e, char* buf, size_t n) {
-    const char* m = g_strerror(e);
+    char unknown[64];  // not strerror's own buffer, whose text the caller may hold
+    const char* m = linux_strerror(e);
+    if (!m) std::snprintf(unknown, sizeof unknown, "Unknown error %d", e), m = unknown;
     if (n == 0) return kERANGE;
     g_strlcpy(buf, m, n);
     return std::strlen(m) < n ? 0 : kERANGE;

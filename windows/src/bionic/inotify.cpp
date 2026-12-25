@@ -403,7 +403,7 @@ WINAPK_GUEST_ABI int g_inotify_init1(int flags) {
     if (flags & ~(kONonblock | kOCloexec)) return *guest_errno() = kEINVAL, -1;
     auto i = std::make_shared<Inotify>();
     i->nonblocking = (flags & kONonblock) != 0;
-    return fd_install(i);
+    return fd_close_on_exec(fd_install(i), flags & kOCloexec);
 }
 WINAPK_GUEST_ABI int g_inotify_init() { return g_inotify_init1(0); }
 

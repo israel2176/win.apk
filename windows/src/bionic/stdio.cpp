@@ -1,14 +1,10 @@
-// stdio.cpp -- file descriptors, FILE streams, directories and stat, for guest
-// code.
+// stdio.cpp -- file descriptors, directories and stat, for guest code. FILE is streams.cpp's, over these.
 //
 // Descriptors are the UCRT's own (_wopen and friends), so 0, 1 and 2 are the
 // process's standard streams as on Android. What differs is translated here:
 // Linux's open flags and errno numbers, UTF-8 paths (Windows' native APIs take
 // UTF-16), and the layouts of Bionic's struct stat and struct dirent on
-// x86_64. A guest FILE* is the CRT's FILE*; guest code never looks inside one.
-// The standard streams are also exported the two ways Bionic does: the
-// variables stdin/stdout/stderr (API 23+) and the older __sF array, whose
-// elements stand for the same three streams.
+// x86_64.
 
 #include "bionic_internal.h"
 
@@ -58,37 +54,30 @@ int fail_crt() {
     return -1;
 }
 
-// ---- the standard streams ----------------------------------------------------
-// Bionic's __sF: three FILE structs, 152 bytes each on LP64. Only their
-// addresses matter; they are mapped back to the CRT's streams.
-alignas(16) char g_sF[3 * 152];
-FILE* g_stdin_var = stdin;
-FILE* g_stdout_var = stdout;
-FILE* g_stderr_var = stderr;
-
-FILE* host_file(void* f) {
-    const auto* p = static_cast<const char*>(f);
-    if (p >= g_sF && p < g_sF + sizeof(g_sF)) {
-        const ptrdiff_t i = (p - g_sF) / 152;
-        return i == 0 ? stdin : i == 1 ? stdout : stderr;
-    }
-    return static_cast<FILE*>(f);
-}
-
 // ---- file descriptors -----------------------------------------------------------
 // Linux's open(2) flags (x86_64 values).
 constexpr int kOWrOnly = 01, kORdWr = 02, kOCreat = 0100, kOExcl = 0200, kOTrunc = 01000, kOAppend = 02000,
               kODirectory = 0200000, kOCloexec = 02000000;
 
-int crt_open_flags(int f) {
-    int c = _O_BINARY;
-    c |= (f & kORdWr) ? _O_RDWR : (f & kOWrOnly) ? _O_WRONLY : _O_RDONLY;
-    if (f & kOCreat) c |= _O_CREAT;
-    if (f & kOExcl) c |= _O_EXCL;
-    if (f & kOTrunc) c |= _O_TRUNC;
-    if (f & kOAppend) c |= _O_APPEND;
-    if (f & kOCloexec) c |= _O_NOINHERIT;
-    return c;
+// open(2) of a file: as Linux has it, others may delete or rename it while it is open, which the CRT's own open
+// does not let them.
+int open_shared(const std::wstring& file, int f, unsigned mode) {
+    const bool reads = !(f & kOWrOnly), writes = (f & (kOWrOnly | kORdWr | kOTrunc)) != 0;
+    const DWORD access = (reads ? GENERIC_READ : FILE_READ_ATTRIBUTES) | (writes ? GENERIC_WRITE : 0);
+    const DWORD how = (f & kOCreat) ? (f & kOExcl) ? CREATE_NEW : (f & kOTrunc) ? CREATE_ALWAYS : OPEN_ALWAYS
+                      : (f & kOTrunc) ? TRUNCATE_EXISTING : OPEN_EXISTING;
+    const HANDLE h = CreateFileW(file.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 how, (f & kOCreat) && !(mode & 0200) ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL,
+                                 nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_errno_from_win32(GetLastError());
+        return -1;
+    }
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h),
+                                   (f & (kOWrOnly | kORdWr) ? 0 : _O_RDONLY) | (f & kOAppend ? _O_APPEND : 0));
+    if (fd >= 0) return fd;
+    CloseHandle(h);
+    return fail_crt();
 }
 
 // /dev/urandom and /dev/random: a character device that reads as an endless
@@ -110,6 +99,25 @@ public:
     int64_t write(const void*, size_t n) override { return static_cast<int64_t>(n); }  // entropy is discarded
     short ready(short events) override { return static_cast<short>(events & (1 | 4)); }  // POLLIN | POLLOUT
     unsigned mode() const override { return 0020000; }  // S_IFCHR
+};
+// /dev/zero, which reads as zeros, and /dev/full, the same with no room for a write.
+class ZeroDevice : public FdObject {
+public:
+    explicit ZeroDevice(bool full) : full_(full) {}
+    int64_t read(void* buf, size_t n) override {
+        std::memset(buf, 0, n);
+        return static_cast<int64_t>(n);
+    }
+    int64_t write(const void*, size_t n) override {
+        if (!full_) return static_cast<int64_t>(n);
+        *guest_errno() = kENOSPC;
+        return -1;
+    }
+    short ready(short events) override { return static_cast<short>(events & (1 | 4)); }
+    unsigned mode() const override { return 0020000; }  // S_IFCHR
+
+private:
+    bool full_;
 };
 
 // /proc/self/maps (and /proc/<our pid>/maps): synthesized from the guest
@@ -170,9 +178,10 @@ std::string proc_link_of(const std::wstring& file) {
 // A delete-on-close temporary file holding `content`, as a CRT descriptor
 // positioned at 0; -1 with errno set. `proc_name`, when given, is the /proc
 // file it stands for (proc_file_name), what readlink of its descriptor answers.
-int open_temp_with(const std::string& content, const std::string& proc_name = std::string()) {
+int open_temp_with(const std::string& content, const std::string& proc_name = std::string(),
+                   const std::wstring& where = std::wstring()) {
     wchar_t dir[MAX_PATH + 1], name[MAX_PATH + 1];
-    if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"prc", 0, name)) {
+    if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(where.empty() ? dir : where.c_str(), L"prc", 0, name)) {
         *guest_errno() = 5;  // EIO
         return -1;
     }
@@ -330,6 +339,28 @@ bool is_random_device(const char* path) {
     return path && (std::strcmp(path, "/dev/urandom") == 0 || std::strcmp(path, "/dev/random") == 0);
 }
 
+// The descriptor a path stands for: /proc/self/fd/<n>, /dev/fd/<n>, and /dev/stdin and its two; -1 for others.
+int proc_self_fd(const char* path) {
+    if (path && std::strcmp(path, "/dev/stdin") == 0) return 0;
+    if (path && std::strcmp(path, "/dev/stdout") == 0) return 1;
+    if (path && std::strcmp(path, "/dev/stderr") == 0) return 2;
+    if (path && std::strncmp(path, "/dev/fd/", 8) == 0)
+        return proc_self_fd(("/proc/self" + std::string(path + 4)).c_str());
+    if (!path || std::strncmp(path, "/proc/", 6) != 0) return -1;
+    const char* p = path + 6;
+    if (std::strncmp(p, "self", 4) == 0) p += 4;
+    else while (*p >= '0' && *p <= '9') ++p;
+    if (std::strncmp(p, "/fd/", 4) != 0) return -1;
+    p += 4;
+    if (!*p) return -1;
+    int fd = 0;
+    for (; *p; ++p) {
+        if (*p < '0' || *p > '9') return -1;
+        fd = fd * 10 + (*p - '0');
+    }
+    return fd;
+}
+
 // The host path of what descriptor `fd` has open (a directory, for the *at()
 // calls and fdopendir): Windows knows it from the handle. False with errno set.
 bool fd_host_path(int fd, std::wstring* out) {
@@ -439,10 +470,24 @@ WINAPK_GUEST_ABI int g_mknod(const char* path, unsigned mode, uint64_t) {
 
 // open() is variadic (its mode is the third argument only with O_CREAT), but a
 // variadic int travels in the same register as a fixed one.
-WINAPK_GUEST_ABI int g_open(const char* path, int flags, unsigned mode) {
+WINAPK_GUEST_ABI int g_dup(int fd);
+int open_any(const char* path, int flags, unsigned mode) {
     if (is_random_device(path)) return fd_install(std::make_shared<RandomDevice>());
+    if (path && (std::strcmp(path, "/dev/zero") == 0 || std::strcmp(path, "/dev/full") == 0)) {
+        return fd_install(std::make_shared<ZeroDevice>(path[5] == 'f'));
+    }
     if (is_proc_maps(path)) return open_proc_file(path);
-    const std::wstring w = file_path(path);
+    std::wstring w;
+    if (const int fd = proc_self_fd(path); fd >= 0) {
+        // The file it has open, again; a pipe, a socket or a device has no other name here.
+        const int saved = *guest_errno();
+        if (fd_object(fd) || !fd_host_path(fd, &w)) {
+            *guest_errno() = saved;
+            return g_dup(fd);
+        }
+    } else {
+        w = file_path(path);
+    }
     if (is_fifo_marker(w)) return fifo_open(fifo_key(w), flags);
     // Linux opens a directory read-only without O_DIRECTORY too (O_PATH or
     // plain O_RDONLY, then fstat or fdopendir); _wopen would refuse it.
@@ -467,8 +512,10 @@ WINAPK_GUEST_ABI int g_open(const char* path, int flags, unsigned mode) {
         }
         return _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY);
     }
-    const int fd = _wopen(w.c_str(), crt_open_flags(flags), (mode & 0200) ? (_S_IREAD | _S_IWRITE) : _S_IREAD);
-    return fd < 0 ? fail_crt() : fd;
+    return open_shared(w, flags, mode);
+}
+WINAPK_GUEST_ABI int g_open(const char* path, int flags, unsigned mode) {
+    return fd_close_on_exec(open_any(path, flags, mode), flags & kOCloexec);
 }
 WINAPK_GUEST_ABI int g_open_2(const char* path, int flags) { return g_open(path, flags, 0); }
 WINAPK_GUEST_ABI int g_openat(int dirfd, const char* path, int flags, unsigned mode) {
@@ -509,6 +556,7 @@ WINAPK_GUEST_ABI int g_fdsan_get_error_level() { return g_fdsan_level.load(); }
 WINAPK_GUEST_ABI int g_fdsan_set_error_level(int level) { return g_fdsan_level.exchange(level); }
 
 WINAPK_GUEST_ABI int g_close(int fd) {
+    fd_close_on_exec(fd, false);
     if (fd_close(fd)) return 0;
     if (fd_is_host_std(fd)) return 0;  // the runtime's log stays open
     const FileClosing closing(fd);
@@ -652,6 +700,7 @@ WINAPK_GUEST_ABI int g_dup(int fd) {
     return r < 0 ? fail_crt() : r;
 }
 WINAPK_GUEST_ABI int g_dup2(int fd, int to) {
+    if (fd != to) fd_close_on_exec(to, false);
     const int o = fd_dup(fd, to);
     if (o != -2) return o;
     fd_close(to);  // a file replacing an object
@@ -661,7 +710,21 @@ WINAPK_GUEST_ABI int g_dup2(int fd, int to) {
     const FileClosing closing(to);
     return _dup2(fd, to) < 0 ? fail_crt() : to;
 }
-WINAPK_GUEST_ABI int g_dup3(int fd, int to, int) { return g_dup2(fd, to); }
+WINAPK_GUEST_ABI int g_dup3(int fd, int to, int flags) {
+    if (fd == to || (flags & ~kOCloexec)) return *guest_errno() = kEINVAL, -1;
+    return fd_close_on_exec(g_dup2(fd, to), flags & kOCloexec);
+}
+// fcntl's F_DUPFD: the lowest free number from `least` on.
+int dup_from(int fd, int64_t least) {
+    std::vector<int> below;
+    int to = g_dup(fd);
+    while (to >= 0 && to < least) {
+        below.push_back(to);
+        to = g_dup(fd);
+    }
+    for (const int low : below) g_close(low);
+    return to;
+}
 // Linux syncs whatever the descriptor names: a directory (LevelDB syncs the
 // database's directory after writing its MANIFEST, as POSIX asks for a new
 // file's name to be durable) or a file opened read-only. FlushFileBuffers
@@ -809,8 +872,8 @@ int crt_access_mode(int fd) {
     return read && write ? kORdWr : write ? kOWrOnly : read ? 0 : kORdWr;
 }
 
-// fcntl: descriptor flags are accepted and ignored (no fork, so close-on-exec
-// has nothing to protect); F_GETFL answers the descriptor's access mode
+// fcntl: FD_CLOEXEC is kept and answered (a program started here gets no descriptor but its
+// standard three whatever it says); F_GETFL answers the descriptor's access mode
 // (crt_access_mode; an object's, a socket's or a pipe's of fd.cpp, is read-write).
 WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
     if (auto o = fd_object(fd)) {
@@ -820,6 +883,9 @@ WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
             o->set_nonblocking((arg & 04000) != 0);
             return 0;
         }
+    } else if (fd < 0 || _get_osfhandle(fd) == -1) {
+        *guest_errno() = kEBADF;
+        return -1;
     }
     if (cmd == 1033 || cmd == 1034) {                  // F_ADD_SEALS, F_GET_SEALS (memfd)
         int answer = 0, err = 0;
@@ -841,9 +907,11 @@ WINAPK_GUEST_ABI int g_fcntl(int fd, int cmd, int64_t arg) {
         return answer;
     }
     switch (cmd) {
-        case 0: return g_dup(fd);                      // F_DUPFD
-        case 1030: return g_dup(fd);                   // F_DUPFD_CLOEXEC
-        case 1: case 2: case 4: return 0;              // F_GETFD, F_SETFD, F_SETFL
+        case 0: return dup_from(fd, arg);              // F_DUPFD
+        case 1030: return fd_close_on_exec(dup_from(fd, arg), true);  // F_DUPFD_CLOEXEC
+        case 1: return fd_closes_on_exec(fd) ? 1 : 0;  // F_GETFD
+        case 2: return fd_close_on_exec(fd, arg & 1), 0;  // F_SETFD
+        case 4: return 0;                              // F_SETFL
         case 3: return crt_access_mode(fd);            // F_GETFL
         case 5: case 6: case 7:                        // F_GETLK, F_SETLK, F_SETLKW
             return record_lock(fd, cmd, reinterpret_cast<void*>(arg));
@@ -1022,7 +1090,7 @@ WINAPK_GUEST_ABI int g_memfd_create(const char* name, unsigned flags) {
     }
     // Without MFD_ALLOW_SEALING (2) a memfd starts with F_SEAL_SEAL, as on Linux.
     anon_register(fd, name, (flags & 2) ? 0 : 1);
-    return fd;
+    return fd_close_on_exec(fd, flags & 1);
 }
 
 // flock: LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8, on the whole file.
@@ -1507,8 +1575,8 @@ void restore_read_only(const std::wstring& w) {
 }
 WINAPK_GUEST_ABI int g_unlink(const char* path) {
     // POSIX unlinks an open file; Windows deletes one only when every open
-    // handle shares delete access, and otherwise reports EBUSY
-    // (ERROR_SHARING_VIOLATION) through set_errno_from_win32.
+    // handle shares delete access, as open's here do (open_shared), and otherwise
+    // reports EBUSY (ERROR_SHARING_VIOLATION) through set_errno_from_win32.
     const std::wstring w = file_path(path);
     if (DeleteFileW(w.c_str())) return 0;
     DWORD error = GetLastError();
@@ -1884,6 +1952,11 @@ WINAPK_GUEST_ABI GuestDir* g_opendir(const char* path) {
 // fdopendir: the DIR owns `fd` from here on (closedir closes it).
 WINAPK_GUEST_ABI GuestDir* g_fdopendir(int fd) {
     std::wstring path;
+    const intptr_t h = _get_osfhandle(fd);
+    if (h != -1 && GetFileType(reinterpret_cast<HANDLE>(h)) != FILE_TYPE_DISK) {  // a device, a pipe
+        *guest_errno() = kENOTDIR;
+        return nullptr;
+    }
     if (!fd_host_path(fd, &path)) return nullptr;
     GuestDir* d = open_dir(std::move(path));
     if (d) {
@@ -2044,21 +2117,6 @@ bool is_proc_self_exe(const char* path) {
     else while (*p >= '0' && *p <= '9') ++p;
     return std::strcmp(p, "/exe") == 0;
 }
-int proc_self_fd(const char* path) {  // /proc/self/fd/<n> -> n, else -1
-    if (!path || std::strncmp(path, "/proc/", 6) != 0) return -1;
-    const char* p = path + 6;
-    if (std::strncmp(p, "self", 4) == 0) p += 4;
-    else while (*p >= '0' && *p <= '9') ++p;
-    if (std::strncmp(p, "/fd/", 4) != 0) return -1;
-    p += 4;
-    if (!*p) return -1;
-    int fd = 0;
-    for (; *p; ++p) {
-        if (*p < '0' || *p > '9') return -1;
-        fd = fd * 10 + (*p - '0');
-    }
-    return fd;
-}
 std::wstring final_path_of_handle(HANDLE h) {
     wchar_t buf[2048];
     const DWORD n = GetFinalPathNameByHandleW(h, buf, 2048, FILE_NAME_NORMALIZED);
@@ -2075,6 +2133,9 @@ std::string link_target(const char* path) {
         return android.empty() ? narrow(file.c_str()) : android;
     };
     if (is_proc_self_exe(path)) return kAppProcessPath;
+    if (path && std::strncmp(path, "/dev/std", 8) == 0) {  // links to the three
+        if (const int fd = proc_self_fd(path); fd >= 0) return "/proc/self/fd/" + std::to_string(fd);
+    }
     if (const int fd = proc_self_fd(path); fd >= 0) {
         HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
         if (h == INVALID_HANDLE_VALUE) {
@@ -2708,550 +2769,6 @@ WINAPK_GUEST_ABI int g_nftw(const char* path, GuestNftwFn fn, int nfds, int flag
     return do_nftw(path, nullptr, fn, nfds, flags, nullptr);
 }
 
-// ---- FILE streams ----------------------------------------------------------------------------
-// Bionic's mode letters, less "e" (O_CLOEXEC); the CRT stream is always binary,
-// as Linux's are.
-std::wstring crt_mode(const char* mode) {
-    std::wstring m;
-    for (const char* p = mode; p && *p; ++p) {
-        if (*p == 'e' || *p == 'b') continue;
-        m.push_back(static_cast<wchar_t>(*p));
-    }
-    m.push_back(L'b');
-    return m;
-}
-
-// fopen("/dev/urandom"): a guest FILE* is the CRT's, which cannot wrap an
-// FdObject, so hand out a delete-on-close temporary file pre-filled from the
-// system RNG. Entropy readers (mbedtls' platform poll, in WhatsApp's msys
-// networking) open, read a few dozen bytes and close; without this their DRBG
-// seed failed (-52) and the process aborted.
-FILE* open_random_stream() {
-    wchar_t dir[MAX_PATH + 1], name[MAX_PATH + 1];
-    if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"rnd", 0, name)) {
-        *guest_errno() = 5;  // EIO
-        return nullptr;
-    }
-    FILE* f = _wfopen(name, L"w+bD");  // D: deleted when closed
-    if (!f) {
-        set_errno_from_crt(errno);
-        DeleteFileW(name);
-        return nullptr;
-    }
-    static constexpr size_t kBytes = 64 * 1024;
-    std::unique_ptr<unsigned char[]> buf(new unsigned char[kBytes]);
-    BCryptGenRandom(nullptr, buf.get(), static_cast<ULONG>(kBytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    std::fwrite(buf.get(), 1, kBytes, f);
-    std::rewind(f);
-    return f;
-}
-WINAPK_GUEST_ABI FILE* g_fopen(const char* path, const char* mode) {
-    if (is_random_device(path)) return open_random_stream();
-    if (is_proc_maps(path)) {
-        const int fd = open_proc_file(path);
-        if (fd < 0) return nullptr;
-        FILE* f = _fdopen(fd, "rb");
-        if (!f) {
-            set_errno_from_crt(errno);
-            _close(fd);
-        }
-        return f;
-    }
-    FILE* f = _wfopen(file_path(path).c_str(), crt_mode(mode).c_str());
-    if (!f) set_errno_from_crt(errno);
-    return f;
-}
-WINAPK_GUEST_ABI FILE* g_fdopen(int fd, const char* mode) {
-    std::string m;
-    for (const wchar_t c : crt_mode(mode)) m.push_back(static_cast<char>(c));
-    FILE* f = _fdopen(fd, m.c_str());
-    if (!f) set_errno_from_crt(errno);
-    return f;
-}
-WINAPK_GUEST_ABI FILE* g_freopen(const char* path, const char* mode, void* f) {
-    // stdout and stderr are the runtime's log as well; the guest keeps writing
-    // to it rather than taking it away (fd_is_host_std).
-    FILE* file = host_file(f);
-    if (file == stdout || file == stderr) return file;
-    FILE* r = _wfreopen(file_path(path).c_str(), crt_mode(mode).c_str(), file);
-    if (!r) set_errno_from_crt(errno);
-    return r;
-}
-// ---- funopen ------------------------------------------------------------------
-//
-// BSD's FILE over callbacks, which bionic has and SDL's and some games' asset
-// readers use (a FILE over an AAsset). The CRT's FILE cannot run callbacks,
-// so a read-only stream is snapshotted through readfn into a temporary file,
-// which seeks and reads as the stream would; its closefn runs at fclose. A
-// writefn is accepted but never called: raylib's android_fopen passes one that
-// only returns EACCES, and refusing it was a null FILE for every asset (Alex
-// vs Bus: "Failed to load graphics"). Writes land in the snapshot, unseen by
-// the stream, which no asset reader does.
-using FunopenRead = int(WINAPK_GUEST_ABI*)(void*, char*, int);
-using FunopenWrite = int(WINAPK_GUEST_ABI*)(void*, const char*, int);
-using FunopenClose = int(WINAPK_GUEST_ABI*)(void*);
-struct FunopenFile {
-    void* cookie;
-    FunopenClose closefn;
-};
-std::mutex g_funopen_lock;
-std::map<FILE*, FunopenFile> g_funopen_files;
-
-WINAPK_GUEST_ABI FILE* g_funopen(void* cookie, FunopenRead readfn, FunopenWrite /*writefn*/, void* /*seekfn*/,
-                                 FunopenClose closefn) {
-    if (!readfn) {
-        *guest_errno() = 22;  // EINVAL
-        return nullptr;
-    }
-    wchar_t dir[MAX_PATH + 1], name[MAX_PATH + 1];
-    if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"fun", 0, name)) {
-        *guest_errno() = 5;  // EIO
-        return nullptr;
-    }
-    FILE* f = _wfopen(name, L"w+bD");  // D: deleted when closed
-    if (!f) {
-        set_errno_from_crt(errno);
-        DeleteFileW(name);
-        return nullptr;
-    }
-    std::vector<char> buf(64 * 1024);
-    for (;;) {
-        const int n = readfn(cookie, buf.data(), static_cast<int>(buf.size()));
-        if (n <= 0) break;
-        std::fwrite(buf.data(), 1, static_cast<size_t>(n), f);
-    }
-    std::rewind(f);
-    std::lock_guard<std::mutex> hold(g_funopen_lock);
-    g_funopen_files[f] = {cookie, closefn};
-    return f;
-}
-
-// ---- fmemopen, open_memstream --------------------------------------------------
-//
-// A FILE over memory: the CRT has none either, so it is a temporary file like funopen's, and what was
-// written is put into the memory where POSIX has it appear, at fflush and fclose.
-struct MemoryFile {
-    char* buf;          // fmemopen's buffer, or what open_memstream has allocated
-    size_t size;        // fmemopen's
-    char** out_buf;     // open_memstream's, null for fmemopen
-    size_t* out_size;
-};
-std::mutex g_memory_lock;
-std::map<FILE*, MemoryFile> g_memory_files;
-
-// What was written, to the memory. False when it does not fit (ENOSPC).
-bool sync_memory(FILE* f, MemoryFile* m) {
-    std::fflush(f);
-    const int64_t at = _ftelli64(f);
-    _fseeki64(f, 0, SEEK_END);
-    const auto length = static_cast<size_t>(_ftelli64(f));
-    std::rewind(f);
-    bool ok = true;
-    if (m->out_buf) {
-        auto* grown = static_cast<char*>(std::realloc(m->buf, length + 1));
-        if (grown) {
-            m->buf = grown;
-            grown[std::fread(grown, 1, length, f)] = '\0';
-            *m->out_buf = grown;
-            *m->out_size = static_cast<size_t>(at) < length ? static_cast<size_t>(at) : length;
-        }
-        ok = grown != nullptr;
-    } else {
-        const size_t n = std::fread(m->buf, 1, length < m->size ? length : m->size, f);
-        if (n < m->size) m->buf[n] = '\0';
-        ok = length <= m->size;
-    }
-    _fseeki64(f, at, SEEK_SET);
-    if (!ok) *guest_errno() = m->out_buf ? kENOMEM : kENOSPC;
-    return ok;
-}
-bool sync_memory_of(FILE* f, bool closing) {
-    std::lock_guard<std::mutex> hold(g_memory_lock);
-    if (!f) {
-        for (auto& [file, m] : g_memory_files) sync_memory(file, &m);
-        return true;
-    }
-    auto it = g_memory_files.find(f);
-    if (it == g_memory_files.end()) return true;
-    const bool ok = sync_memory(f, &it->second);
-    if (closing) g_memory_files.erase(it);
-    return ok;
-}
-
-FILE* temporary_file(const wchar_t* mode) {
-    wchar_t dir[MAX_PATH + 1], name[MAX_PATH + 1];
-    if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"mem", 0, name)) {
-        *guest_errno() = kEIO;
-        return nullptr;
-    }
-    FILE* f = _wfopen(name, mode);
-    if (!f) {
-        set_errno_from_crt(errno);
-        DeleteFileW(name);
-    }
-    return f;
-}
-WINAPK_GUEST_ABI FILE* g_fmemopen(void* buf, size_t size, const char* mode) {
-    const char kind = mode ? mode[0] : '\0';
-    const bool update = kind && std::strchr(mode, '+');
-    if (size == 0 || (kind != 'r' && kind != 'w' && kind != 'a') || (!buf && !update)) {
-        return *guest_errno() = kEINVAL, nullptr;
-    }
-    FILE* f = temporary_file(kind == 'a' ? L"a+bD" : L"w+bD");
-    if (!f) return nullptr;
-    auto* bytes = static_cast<char*>(buf);
-    if (bytes && kind == 'w') bytes[0] = '\0';
-    if (bytes && kind != 'w') std::fwrite(bytes, 1, kind == 'a' ? strnlen(bytes, size) : size, f);
-    if (kind == 'r') std::rewind(f);
-    if (bytes && (kind != 'r' || update)) {
-        std::lock_guard<std::mutex> hold(g_memory_lock);
-        g_memory_files[f] = {bytes, size, nullptr, nullptr};
-    }
-    return f;
-}
-WINAPK_GUEST_ABI FILE* g_open_memstream(char** buf, size_t* size) {
-    if (!buf || !size) return *guest_errno() = kEINVAL, nullptr;
-    FILE* f = temporary_file(L"w+bD");
-    if (!f) return nullptr;
-    std::lock_guard<std::mutex> hold(g_memory_lock);
-    MemoryFile& m = g_memory_files[f] = {nullptr, 0, buf, size};
-    sync_memory(f, &m);
-    return f;
-}
-
-// ---- popen, pclose, system -------------------------------------------------------
-//
-// Bionic runs the command with /system/bin/sh -c, in a child it vforks. There
-// is no Android shell on Windows to run, and running the command with cmd.exe
-// would be a different language, so it goes the way it goes on a device
-// whose exec of the shell fails: the child exits 127. popen still hands back
-// its stream, which reads end-of-file (or takes writes nobody reads), and
-// pclose, or fclose as in Bionic, returns that exit status, 127 << 8.
-// system(NULL), "is there a shell", is 1 in Bionic whatever the device has.
-constexpr int kNoShellStatus = 127 << 8;
-std::mutex g_popen_lock;
-std::map<FILE*, int> g_popen_status;
-
-void report_command(const char* fn, const char* command) {
-    static std::atomic<int> reported{0};
-    if (reported.fetch_add(1) >= 20) return;  // a guest polling a command must not flood the log
-    std::fprintf(stderr, "[win.apk] %s(\"%s\"): there is no /system/bin/sh on Windows; the command exits 127\n", fn,
-                 command ? command : "");
-    std::fflush(stderr);
-}
-
-WINAPK_GUEST_ABI FILE* g_popen(const char* command, const char* mode) {
-    // "r" or "w", and an optional "e" (close-on-exec).
-    const bool ok = mode && (mode[0] == 'r' || mode[0] == 'w') && (!mode[1] || (mode[1] == 'e' && !mode[2]));
-    if (!ok) return *guest_errno() = kEINVAL, nullptr;
-    report_command("popen", command);
-    FILE* f = _wfopen(L"NUL", mode[0] == 'r' ? L"rb" : L"wb");
-    if (!f) {
-        set_errno_from_crt(errno);
-        return nullptr;
-    }
-    std::lock_guard<std::mutex> hold(g_popen_lock);
-    g_popen_status[f] = kNoShellStatus;
-    return f;
-}
-
-WINAPK_GUEST_ABI int g_system(const char* command) {
-    if (!command) return 1;
-    report_command("system", command);
-    return kNoShellStatus;
-}
-
-WINAPK_GUEST_ABI int g_fclose(void* f) {
-    FILE* file = host_file(f);
-    if (file == stdin || file == stdout || file == stderr) return 0;  // see fd_is_host_std
-    {
-        std::lock_guard<std::mutex> hold(g_popen_lock);
-        auto it = g_popen_status.find(file);
-        if (it != g_popen_status.end()) {
-            const int status = it->second;
-            g_popen_status.erase(it);
-            std::fclose(file);
-            return status;
-        }
-    }
-    FunopenFile fun{};
-    bool is_funopen = false;
-    {
-        std::lock_guard<std::mutex> hold(g_funopen_lock);
-        auto it = g_funopen_files.find(file);
-        if (it != g_funopen_files.end()) {
-            fun = it->second;
-            g_funopen_files.erase(it);
-            is_funopen = true;
-        }
-    }
-    const bool synced = sync_memory_of(file, true);
-    std::optional<FileClosing> closing;
-    if (!is_funopen && _fileno(file) >= 0) closing.emplace(_fileno(file));
-    const int rc = std::fclose(file) ? fail_crt() : synced ? 0 : -1;
-    if (is_funopen && fun.closefn) fun.closefn(fun.cookie);
-    return rc;
-}
-WINAPK_GUEST_ABI int g_endmntent(void* f) {
-    if (f) g_fclose(f);
-    return 1;
-}
-WINAPK_GUEST_ABI size_t g_fread(void* buf, size_t sz, size_t n, void* f) { return std::fread(buf, sz, n, host_file(f)); }
-WINAPK_GUEST_ABI size_t g_fwrite(const void* buf, size_t sz, size_t n, void* f) {
-    return std::fwrite(buf, sz, n, host_file(f));
-}
-WINAPK_GUEST_ABI int g_fputs(const char* s, void* f) { return std::fputs(s, host_file(f)); }
-WINAPK_GUEST_ABI int g_fputc(int c, void* f) { return std::fputc(c, host_file(f)); }
-WINAPK_GUEST_ABI int g_putchar(int c) { return std::fputc(c, stdout); }
-WINAPK_GUEST_ABI char* g_fgets(char* s, int n, void* f) { return std::fgets(s, n, host_file(f)); }
-
-// The mount table's entries (Bionic's libc/bionic/mntent.cpp): setmntent is fopen, endmntent
-// fclose and always 1, and an entry is a line "fsname dir type opts freq passno" cut up where it
-// lies in the buffer. Bionic's LP64 struct mntent.
-struct GuestMntent {
-    char* mnt_fsname;
-    char* mnt_dir;
-    char* mnt_type;
-    char* mnt_opts;
-    int mnt_freq;
-    int mnt_passno;
-};
-WINAPK_GUEST_ABI GuestMntent* g_getmntent_r(void* f, GuestMntent* e, char* buf, int buf_len) {
-    std::memset(e, 0, sizeof(*e));
-    while (std::fgets(buf, buf_len, host_file(f)) != nullptr) {
-        int fsname0, fsname1, dir0, dir1, type0, type1, opts0, opts1;
-        if (std::sscanf(buf, " %n%*s%n %n%*s%n %n%*s%n %n%*s%n %d %d", &fsname0, &fsname1, &dir0, &dir1, &type0,
-                        &type1, &opts0, &opts1, &e->mnt_freq, &e->mnt_passno) == 2) {
-            e->mnt_fsname = &buf[fsname0];
-            buf[fsname1] = '\0';
-            e->mnt_dir = &buf[dir0];
-            buf[dir1] = '\0';
-            e->mnt_type = &buf[type0];
-            buf[type1] = '\0';
-            e->mnt_opts = &buf[opts0];
-            buf[opts1] = '\0';
-            return e;
-        }
-    }
-    return nullptr;
-}
-WINAPK_GUEST_ABI GuestMntent* g_getmntent(void* f) {
-    thread_local GuestMntent entry;
-    thread_local char strings[1024];  // BUFSIZ on Android
-    return g_getmntent_r(f, &entry, strings, sizeof strings);
-}
-WINAPK_GUEST_ABI int g_endmntent(void* f);
-WINAPK_GUEST_ABI char* g_hasmntopt(const GuestMntent* mnt, const char* opt) {
-    char* token = mnt->mnt_opts;
-    char* const end = mnt->mnt_opts + std::strlen(mnt->mnt_opts);
-    const size_t opt_len = std::strlen(opt);
-    while (token) {
-        char* const token_end = token + opt_len;
-        if (token_end > end) break;
-        if (std::memcmp(token, opt, opt_len) == 0 &&
-            (*token_end == '\0' || *token_end == ',' || *token_end == '=')) {
-            return token;
-        }
-        token = std::strchr(token, ',');
-        if (token) token++;
-    }
-    return nullptr;
-}
-WINAPK_GUEST_ABI char* g_fgets_chk(char* s, int n, void* f, size_t bn) {
-    if (n < 0 || static_cast<size_t>(n) > bn) {
-        std::fprintf(stderr, "[win.apk] guest FORTIFY: fgets: prevented buffer overflow\n");
-        std::abort();
-    }
-    return g_fgets(s, n, f);
-}
-// Bionic's FORTIFY fread/fwrite: the buffer must hold size * count bytes.
-bool fits_fortify(size_t sz, size_t n, size_t bn) { return n == 0 || sz <= bn / n; }
-WINAPK_GUEST_ABI size_t g_fread_chk(void* buf, size_t sz, size_t n, void* f, size_t bn) {
-    if (!fits_fortify(sz, n, bn)) {
-        std::fprintf(stderr, "[win.apk] guest FORTIFY: fread: prevented buffer overflow\n");
-        std::abort();
-    }
-    return g_fread(buf, sz, n, f);
-}
-WINAPK_GUEST_ABI size_t g_fwrite_chk(const void* buf, size_t sz, size_t n, void* f, size_t bn) {
-    if (!fits_fortify(sz, n, bn)) {
-        std::fprintf(stderr, "[win.apk] guest FORTIFY: fwrite: prevented buffer over-read\n");
-        std::abort();
-    }
-    return g_fwrite(buf, sz, n, f);
-}
-WINAPK_GUEST_ABI int g_fgetc(void* f) { return std::fgetc(host_file(f)); }
-WINAPK_GUEST_ABI int g_ungetc(int c, void* f) { return std::ungetc(c, host_file(f)); }
-
-// Wide characters of a stream (fgetwc, getwc, ungetwc): the stream's bytes are UTF-8 and wchar_t is
-// 32 bits, as on Android. A byte sequence that is not UTF-8 is EILSEQ and WEOF. libc++'s wide
-// streams (std::wcin) call them; missing, the loader's stub answered 0, a NUL read for ever.
-constexpr uint32_t kWEOF = 0xffffffffu;
-WINAPK_GUEST_ABI uint32_t g_fgetwc(void* f) {
-    FILE* file = host_file(f);
-    const int c = std::fgetc(file);
-    if (c == EOF) return kWEOF;
-    const int len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xe ? 3 : (c >> 3) == 0x1e ? 4 : 0;
-    if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
-    uint32_t wc = len == 1 ? static_cast<uint32_t>(c) : static_cast<uint32_t>(c) & (0xffu >> (len + 1));
-    for (int k = 1; k < len; ++k) {
-        const int t = std::fgetc(file);
-        if (t == EOF || (t & 0xc0) != 0x80) return *guest_errno() = kEILSEQ, kWEOF;
-        wc = (wc << 6) | static_cast<uint32_t>(t & 0x3f);
-    }
-    return wc;
-}
-// A character's UTF-8 bytes into b (four at most): how many, 0 for a value that is no character.
-int utf8_bytes(uint32_t wc, char* b) {
-    int len = 0;
-    if (wc < 0x80) {
-        b[len++] = static_cast<char>(wc);
-    } else if (wc < 0x800) {
-        b[len++] = static_cast<char>(0xc0 | (wc >> 6));
-        b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
-    } else if (wc < 0x10000) {
-        b[len++] = static_cast<char>(0xe0 | (wc >> 12));
-        b[len++] = static_cast<char>(0x80 | ((wc >> 6) & 0x3f));
-        b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
-    } else if (wc < 0x110000) {
-        b[len++] = static_cast<char>(0xf0 | (wc >> 18));
-        b[len++] = static_cast<char>(0x80 | ((wc >> 12) & 0x3f));
-        b[len++] = static_cast<char>(0x80 | ((wc >> 6) & 0x3f));
-        b[len++] = static_cast<char>(0x80 | (wc & 0x3f));
-    }
-    return len;
-}
-// The character's bytes go back last first, so that they are read again in order.
-WINAPK_GUEST_ABI uint32_t g_ungetwc(uint32_t wc, void* f) {
-    if (wc == kWEOF) return kWEOF;
-    char b[4];
-    const int len = utf8_bytes(wc, b);
-    if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
-    FILE* file = host_file(f);
-    for (int k = len - 1; k >= 0; --k) {
-        if (std::ungetc(static_cast<unsigned char>(b[k]), file) == EOF) return kWEOF;
-    }
-    return wc;
-}
-// fputwc and fputws write the characters as UTF-8, Bionic's only multibyte encoding.
-WINAPK_GUEST_ABI uint32_t g_fputwc(uint32_t wc, void* f) {
-    char b[4];
-    const int len = utf8_bytes(wc, b);
-    if (len == 0) return *guest_errno() = kEILSEQ, kWEOF;
-    return std::fwrite(b, 1, static_cast<size_t>(len), host_file(f)) == static_cast<size_t>(len) ? wc : kWEOF;
-}
-WINAPK_GUEST_ABI uint32_t g_getwchar() { return g_fgetwc(stdin); }
-WINAPK_GUEST_ABI uint32_t g_putwchar(uint32_t wc) { return g_fputwc(wc, stdout); }
-// The line with its newline, as fgets; null at the end of the file with nothing read, or for bad UTF-8.
-WINAPK_GUEST_ABI uint32_t* g_fgetws(uint32_t* s, int n, void* f) {
-    if (n <= 0) return *guest_errno() = kEINVAL, nullptr;
-    uint32_t* p = s;
-    while (--n) {
-        const uint32_t wc = g_fgetwc(f);
-        if (wc == kWEOF) {
-            if (p == s || std::ferror(host_file(f)) || !std::feof(host_file(f))) return nullptr;
-            break;
-        }
-        *p++ = wc;
-        if (wc == '\n') break;
-    }
-    *p = 0;
-    return s;
-}
-WINAPK_GUEST_ABI int g_fputws(const uint32_t* s, void* f) {
-    for (; *s; ++s) {
-        if (g_fputwc(*s, f) == kWEOF) return -1;
-    }
-    return 0;
-}
-
-// flockfile and funlockfile: the stream's own lock, which the C runtime's calls on it take too
-// (it counts, so the owner may lock again). Missing, they were the loader's stub and a stream
-// "locked" over several calls was not.
-WINAPK_GUEST_ABI void g_flockfile(void* f) { ::_lock_file(host_file(f)); }
-WINAPK_GUEST_ABI void g_funlockfile(void* f) { ::_unlock_file(host_file(f)); }
-// The C runtime has no way to try only: it waits, and the caller holds the lock it is told it holds.
-WINAPK_GUEST_ABI int g_ftrylockfile(void* f) { return g_flockfile(f), 0; }
-WINAPK_GUEST_ABI int g_fflush(void* f) {
-    FILE* file = f ? host_file(f) : nullptr;
-    if (std::fflush(file)) return EOF;
-    return sync_memory_of(file, false) ? 0 : EOF;
-}
-WINAPK_GUEST_ABI char* g_gets(char* s) {
-    char* p = s;
-    int c;
-    while ((c = std::fgetc(stdin)) != '\n') {
-        if (c == EOF) {
-            if (p == s) return nullptr;
-            break;
-        }
-        *p++ = static_cast<char>(c);
-    }
-    *p = '\0';
-    return s;
-}
-WINAPK_GUEST_ABI int g_fseek(void* f, glong off, int whence) { return _fseeki64(host_file(f), off, whence) ? fail_crt() : 0; }
-WINAPK_GUEST_ABI glong g_ftell(void* f) { return _ftelli64(host_file(f)); }
-WINAPK_GUEST_ABI void g_rewind(void* f) { std::rewind(host_file(f)); }
-// Bionic's fpos_t is the stream's offset (an off64_t on LP64).
-WINAPK_GUEST_ABI int g_fgetpos(void* f, int64_t* pos) {
-    const int64_t at = _ftelli64(host_file(f));
-    if (at < 0) return fail_crt();
-    *pos = at;
-    return 0;
-}
-WINAPK_GUEST_ABI int g_fsetpos(void* f, const int64_t* pos) {
-    return _fseeki64(host_file(f), *pos, SEEK_SET) ? fail_crt() : 0;
-}
-WINAPK_GUEST_ABI int g_feof(void* f) { return std::feof(host_file(f)); }
-WINAPK_GUEST_ABI int g_ferror(void* f) { return std::ferror(host_file(f)); }
-WINAPK_GUEST_ABI void g_clearerr(void* f) { std::clearerr(host_file(f)); }
-WINAPK_GUEST_ABI int g_fileno(void* f) { return _fileno(host_file(f)); }
-WINAPK_GUEST_ABI int g_setvbuf(void* f, char* buf, int mode, size_t n) {
-    // Linux: _IOFBF 0, _IOLBF 1, _IONBF 2.
-    const int crt = mode == 2 ? _IONBF : mode == 1 ? _IOLBF : _IOFBF;
-    return std::setvbuf(host_file(f), buf, crt, (crt == _IONBF || n >= 2) ? n : 2);
-}
-WINAPK_GUEST_ABI void g_setbuf(void* f, char* buf) { std::setbuf(host_file(f), buf); }
-// Bionic: setbuffer is setvbuf with the buffer or none; setlinebuf is setvbuf(_IOLBF). The C runtime
-// here has no line buffering (it takes _IOLBF for full buffering), so a line-buffered stream is
-// unbuffered: every line is out by its end, as asked, and so is every part of one.
-WINAPK_GUEST_ABI void g_setbuffer(void* f, char* buf, int size) {
-    g_setvbuf(f, buf, buf ? 0 : 2, static_cast<size_t>(size));
-}
-WINAPK_GUEST_ABI int g_setlinebuf(void* f) { return std::setvbuf(host_file(f), nullptr, _IONBF, 0); }
-WINAPK_GUEST_ABI FILE* g_tmpfile() { return std::tmpfile(); }
-WINAPK_GUEST_ABI void g_perror(const char* s) {
-    std::fprintf(stderr, "%s%s%s\n", s ? s : "", s && *s ? ": " : "", errno_text(*guest_errno()));
-}
-// getline / getdelim: grow *line with the guest's allocator (the CRT's).
-WINAPK_GUEST_ABI int64_t g_getdelim(char** line, size_t* cap, int delim, void* f) {
-    FILE* h = host_file(f);
-    size_t n = 0;
-    for (;;) {
-        const int c = std::fgetc(h);
-        if (c == EOF) break;
-        if (!*line || n + 2 > *cap) {
-            const size_t grow = *cap ? *cap * 2 : 128;
-            char* p = static_cast<char*>(
-                guard_heap_on() ? guard_heap_realloc(*line, grow, 0)
-                                : std::realloc(*line, grow));
-            if (!p) {
-                *guest_errno() = kENOMEM;
-                return -1;
-            }
-            *line = p;
-            *cap = grow;
-        }
-        (*line)[n++] = static_cast<char>(c);
-        if (c == delim) break;
-    }
-    if (n == 0) return -1;
-    (*line)[n] = '\0';
-    return static_cast<int64_t>(n);
-}
-WINAPK_GUEST_ABI int64_t g_getline(char** line, size_t* cap, void* f) { return g_getdelim(line, cap, '\n', f); }
-
 // ---- calls that were missing -------------------------------------------------------------
 // The loader binds a function the shim does not have to a stub that answers 0 (host/guest_libs.cpp).
 // For the calls below 0 is not "failed" but "done", "nothing more to read" or "descriptor 0", and a
@@ -3474,7 +2991,6 @@ WINAPK_GUEST_ABI int g_openpty() {
     return *guest_errno() = kENOENT, -1;
 }
 
-WINAPK_GUEST_ABI int g_getchar() { return std::fgetc(stdin); }
 
 // libandroid's ASharedMemory: an anonymous file of `size` bytes to mmap (memfd_create above). Missing,
 // ASharedMemory_create answered 0 through the loader's fallback: descriptor 0 as the new region.
@@ -3519,10 +3035,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("fchown", g_fchown),
     WINAPK_SHIM("lchown", g_chown),
     WINAPK_SHIM("fchownat", g_fchownat),
-    {"__sF", g_sF},
-    {"stdin", &g_stdin_var},
-    {"stdout", &g_stdout_var},
-    {"stderr", &g_stderr_var},
     WINAPK_SHIM("open", g_open),
     WINAPK_SHIM("open64", g_open),
     WINAPK_SHIM("__open_2", g_open_2),
@@ -3668,10 +3180,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("dirfd", g_dirfd),
     WINAPK_SHIM("pathconf", g_pathconf),
     WINAPK_SHIM("fpathconf", g_fpathconf),
-    WINAPK_SHIM("funopen", g_funopen),
-    WINAPK_SHIM("funopen64", g_funopen),  // the seek callback, which is not called, is all that differs
-    WINAPK_SHIM("fmemopen", g_fmemopen),
-    WINAPK_SHIM("open_memstream", g_open_memstream),
     WINAPK_SHIM("readdir", g_readdir),
     WINAPK_SHIM("readdir64", g_readdir),
     WINAPK_SHIM("readdir_r", g_readdir_r),
@@ -3686,14 +3194,6 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("rewinddir", g_rewinddir),
     WINAPK_SHIM("telldir", g_telldir),
     WINAPK_SHIM("seekdir", g_seekdir),
-    WINAPK_SHIM("fopen", g_fopen),
-    WINAPK_SHIM("fopen64", g_fopen),
-    WINAPK_SHIM("fdopen", g_fdopen),
-    WINAPK_SHIM("freopen", g_freopen),
-    WINAPK_SHIM("fclose", g_fclose),
-    WINAPK_SHIM("pclose", g_fclose),
-    WINAPK_SHIM("popen", g_popen),
-    WINAPK_SHIM("system", g_system),
     WINAPK_SHIM("link", g_link),
     WINAPK_SHIM("linkat", g_linkat),
     WINAPK_SHIM("symlink", g_symlink),
@@ -3703,84 +3203,11 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("fts_children", g_fts_children),
     WINAPK_SHIM("fts_set", g_fts_set),
     WINAPK_SHIM("fts_close", g_fts_close),
-    WINAPK_SHIM("fread", g_fread),
-    WINAPK_SHIM("fwrite", g_fwrite),
-    WINAPK_SHIM("fputs", g_fputs),
-    WINAPK_SHIM("fputc", g_fputc),
-    WINAPK_SHIM("putc", g_fputc),
-    WINAPK_SHIM("putchar", g_putchar),
-    WINAPK_SHIM("fgets", g_fgets),
-    WINAPK_SHIM("setmntent", g_fopen),
-    WINAPK_SHIM("getmntent", g_getmntent),
-    WINAPK_SHIM("getmntent_r", g_getmntent_r),
-    WINAPK_SHIM("endmntent", g_endmntent),
-    WINAPK_SHIM("hasmntopt", g_hasmntopt),
-    WINAPK_SHIM("__fgets_chk", g_fgets_chk),
-    WINAPK_SHIM("__fread_chk", g_fread_chk),
-    WINAPK_SHIM("__fwrite_chk", g_fwrite_chk),
-    WINAPK_SHIM("fgetc", g_fgetc),
-    WINAPK_SHIM("getc", g_fgetc),
-    WINAPK_SHIM("ungetc", g_ungetc),
-    WINAPK_SHIM("fgetwc", g_fgetwc),
-    WINAPK_SHIM("getwc", g_fgetwc),
-    WINAPK_SHIM("ungetwc", g_ungetwc),
-    WINAPK_SHIM("fputwc", g_fputwc),
-    WINAPK_SHIM("getwchar", g_getwchar),
-    WINAPK_SHIM("putwchar", g_putwchar),
-    WINAPK_SHIM("fgetws", g_fgetws),
-    WINAPK_SHIM("putwc", g_fputwc),
-    WINAPK_SHIM("fputws", g_fputws),
-    WINAPK_SHIM("fgetpos", g_fgetpos),
-    WINAPK_SHIM("fgetpos64", g_fgetpos),
-    WINAPK_SHIM("fsetpos", g_fsetpos),
-    WINAPK_SHIM("fsetpos64", g_fsetpos),
     WINAPK_SHIM("creat64", g_creat),
-    WINAPK_SHIM("freopen64", g_freopen),
     WINAPK_SHIM("statvfs64", g_statvfs),
     WINAPK_SHIM("fstatvfs64", g_fstatvfs),
-    WINAPK_SHIM("flockfile", g_flockfile),
-    WINAPK_SHIM("ftrylockfile", g_ftrylockfile),
-    WINAPK_SHIM("gets", g_gets),
-    WINAPK_SHIM("funlockfile", g_funlockfile),
-    WINAPK_SHIM("fflush", g_fflush),
-    WINAPK_SHIM("fseek", g_fseek),
-    WINAPK_SHIM("fseeko", g_fseek),
-    WINAPK_SHIM("fseeko64", g_fseek),
-    WINAPK_SHIM("ftell", g_ftell),
-    WINAPK_SHIM("ftello", g_ftell),
-    WINAPK_SHIM("ftello64", g_ftell),
-    WINAPK_SHIM("rewind", g_rewind),
-    WINAPK_SHIM("feof", g_feof),
-    WINAPK_SHIM("ferror", g_ferror),
-    WINAPK_SHIM("clearerr", g_clearerr),
-    WINAPK_SHIM("fileno", g_fileno),
-    WINAPK_SHIM("setvbuf", g_setvbuf),
-    WINAPK_SHIM("setbuf", g_setbuf),
-    WINAPK_SHIM("setbuffer", g_setbuffer),
-    WINAPK_SHIM("setlinebuf", g_setlinebuf),
-    WINAPK_SHIM("tmpfile", g_tmpfile),
-    WINAPK_SHIM("tmpfile64", g_tmpfile),
     // The _unlocked forms (a stream's lock is the CRT's own). Missing, getc_unlocked answered 0 for
     // ever, never EOF.
-    WINAPK_SHIM("getc_unlocked", g_fgetc),
-    WINAPK_SHIM("fgetc_unlocked", g_fgetc),
-    WINAPK_SHIM("getchar", g_getchar),
-    WINAPK_SHIM("getchar_unlocked", g_getchar),
-    WINAPK_SHIM("putc_unlocked", g_fputc),
-    WINAPK_SHIM("fputc_unlocked", g_fputc),
-    WINAPK_SHIM("putchar_unlocked", g_putchar),
-    WINAPK_SHIM("fread_unlocked", g_fread),
-    WINAPK_SHIM("fwrite_unlocked", g_fwrite),
-    WINAPK_SHIM("fputs_unlocked", g_fputs),
-    WINAPK_SHIM("fgets_unlocked", g_fgets),
-    WINAPK_SHIM("feof_unlocked", g_feof),
-    WINAPK_SHIM("ferror_unlocked", g_ferror),
-    WINAPK_SHIM("clearerr_unlocked", g_clearerr),
-    WINAPK_SHIM("fflush_unlocked", g_fflush),
-    WINAPK_SHIM("fileno_unlocked", g_fileno),
-    WINAPK_SHIM("perror", g_perror),
-    WINAPK_SHIM("getdelim", g_getdelim),
-    WINAPK_SHIM("getline", g_getline),
 };
 
 }  // namespace
@@ -3811,13 +3238,25 @@ void anon_region_adopt(int fd, const std::string& state) {
     });
 }
 
-size_t file_write(void* f, const char* data, size_t n) { return std::fwrite(data, 1, n, host_file(f)); }
 int64_t fd_write(int fd, const void* data, size_t n) { return g_write(fd, data, n); }
+// tmpfile's: a new empty file in $TMPDIR (an app's cache directory), gone when it is closed.
+int open_temporary() {
+    static const auto getenv = reinterpret_cast<WINAPK_GUEST_ABI const char* (*)(const char*)>(
+        mini_bionic_resolve("getenv"));
+    const char* dir = getenv("TMPDIR");
+    const std::wstring where = dir && *dir ? file_path(dir) : std::wstring();
+    const bool there = where.size() < MAX_PATH - 14 && GetFileAttributesW(where.c_str()) != INVALID_FILE_ATTRIBUTES;
+    return open_temp_with(std::string(), std::string(), there ? where : std::wstring());
+}
+// FD_CLOEXEC, a descriptor.
+std::atomic<bool> g_close_on_exec[8192];  // as many as the CRT has
+int fd_close_on_exec(int fd, bool on) {
+    if (fd >= 0 && fd < 8192) g_close_on_exec[fd] = on;
+    return fd;
+}
+bool fd_closes_on_exec(int fd) { return fd >= 0 && fd < 8192 && g_close_on_exec[fd]; }
+bool fd_is_zero_device(int fd) { return dynamic_cast<ZeroDevice*>(fd_object(fd).get()) != nullptr; }
 bool host_path_of_fd(int fd, std::wstring* out) { return fd_host_path(fd, out); }
-void* host_stream(void* guest_file) { return host_file(guest_file); }
-// The guest's own variables, which it may point at a file of its own (stderr = fopen(...)).
-void* guest_stdout() { return g_stdout_var; }
-void* guest_stderr() { return g_stderr_var; }
 
 ShimTable stdio_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }
 

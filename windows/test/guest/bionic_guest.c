@@ -2636,7 +2636,8 @@ static void test_sweep_gaps(const char* dir) {
     check("popen gives a stream", f != 0, 0);
     check("popen's stream reads end-of-file", f && fgets(b, sizeof b, f) == 0, 0);
     check("pclose: the shell's exit status 127", f && pclose(f) == (127 << 8), 0);
-    check("popen with a bad mode: EINVAL", popen("ls", "rw") == 0 && *__errno() == 22, 0);
+    f = popen("ls", "rw");
+    check("popen's mode is Bionic's: \"rw\" is \"r\"", f && fgets(b, sizeof b, f) == 0 && pclose(f) == (127 << 8), 0);
     check("system(NULL) is 1, system(cmd) exits 127", system(0) == 1 && system("ls") == (127 << 8), 0);
 
     // fscanf
@@ -3943,7 +3944,7 @@ static void test_derived_calls(const char* dir) {
     fprintf(f, "x=%d", 42);
     check("fmemopen writes into the buffer at fflush", cleared && fflush(f) == 0 && !strcmp(mem, "x=42"), mem);
     fprintf(f, "+more");
-    check("fmemopen past its size: ENOSPC", fclose(f) != 0 && *__errno() == 28 && !memcmp(mem, "x=42+mor", 8), 0);
+    check("fmemopen past its size: ENOSPC", fclose(f) != 0 && *__errno() == 28 && !memcmp(mem, "x=42+mo", 8), 0);
     char* grow = 0;
     size_t grow_size = 9;
     f = open_memstream(&grow, &grow_size);

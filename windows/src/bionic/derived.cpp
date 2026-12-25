@@ -340,7 +340,7 @@ WINAPK_GUEST_ABI char* g_tempnam(const char* dir, const char* prefix) {
     static const auto guest_malloc = libc_fn<WINAPK_GUEST_ABI void*(size_t)>("malloc");
     static const auto guest_free = libc_fn<WINAPK_GUEST_ABI void(void*)>("free");
     static const auto guest_getenv = libc_fn<WINAPK_GUEST_ABI const char*(const char*)>("getenv");
-    for (const char* d : {guest_getenv("TMPDIR"), dir, "/tmp/"}) {
+    for (const char* d : {guest_getenv("TMPDIR"), dir, "/data/local/tmp/"}) {
         if (!d || !*d) continue;
         std::string name = d;
         if (name.back() != '/') name += '/';

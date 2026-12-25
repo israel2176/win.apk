@@ -1020,7 +1020,7 @@ WINAPK_GUEST_ABI void* g_mmap(void* addr, size_t len, int prot, int flags, int f
     // the guest writing to the address it asked for.
     const bool fixed = flags & 0x10;
     void* want = fixed ? addr : nullptr;
-    const bool anonymous = (flags & 0x20) || fd < 0;
+    const bool anonymous = (flags & 0x20) || fd < 0 || fd_is_zero_device(fd);
     // MAP_SHARED, and MAP_PRIVATE read-only: on Linux a private page reads the
     // file's current bytes until the process writes it, so a read-only private
     // mapping sees later writes to the file too. Realm reads each commit
@@ -2206,6 +2206,7 @@ std::atomic<bool> g_program_mode{false};
     }
     std::fflush(stderr);
     mini_bionic_run_atexit();
+    flush_streams_at_exit();
     std::fflush(nullptr);
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
     std::abort();
@@ -4385,6 +4386,7 @@ void mini_bionic_program_mode(const std::vector<std::string>& env) {
 }  // namespace winapk
 
 namespace winapk::bionic {
+long double guest_quad_to_ld(GuestQuad q) { return quad_to_ld(q); }
 void set_application_target_sdk(int version) { g_target_sdk = version; }
 
 ShimTable misc_symbols() { return WINAPK_SHIM_TABLE(kSymbols); }

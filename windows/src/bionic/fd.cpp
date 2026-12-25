@@ -1094,7 +1094,10 @@ short epoll_peek(FdObject* o, short events, WaitPlan* plan, bool* is_epoll) {
     return ep ? ep->peek(events, plan) : 0;
 }
 
-WINAPK_GUEST_ABI int g_epoll_create1(int) { return fd_install(std::make_shared<Epoll>()); }
+WINAPK_GUEST_ABI int g_epoll_create1(int flags) {
+    if (flags & ~02000000) return *guest_errno() = kEINVAL, -1;
+    return fd_close_on_exec(fd_install(std::make_shared<Epoll>()), flags != 0);
+}
 WINAPK_GUEST_ABI int g_epoll_create(int size) {
     if (size <= 0) {
         *guest_errno() = kEINVAL;
@@ -1198,8 +1201,8 @@ WINAPK_GUEST_ABI int g_pipe2(int fds[2], int flags) {
         fd_close(rfd);
         return -1;
     }
-    fds[0] = rfd;
-    fds[1] = wfd;
+    fds[0] = fd_close_on_exec(rfd, flags & 02000000);
+    fds[1] = fd_close_on_exec(wfd, flags & 02000000);
     return 0;
 }
 WINAPK_GUEST_ABI int g_pipe(int fds[2]) { return g_pipe2(fds, 0); }
@@ -1214,7 +1217,7 @@ WINAPK_GUEST_ABI int g_eventfd(unsigned initial, int flags) {
     }
     auto e = std::make_shared<EventFd>(initial, (flags & 1) != 0);  // EFD_SEMAPHORE
     e->nonblocking = (flags & kONonblock) != 0;
-    return fd_install(e);
+    return fd_close_on_exec(fd_install(e), flags & 02000000);
 }
 WINAPK_GUEST_ABI int g_eventfd_read(int fd, uint64_t* value) {
     auto o = fd_object(fd);
@@ -1232,7 +1235,7 @@ WINAPK_GUEST_ABI int g_timerfd_create(int clock, int flags) {
     }
     auto t = std::make_shared<TimerFd>(clock);
     t->nonblocking = (flags & kONonblock) != 0;
-    return fd_install(t);
+    return fd_close_on_exec(fd_install(t), flags & 02000000);
 }
 WINAPK_GUEST_ABI int g_timerfd_settime(int fd, int flags, const GuestItimerspec* v, GuestItimerspec* old) {
     auto t = std::dynamic_pointer_cast<TimerFd>(fd_object(fd));
@@ -1337,7 +1340,7 @@ int make_signalfd(int fd, uint64_t set, int flags) {
     signal_fds_exist();
     auto s = std::make_shared<SignalFd>(set);
     s->nonblocking = (flags & kONonblock) != 0;
-    return fd_install(s);
+    return fd_close_on_exec(fd_install(s), flags & 02000000);
 }
 WINAPK_GUEST_ABI int g_signalfd(int fd, const uint64_t* set, int flags) {
     return set ? make_signalfd(fd, *set, flags) : (*guest_errno() = kEFAULT, -1);
