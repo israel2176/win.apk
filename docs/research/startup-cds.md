@@ -133,6 +133,19 @@ The JRE also loses the second CDS archive (`classes_nocoops.jsa`, for heaps over
 32 GB; the runtime uses 1 GB), the JDK's tools and their modules, JFR, JVMCI,
 the jdk.* agents and the incubator modules: 146 → 122 MB.
 
+## After the archive: the rest of a start (issue #137)
+
+Of 114 first starts in CI (medians, install left out), the JVM took 82 ms, the host's natives 70, the manifest and
+class loader 122, the resources 158, the rest of `Boot` 339 and the app's own start to its first frame 782.
+
+- Of the 339 ms, 120 to 155 were the system fonts' families (`Typeface`'s font map). `Boot` makes them on a thread of
+  their own beside the manifest and the resources, and waits for them where they are published.
+- Two full collections fell into a start: HotSpot's for class metadata past 21 MB, and for compiled code past 15% of a
+  cache that is 48 MB under C1 alone. Neither had anything to free. `-XX:MetaspaceSize=256m` and
+  `-XX:ReservedCodeCacheSize=240m` (address space, not memory).
+- Not done: JDK 25's AOT cache instead of JDK 21's archive gave 22 ms on 4,000 classes loaded by a class loader of
+  one's own, as an app's are, and an archive per app under 0.2 s for the median app at 18 MB per 4,000 classes.
+
 ## Safety
 
 - Nothing here can stop a start. HotSpot validates an archive's header, the
