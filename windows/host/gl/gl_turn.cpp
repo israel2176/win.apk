@@ -88,6 +88,10 @@ EGLBoolean gl_turn_make_current(GlMakeCurrentFn fn, EGLDisplay dpy, EGLSurface d
         // longer taken to be any context's state.
         holder(dpy) = EGL_NO_CONTEXT;
         cur = Current{};
+    } else if (cur.dpy == dpy && cur.draw == draw && cur.read == read && cur.ctx == ctx) {
+        // What this thread has current already: ANGLE did nothing (egl_stubs.cpp MakeCurrent), so if
+        // another thread took the display since, the renderer still holds that one's state.
+        if (holder(dpy) != ctx) rebind(cur);
     } else {
         cur.dpy = dpy;
         cur.draw = draw;

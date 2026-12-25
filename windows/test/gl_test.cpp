@@ -191,6 +191,7 @@ void check_two_gl_threads() {
     constexpr uint32_t kRed = 0xff0000ffu, kGreen = 0x00ff00ffu;
     std::atomic<int> step{0};
     bool a_setup = false, a_first = false, a_after = false, b_setup = false, b_first = false, b_after = false;
+    bool a_again = false;
     std::atomic<int> a_wrong{0}, b_wrong{0};
     auto wait_for = [&](int s) {
         while (step.load() < s) std::this_thread::yield();
@@ -207,7 +208,17 @@ void check_two_gl_threads() {
         a_after = a_setup && t.draw(kRed);
         std::printf("  (A drew after B)\n");
         step = 3;
-        wait_for(4);
+        wait_for(4);  // B drew: its state is in the renderer again
+        // A asks for the context it has current, as many renderers do before a frame, and only draws, in blue.
+        if (a_setup) {
+            eglMakeCurrent(dpy, t.pbuffer, t.pbuffer, t.ctx);
+            glUniform4f(t.color, 0, 0, 1, 1);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            unsigned char px[4] = {};
+            glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            a_again = px[0] == 0 && px[1] == 0 && px[2] == 0xff && glGetError() == GL_NO_ERROR;
+        }
+        step = 5;
         for (int i = 0; i < 300 && a_setup; ++i) {
             if (!t.draw(kRed)) a_wrong.fetch_add(1);
         }
@@ -224,6 +235,7 @@ void check_two_gl_threads() {
         wait_for(3);
         b_after = b_setup && t.draw(kGreen);
         step = 4;
+        wait_for(5);
         for (int i = 0; i < 300 && b_setup; ++i) {
             if (!t.draw(kGreen)) b_wrong.fetch_add(1);
         }
@@ -237,6 +249,7 @@ void check_two_gl_threads() {
     check("thread B draws green", b_first);
     check("thread A draws red again after B made its context current (issue #195)", a_after);
     check("thread B draws green again after A", b_after);
+    check("thread A draws after eglMakeCurrent of the context it had current all along", a_again);
     check("A's context was made current again for it", winapk::host::gl_turn_rebinds() > rebinds_before);
     check("both drawing at once, 300 frames each: every frame A's red", a_wrong == 0, a_wrong.load());
     check("  ... and every frame B's green", b_wrong == 0, b_wrong.load());
