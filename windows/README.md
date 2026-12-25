@@ -1892,6 +1892,33 @@ every such change is listed here:
   `StatusBarDriver.java` holds the navigation bar colour rule it took from
   `Activity.java`. Entries below that name these files describe what Win.apk
   changed in them before (docs/research/aosp-app.md).
+- Win.apk's manifest records, deleted: `android/content/IntentFilter.java`,
+  `ComponentName.java`, `android/os/PatternMatcher.java` and
+  `android/content/pm/ActivityInfo.java`, `ServiceInfo.java`,
+  `ProviderInfo.java`, `PermissionInfo.java`, `Signature.java` (AOSP's, from
+  `lib/aosp-app.jar`: `aosp_app_take.sh`, `PARSED_TAKE`;
+  docs/research/core-compat.md, section 6).
+- `com/macapk/loader/AospManifest.java`, new: AOSP's parse of an APK's manifest
+  (`ParsingPackageUtils`), which `Manifest.java` now takes `android:enabled`
+  from instead of reading the attribute's text; `res/ResBackend.java` gains
+  `ensureSystemAssets` for it (docs/research/core-compat.md, section 6).
+- `android/content/pm/PermissionGroupInfo.java`, deleted (AOSP's, `PARSED_TAKE`);
+  `Manifest.java` gains `permissionInfos`, `definedPermissionInfos` and
+  `permissionGroupInfos`, the records AOSP's `PackageInfoUtils` makes of the
+  parse, which `MacApkPackageManager.java`, `PackageManager.java` and
+  `BrokerPermissions.java` (with `platform()`, the platform's manifest read
+  once) ask for instead of building a `PermissionInfo`; `MacApkPackageManager`
+  answers `getPermissionInfo`, `getPermissionGroupInfo`,
+  `getAllPermissionGroups` and `queryPermissionsByGroup` from them;
+  `Environment.getDataDirectoryPath`, hidden, which `PackageInfoUtils` reads
+  (docs/research/core-compat.md, section 6, step 4).
+- Hidden members AOSP's manifest parser calls, added as AOSP declares them
+  (docs/research/core-compat.md, section 6): `Build.VERSION.RESOURCES_SDK_INT`,
+  `StorageManager.convert(String)`, `Log.wtf`'s six-argument entry,
+  `FileUtils.isValidExtFilename`, `buildValidExtFilename` and `trimFilename`,
+  `PackageInfo.composeLongVersionCode`, `TextUtils.length` and `safeIntern`,
+  `PackageManager.APP_DETAILS_ACTIVITY_CLASS_NAME`, and
+  `PackageManager.Property`'s `toBundle` and public constructors.
 - Win.apk's services and receivers, deleted (docs/research/aosp-app.md, "A3
   as built"): `android/app/Service.java`, `IntentService.java`,
   `ServiceRegistry.java` and `android/content/BroadcastReceiver.java` (AOSP's,

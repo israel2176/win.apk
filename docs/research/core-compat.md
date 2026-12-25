@@ -329,12 +329,101 @@ for `enabled`: it does not.
 
 ### Steps
 
-1. The 57 members, as AOSP declares them, each used by nothing yet: a fix.
-2. The 79 classes into `aosp-app.jar`, and this comparison as an informational
-   CI step over the smoke apps: new, an issue.
-3. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through
+1. The members AOSP's parser needs. Where Win.apk's class names no host class
+   and AOSP's has no native method, the class becomes AOSP's instead of
+   gaining members by hand: `IntentFilter`, `ComponentName`, `PatternMatcher`,
+   `Signature`, `ActivityInfo`, `ServiceInfo`, `ProviderInfo` and
+   `PermissionInfo` are (`aosp_app_take.sh`, `PARSED_TAKE`), which supplies 14
+   of the 57. The framework compiled against them unchanged, `LinkScan`'s list
+   gained two references (`ApplicationInfo.longVersionCode` from
+   `ConstrainDisplayApisConfig`, a `dumpDebug`) and lost one, the comparison
+   above came out the same line for line, and `windows/test/aospapp/run.sh`
+   passes. The members the parser reaches when it parses are added as AOSP
+   declares them (`windows/README.md` lists them), so the comparison runs on
+   Win.apk's classes as they are, with no stand-in: `windows/test/manifest/run.sh`,
+   a step of CI's "AOSP app layer" job on pull requests. On the sweep's 92
+   apps it reads 91 and counts 82 fields that differ beyond representation
+   (`service.enabled` 23, `receiver.enabled` 19, `activity.filters` 14,
+   `activity.taskAffinity` 14, `usesPermissions` 7, at the probe's API level
+   29). Left for when the records are built from the parse: `ApplicationInfo`
+   (33; its fields are ones apps read by reflection, so each needs its value
+   where the record is built), `Parcel`'s `String8` arrays,
+   `Environment.getDataDirectoryPath`, `Signature`'s callers.
+2. The parser's classes into `aosp-app.jar` (`aosp_app_take.sh`, `PARSER_TAKE`:
+   132 class files, the jar 0.35 MB larger), so it runs from the runtime's own
+   class path: the comparison's 91 of 92 and 82 differences are unchanged with
+   android-all off the class path. `LinkScan` lists 39 more member references,
+   reached when a `PackageInfo` or `ApplicationInfo` is built from a parse
+   (`PackageImpl.toAppInfo...`), which nothing does yet. The comparison is an
+   informational CI step over the smoke apps, on pull requests.
+3. Win.apk's model takes its answers from AOSP's parse, a family of fields at
+   a time, the hand-written reading of that family deleted with it
+   (`com.macapk.loader.AospManifest`: one parse per file, kept). The first is
+   `android:enabled` of the application and every component: the comparison
+   goes from 82 differences to 37 (`activity.filters` 14,
+   `activity.taskAffinity` 14, `usesPermissions` 7, `configChanges` 2). Where
+   AOSP's parser cannot read a file (a bundle that is not an APK, one split
+   alone, a manifest Android would refuse at install) there is no parse, the
+   log says so once and `Manifest` keeps what it read: a phone would not have
+   installed that package. Then an activity's task affinity (its own, else
+   the application's, else the package), its `configChanges` as
+   `ActivityInfo` holds it on a device (mcc and mnc with what the manifest
+   names), which of an activity's or a receiver's intent filters are
+   registered (AOSP registers none that has no action: 11 activities of the
+   corpus had one), and the permissions requested (AOSP adds
+   `POST_NOTIFICATIONS` to an app that targets below 33: 7 apps). One
+   difference is left of the 82, an intent filter of VLC's start activity,
+   not looked into yet.
+
+   What it costs at an app's start, from the smoke apps' logs on Windows
+   (CI run 46946430140): the parse takes 155 to 180 ms where it is first asked
+   for, of which about 106 ms is the framework's resources (loaded there
+   instead of at the app's first `openAssets`, 124 ms in the run before) and
+   4 ms the app's table (kept: the app's own load then takes 1 ms). About 50 ms
+   is new, the parser's classes loaded and run for the first time; they are not
+   in the class-data sharing list yet.
+4. `MacApkPackageManager` answers from AOSP's `ParsedPackage` through
    `PackageInfoUtils`, one kind of component at a time, `Manifest.java`
    shrinking with it; the comparison is the test at each step.
+
+   **The first kind is built: permissions.** `PackageInfoUtils` is in
+   `lib/aosp-app.jar` (`aosp_app_take.sh`, `PARSER_TAKE`), and the permissions
+   and permission groups a package declares are its records of AOSP's parse
+   (`Manifest.permissionInfos`, `permissionGroupInfos`): label, description,
+   icon, background permission and known certificates with the name, group,
+   protection level and flags Win.apk's reader kept, and the permission trees
+   `PackageInfo.permissions` holds on a device. The three places that built a
+   `PermissionInfo` by hand (`getPackageInfo`, `getPackageArchiveInfo`, the
+   broker's declarations) ask for it; Win.apk's `PermissionGroupInfo` is
+   deleted for AOSP's. With them `getPermissionInfo`,
+   `getPermissionGroupInfo`, `getAllPermissionGroups` and
+   `queryPermissionsByGroup`, which threw or answered nothing, answer as a
+   device's permission registry does, from the platform's manifest
+   (`framework-res-34.apk`, 911 permissions), the app's and those of the
+   installed packages the app may see. `windows/test/manifest/` compares the
+   declared permissions of the 92 apps (no difference) and prints a
+   `REGISTRY` line per answer of the registry.
+
+   Found on the way: AOSP's parser refuses the platform's own file, whose
+   `minSdkVersion` is 34, in a process that presents a lower API level.
+   Win.apk presents each app its own (`PresentedSdk`: the app's targetSdk
+   within 29..36, never below its minSdk; 29 where there is no app, as in the
+   test), so the refusal meets the platform's file for every app targeting
+   below 34, and another package's file that needs more than this app is
+   presented. The platform's permissions are therefore still Win.apk's
+   reading there: right in name, group, protection level and flags, with no
+   label or description. One API level for every app, the platform's, as a
+   device has, would end it; what that costs is a question of its own, not
+   answered here.
+   `getGroupOfPlatformPermission` and `getPlatformPermissionsForGroup` stay
+   as they were: on a device they are PermissionController's table, which
+   Win.apk has no copy of.
+
+   Next, in this order: the application record
+   (`generateApplicationInfo`), then activities and receivers, services,
+   providers. Those generators take the system's state of the package
+   (`PackageStateInternal`, `PackageUserStateInternal`), which Win.apk has to
+   give them first: enabled settings, install time, the data directories.
 
 ## 7. ART's run-tests through the DEX converter
 
