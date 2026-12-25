@@ -3772,8 +3772,9 @@ WINAPK_GUEST_ABI int g_setlogmask(int new_mask) {
     return old;
 }
 WINAPK_GUEST_ABI void g_android_set_abort_message(const char* message) { set_abort_message(message); }
-// The real-time signals an app may use: Bionic keeps the first four for itself (32..35).
-WINAPK_GUEST_ABI int g_sigrtmin() { return 36; }
+// The real-time signals an app may use: Bionic keeps the first nine for itself (32 to 40, AOSP 14's
+// reserved_signals.h; signal.cpp's apply_libc_mask).
+WINAPK_GUEST_ABI int g_sigrtmin() { return 41; }
 WINAPK_GUEST_ABI int g_sigrtmax() { return 64; }
 // mincore: whether each page of the range is in memory. Linux answers from the page tables: a page is
 // resident when it is in RAM, whether or not the process touched it lately. Windows' nearest answer is

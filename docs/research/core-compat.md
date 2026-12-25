@@ -516,7 +516,8 @@ Bionic's test of it; `iconv` and `regcomp`, which only refused, now work:
 Wrong answers put right on the way:
 
 - `aligned_alloc` refuses a size that is not a multiple of the alignment;
-  `strsignal` names the real-time signals from `SIGRTMIN`; `wcstold` returns
+  `strsignal` names the real-time signals from `SIGRTMIN` (41, as Bionic keeps 32 to 40: `sigprocmask`
+  holds 32 blocked and the rest unblocked); `wcstold` returns
   a binary128.
 - A `pthread_key_t` is its slot with the top bit set, as Bionic's, so a key
   never created (0) or already deleted is `EINVAL`, not somebody else's slot.

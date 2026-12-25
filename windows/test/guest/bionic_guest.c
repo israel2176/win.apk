@@ -1762,6 +1762,7 @@ int sigismember(const unsigned long*, int);
 int sigaction(int, const struct guest_sigaction*, struct guest_sigaction*);
 int sigaltstack(const struct guest_stack*, struct guest_stack*);
 int sigprocmask(int, const unsigned long*, unsigned long*);
+static const unsigned long kTimerSignal = 1UL << 31;  // 32, which Bionic's sigprocmask keeps blocked
 int timer_create(int, void*, void**);
 char* dirname(const char*);
 char* basename(const char*);
@@ -1788,7 +1789,8 @@ static void test_signals_and_paths(const char* dir) {
     check("sigaltstack reports SS_DISABLE before one is set", sigaltstack(0, &ss) == 0 && ss.flags == 2, 0);
     unsigned long block = 1UL << 1, was = 99;
     sigprocmask(0, &block, 0);  // SIG_BLOCK
-    check("sigprocmask keeps the thread's mask", sigprocmask(2, 0, &was) == 0 && was == block, 0);
+    check("sigprocmask keeps the thread's mask, and libc's timer signal in it",
+          sigprocmask(2, 0, &was) == 0 && was == (block | kTimerSignal), 0);
     unsigned long none = 0;
     sigprocmask(2, &none, 0);  // SIG_SETMASK: a blocked SIGSEGV would turn a later fault into a crash
     void* timer = 0;
@@ -1948,7 +1950,7 @@ static void test_signal_delivery(void) {
     check("the handler runs with the signal and sa_mask blocked",
           (g_sig_mask_inside & (1UL << 9)) && (g_sig_mask_inside & (1UL << 11)), 0);
     sigprocmask(0, 0, &mask);
-    check("the mask is restored after the handler", mask == 0, 0);
+    check("the mask is restored after the handler", mask == kTimerSignal, 0);
     sa.flags = SA_SIGINFO | SA_NODEFER;
     sa.mask = 0;
     sigaction(10, &sa, 0);
@@ -2019,7 +2021,7 @@ static void test_signal_delivery(void) {
     }
     sigprocmask(0, 0, &mask);
     check("abort() reaches the SIGABRT handler, which siglongjmps out; sigsetjmp(1) restored the mask",
-          reached && mask == 0, 0);
+          reached && mask == kTimerSignal, 0);
     signal(6, 0);
     sigaction(10, &sa, 0);
     g_sig_seen = 0;
@@ -3315,7 +3317,7 @@ static void test_popular_imports(const char* dir) {
           __progname && strlen(__progname) > 0 && strcmp(getprogname(), __progname) == 0, __progname);
     check("sys_signame and strsignal",
           strcmp(sys_signame[11], "segv") == 0 && strcmp(strsignal(11), "Segmentation fault") == 0 &&
-              strstr(strsignal(40), "Real-time") && strstr(strsignal(99), "Unknown"), strsignal(11));
+              strstr(strsignal(41), "Real-time") && strstr(strsignal(99), "Unknown"), strsignal(11));
     int cookie = 0;
     props_seen = props_sdk = 0;
     check("__system_property_foreach visits every property",
@@ -3553,6 +3555,17 @@ static void test_derived_calls(const char* dir) {
           sigset(12, (void*)1) == (void*)0 && sigset(12, (void*)2) == (void*)1 && sigset(12, (void*)0) == (void*)2 &&
               !(sigblock(0) & 0x800),
           0);
+    unsigned long all = ~0ul, now = 0;
+    syscall(14, 2, &(unsigned long){0}, 0, 8);  // rt_sigprocmask(SIG_SETMASK, none): the kernel filters nothing
+    syscall(14, 2, 0, &now, 8);
+    int raw_clear = now == 0;
+    sigprocmask(2, &all, 0);
+    syscall(14, 2, 0, &now, 8);
+    int blocked = (now >> 31 & 0x1ff) == 1;  // signals 32 to 40
+    sigprocmask(1, &all, 0);
+    syscall(14, 2, 0, &now, 8);
+    check("libc's reserved signals: 32 stays blocked, 33 to 40 unblocked",
+          raw_clear && blocked && now == kTimerSignal, 0);
     check("sigignore, siginterrupt", sigignore(12) == 0 && siginterrupt(12, 1) == 0 && sigset(12, 0) == (void*)1, 0);
     check("sighold refuses signal 65: EINVAL", sighold(65) == -1 && *__errno() == 22, 0);
 
