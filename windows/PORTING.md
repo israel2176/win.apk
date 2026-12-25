@@ -752,13 +752,13 @@ applies on Windows, where `FileDescriptor` holds a `handle`.
   was linked with `-Bsymbolic`.
 - Constructors run with the linker lock held. Bionic does the same, so a
   constructor that waits on a thread calling `dlopen` deadlocks on both.
-- Signals are recorded, not delivered: `src/bionic/signal.cpp` keeps what
-  `sigaction`, `sigaltstack`, `sigprocmask` and the POSIX timers were given
-  and answers from it, which is what crash reporters need at load. No handler
-  ever runs. Delivering a fault to one means mapping a Windows exception to an
-  Android `ucontext_t`, and that has to account for the System V red zone,
-  because Windows does not preserve the 128 bytes below rsp when it
-  dispatches an exception.
+- A fault delivered to a guest's handler (`src/bionic/signal.cpp`) has lost the
+  System V red zone of the frame it interrupted: Windows does not preserve the
+  128 bytes below rsp when it dispatches an exception. A leaf function that
+  resumes after the fault and kept live data there misbehaves; a handler that
+  redirects `rip` or fixes a mapping does not. Handlers in arm64 libraries are
+  not called, and one of each signal is pending at a time, the real-time ones
+  too, which Linux queues.
 - Android code does not probe the stack, so guest threads need fully committed
   stacks.
 - `errno` values are Linux numbers. Every shim function that sets `errno` has
@@ -1151,7 +1151,7 @@ normal `System.loadLibrary` path.
 ### M5. Bionic shim (3 to 5 months; the largest milestone)
 
 Status: mostly done (about 520 functions; section 4 lists the files). Still
-planned: delivering signals to guest handlers, `fork` and shipped
+planned: `fork` and shipped
 executables, `/proc` emulation, static ELF TLS, FS-relative rewriting with a
 decoder. Section 7, "Loader and shim", has the details.
 

@@ -252,7 +252,6 @@ WINAPK_GUEST_ABI EGLSurface guest_eglCreatePbufferSurface(EGLDisplay dpy, EGLCon
 WINAPK_GUEST_ABI EGLSurface guest_eglCreatePixmapSurface(EGLDisplay dpy, EGLConfig config, EGLNativePixmapType pixmap, const EGLint *attrib_list) { return eglCreatePixmapSurface(dpy, config, pixmap, attrib_list); }
 WINAPK_GUEST_ABI EGLSurface guest_eglCreatePlatformPixmapSurface(EGLDisplay dpy, EGLConfig config, void *native_pixmap, const EGLAttrib *attrib_list) { return eglCreatePlatformPixmapSurface(dpy, config, native_pixmap, attrib_list); }
 WINAPK_GUEST_ABI EGLSync guest_eglCreateSync(EGLDisplay dpy, EGLenum type, const EGLAttrib *attrib_list) { return eglCreateSync(dpy, type, attrib_list); }
-WINAPK_GUEST_ABI EGLBoolean guest_eglDestroyContext(EGLDisplay dpy, EGLContext ctx) { return eglDestroyContext(dpy, ctx); }
 WINAPK_GUEST_ABI EGLBoolean guest_eglDestroyImage(EGLDisplay dpy, EGLImage image) { return eglDestroyImage(dpy, image); }
 WINAPK_GUEST_ABI EGLBoolean guest_eglDestroySync(EGLDisplay dpy, EGLSync sync) { return eglDestroySync(dpy, sync); }
 WINAPK_GUEST_ABI EGLBoolean guest_eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config, EGLint attribute, EGLint *value) { return eglGetConfigAttrib(dpy, config, attribute, value); }
@@ -1416,7 +1415,6 @@ WINAPK_GUEST_ABI void guest_glWindowRectanglesEXT(GLenum mode, GLsizei count, co
     {"eglCreatePixmapSurface", reinterpret_cast<void*>(&guest_eglCreatePixmapSurface)}, \
     {"eglCreatePlatformPixmapSurface", reinterpret_cast<void*>(&guest_eglCreatePlatformPixmapSurface)}, \
     {"eglCreateSync", reinterpret_cast<void*>(&guest_eglCreateSync)}, \
-    {"eglDestroyContext", reinterpret_cast<void*>(&guest_eglDestroyContext)}, \
     {"eglDestroyImage", reinterpret_cast<void*>(&guest_eglDestroyImage)}, \
     {"eglDestroySync", reinterpret_cast<void*>(&guest_eglDestroySync)}, \
     {"eglGetConfigAttrib", reinterpret_cast<void*>(&guest_eglGetConfigAttrib)}, \

@@ -1099,6 +1099,8 @@ public final class Boot {
         // classesN.dex, so "capable" is the true answer. The JDK reads its own
         // version from VersionProps / java.version, never from this property.
         System.setProperty("java.vm.version", HttpAgent.ART_VM_VERSION);
+        // RuntimeInit.preForkInit's: the platform's MIME types, for libcore and MimeTypeMap.
+        libcore.content.type.MimeMap.setDefaultSupplier(android.content.type.DefaultMimeMapFactory::create);
         // AOSP RuntimeInit.commonInit sets the default HTTP User-Agent here.
         HttpAgent.install();
         // java.time's zone rules are the platform's alone, as on Android: an

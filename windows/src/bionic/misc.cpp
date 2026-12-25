@@ -152,6 +152,16 @@ WINAPK_GUEST_ABI int g_gettimeofday(GuestTimeval* tv, void*) {
     }
     return 0;
 }
+// A loop that watches the clock is in guest code for a sliver of its time, where a signal could stop
+// it: it takes what was posted to it here.
+WINAPK_GUEST_ABI int g_clock_gettime_call(int clock, GuestTimespec* ts) {
+    signal_take_posted();
+    return g_clock_gettime(clock, ts);
+}
+WINAPK_GUEST_ABI int g_gettimeofday_call(GuestTimeval* tv, void* tz) {
+    signal_take_posted();
+    return g_gettimeofday(tv, tz);
+}
 WINAPK_GUEST_ABI int64_t g_time(int64_t* t) {
     const int64_t s = realtime_ns() / 1000000000LL;
     if (t) *t = s;
@@ -1452,13 +1462,13 @@ WINAPK_GUEST_ABI int g_getppid() { return 1; }
 // An app's uid: android.os.Process.myUid(), which Boot gives the shim (set_app_uid); the same
 // for every id here, and the owner of the app's files (stat).
 WINAPK_GUEST_ABI uint32_t g_getuid() { return app_uid(); }
-// kill(getpid()) and the process-group forms land on the calling thread, as
-// a process-directed signal lands on whichever thread does not block it.
+// kill(getpid()) and the process-group forms go to the process: the calling
+// thread runs the handler unless it blocks the signal (signal_send_process).
 // Other processes are not the app's to signal here.
 WINAPK_GUEST_ABI int g_kill(int pid, int sig) {
     if (int r = 0; pid > 0 && child_kill(pid, sig, &r)) return r;
     if (pid != g_getpid() && pid != 0 && pid != -1) return *guest_errno() = kESRCH, -1;
-    const int err = signal_send(0, sig);
+    const int err = signal_send_process(sig, nullptr, GetCurrentThreadId());
     if (err) return *guest_errno() = err, -1;
     return 0;
 }
@@ -3948,10 +3958,10 @@ const ShimSymbol kSymbols[] = {
     WINAPK_SHIM("cfsetospeed", g_cfsetspeed),
     WINAPK_SHIM("cfsetspeed", g_cfsetspeed),
     WINAPK_SHIM("cfmakeraw", g_cfmakeraw),
-    WINAPK_SHIM("clock_gettime", g_clock_gettime),
+    WINAPK_SHIM("clock_gettime", g_clock_gettime_call),
     WINAPK_SHIM("timespec_get", g_timespec_get),
     WINAPK_SHIM("clock_getres", g_clock_getres),
-    WINAPK_SHIM("gettimeofday", g_gettimeofday),
+    WINAPK_SHIM("gettimeofday", g_gettimeofday_call),
     WINAPK_SHIM("time", g_time),
     WINAPK_SHIM("difftime", g_difftime),
     WINAPK_SHIM("clock", g_clock),

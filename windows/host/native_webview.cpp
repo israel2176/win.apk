@@ -1647,7 +1647,8 @@ std::wstring cookie_header(ICoreWebView2CookieList* list) {
         c->get_Name(&name);
         c->get_Value(&value);
         if (!out.empty()) out += L"; ";
-        out += wv2::take_co_string(name) + L"=" + wv2::take_co_string(value);
+        const std::wstring key = wv2::take_co_string(name);
+        out += (key.empty() ? key : key + L"=") + wv2::take_co_string(value);
     }
     return out;
 }
@@ -1673,8 +1674,9 @@ void set_cookie_now(ICoreWebView2CookieManager* m, const std::wstring& url, cons
     }
     if (parts.empty() || parts[0].empty()) return;
     const size_t eq = parts[0].find(L'=');
-    const std::wstring name = trim(eq == std::wstring::npos ? parts[0] : parts[0].substr(0, eq));
-    const std::wstring val = eq == std::wstring::npos ? L"" : trim(parts[0].substr(eq + 1));
+    // Chrome's: with no '=' the cookie has no name.
+    const std::wstring name = eq == std::wstring::npos ? L"" : trim(parts[0].substr(0, eq));
+    const std::wstring val = trim(eq == std::wstring::npos ? parts[0] : parts[0].substr(eq + 1));
     // The URL's host and, as a device does, "/" for the path.
     std::wstring host;
     {

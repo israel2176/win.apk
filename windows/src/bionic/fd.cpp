@@ -558,6 +558,7 @@ struct GuestItimerspec {
     int64_t interval_sec, interval_nsec, value_sec, value_nsec;
 };
 
+}  // namespace
 int64_t clock_now_ns(int clock) {
     if (clock == 0 || clock == 5 || clock == 8) {  // REALTIME, REALTIME_COARSE, REALTIME_ALARM
         FILETIME ft;
@@ -574,6 +575,7 @@ int64_t clock_now_ns(int clock) {
     QueryPerformanceCounter(&c);
     return static_cast<int64_t>(c.QuadPart / freq * 1000000000LL + (c.QuadPart % freq) * 1000000000LL / freq);
 }
+namespace {
 
 class TimerFd final : public FdObject {
 public:

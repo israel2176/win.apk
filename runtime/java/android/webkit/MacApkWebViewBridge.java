@@ -819,7 +819,7 @@ final class MacApkWebViewBridge {
      *  DefaultFileNameMap.getContentTypeFor (API 34): drop a fragment, a
      *  trailing '/' is text/html, then try the extension after each '.' of the
      *  last path segment, longest first ("tar.gz" before "gz"), against the
-     *  platform MimeMap -- which in this tree is MimeTypeMap. */
+     *  platform MimeMap, through MimeTypeMap. */
     static String macapkGuessContentTypeFromName(String filename) {
         int fragmentIndex = filename.indexOf('#');
         if (fragmentIndex >= 0) filename = filename.substring(0, fragmentIndex);

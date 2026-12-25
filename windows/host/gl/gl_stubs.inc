@@ -20,8 +20,7 @@ extern "C" EGLBoolean EGLAPIENTRY eglChooseConfig(EGLDisplay dpy, const EGLint *
     using Fn = EGLBoolean(EGLAPIENTRY*)(EGLDisplay dpy, const EGLint *attrib_list, EGLConfig *configs, EGLint config_size, EGLint *num_config);
     static const Fn fn = reinterpret_cast<Fn>(winapk::host::gl_proc("eglChooseConfig", winapk::host::GlLib::Egl));
     if (!fn) return {};
-    winapk::host::GlTurn turn(false);
-    return fn(dpy, attrib_list, configs, config_size, num_config);
+    return winapk::host::gl_choose_config(fn, dpy, attrib_list, configs, config_size, num_config);
 }
 
 extern "C" EGLint EGLAPIENTRY eglClientWaitSync(EGLDisplay dpy, EGLSync sync, EGLint flags, EGLTime timeout) {
@@ -154,8 +153,7 @@ extern "C" EGLBoolean EGLAPIENTRY eglGetConfigs(EGLDisplay dpy, EGLConfig *confi
     using Fn = EGLBoolean(EGLAPIENTRY*)(EGLDisplay dpy, EGLConfig *configs, EGLint config_size, EGLint *num_config);
     static const Fn fn = reinterpret_cast<Fn>(winapk::host::gl_proc("eglGetConfigs", winapk::host::GlLib::Egl));
     if (!fn) return {};
-    winapk::host::GlTurn turn(false);
-    return fn(dpy, configs, config_size, num_config);
+    return winapk::host::gl_get_configs(fn, dpy, configs, config_size, num_config);
 }
 
 extern "C" EGLContext EGLAPIENTRY eglGetCurrentContext(void) {

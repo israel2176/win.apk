@@ -53,7 +53,7 @@ the existing design; "feature" and "structural" start as an issue.
 | # | Gap | Evidence | Impact | Layer | Kind |
 |---|---|---|---|---|---|
 | 1 | No measurement past the first screen: no conformance number for the shim, JNI, the framework or GLES | Zero stub hits in 102 logs while 483 libc symbols are absent; every gap below was found by reading code or by a user's crash | all | all | structural (section 3) |
-| 2 | Signals are recorded, never delivered (`src/bionic/signal.cpp`); timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
+| 2 | (Since done, but for handlers in arm64 libraries: `src/bionic/signal.cpp`, `timers.cpp`.) Signals are recorded, never delivered; timers (`alarm`, `setitimer`, `timer_create`) never fire | `sigaction` 11 apps, `signal` 7, `kill` 6, `raise` 5, `alarm` 3, `sigaltstack` 2; PORTING "Loader and shim" | 11+ | shim | feature |
 | 3 | `fork`/`vfork`/`clone` fail with ENOSYS; no ptys | `fork` 10 apps, `execvp` 7, `waitpid` 9, `popen` 5, `system` 6; Terminal draws blank; [#117](https://github.com/israel2176/win.apk/issues/117) | 10 | shim | feature |
 | 4 | `swprintf` missing: the stub returns 0, which says "wrote nothing" and leaves the buffer as it was | 18 apps (every statically linked libc++: `std::to_wstring`) | 18, rarely called | shim | fix |
 | 5 | `symlink` fails with EPERM | 11 apps | 11 | shim | feature |
@@ -549,9 +549,9 @@ themselves. By Bionic's suite:
 | `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `pathconf`, `brk`, `sysconf(_SC_ARG_MAX)` |
 | Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `glob` and `nftw` (not there), `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
-| `signal` | 34 | `sigqueue`, `sigaltstack`, `sigsuspend`, real-time signals (#391) |
+| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (#391) |
 | `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |
-| `time` | 26 | POSIX timers, which are created and never fire; `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (below) |
+| `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (below) |
 | `stdlib` | 22 | pseudo-terminals, `system`, `realpath` (below) |
 | `netdb` | 19 | `gethostbyaddr`, `gethostent`, the host names of loopback |
 | `math_h` (twice, the second with long double) | 12 | a result one unit in the last place off |
@@ -583,3 +583,115 @@ carries; built into the shim over its `read`, `write` and `lseek`, they would
 give Android's answers by construction and close most of 286 tests' worth at
 once. That replaces a layer, so it
 is an issue (#388), not a change made here.
+
+## 9. CtsJniTestCases in Win.apk
+
+Google's own tests of JNI and of how an app's libraries load (AOSP 14's
+`cts/tests/tests/jni`), built with the SDK's tools and the NDK as one app
+(`windows/test/jnicts/build.sh`): the module's sources as they are, an activity
+in place of its instrumentation. `run.sh` runs it and compares each test with
+`known.txt`, a step of CI's "Bionic's tests through the shim" job.
+
+159 of 162 pass. What the first run found, fixed with it:
+
+- `JNIEnv::GetVersion` answered HotSpot's `0x150000`; ART's is
+  `JNI_VERSION_1_6`.
+- `android_get_LD_LIBRARY_PATH`, which libdl exports, was not there: a call
+  through its weak symbol ended the process.
+- A system library opened by any path that ended in its name, so
+  `/system/lib64/libicuuc.so`, which no phone has since Android 10, opened,
+  and a library an app ships under a system library's name was not loaded from
+  its own path.
+- `libnativehelper.so` (public since Android 12) was not found:
+  `JNI_GetCreatedJavaVMs` and `AFileDescriptor_*`.
+
+What is left: `libRS.so` (RenderScript) is not there; there are no linker
+namespaces, so a library that two class loaders' libraries both need is one
+copy, where Android loads one for each; and `/system/lib64` and the APEXes'
+library folders are not there as folders.
+
+## 10. Robolectric's tests in Win.apk
+
+Robolectric keeps tests of the framework that must pass on a device too
+(`integration_tests/ctesque`), and most of CTS's graphics tests
+(`integration_tests/nativegraphics`), all written for JUnit 4 with
+androidx.test. `windows/test/ctesque/build.sh` builds both, from the copy AOSP
+keeps of Robolectric, as two apps with the SDK's tools; an activity runs them,
+each class on its own, and `standin/` answers what the tests ask of Robolectric
+itself (the API level, a few "shadows") as a device would. `run.sh` compares
+each test with the module's `known.txt`; a step of CI's "Bionic's tests through
+the shim" job.
+
+ctesque: 412 of 418 pass; the first run, 384. nativegraphics: 729 of 745, of a
+suite the first run did not reach the end of. What they found, fixed with them:
+
+- `Path.getPathIterator` (API 34) ended the process: AOSP's native writes the
+  points at the address `VMRuntime.addressOf` gives of a Java array, which
+  HotSpot has none of to give.
+- `BitmapFactory.decodeFileDescriptor` gave null and `ImageDecoder` refused a
+  `File`: AOSP's natives take the descriptor's number, which Java's have not on
+  Windows. Only HEIF and AVIF were read from one.
+- SQLite's errors were other exceptions with other messages, a query that
+  failed midway ended quietly, `REGEXP` was missing, and an open database's
+  file could not be deleted.
+- `ContentResolver.openInputStream` and its like gave null for an address no
+  provider serves, where Android throws `FileNotFoundException`, and did not
+  open `android.resource:`. Its queries and calls still give null or 0 for an
+  unknown provider where Android's `insert`, `update`, `delete` and `call`
+  throw `IllegalArgumentException`.
+- `Time`, `Rational`, `SpannableString`, `SpannedString`, `MimeTypeMap`,
+  `MotionEvent`, `KeyCharacterMap`, `CookieManager` and `PackageManager`
+  differed from AOSP in details; `Rational`, the two strings and `MimeTypeMap`
+  are AOSP's own classes now.
+
+The largest group left is one cause: an `ImageReader`'s window is a stub on
+AOSP's graphics, so a frame drawn into it, `Bitmap.createBitmap(Picture)`'s
+among them, does not come back.
+
+## 11. dEQP's GLES2 and EGL tests in Win.apk
+
+dEQP is the graphics part of CTS (AOSP 14's `external/deqp`).
+`windows/test/deqp/build.sh` builds its GLES2 and EGL modules with the NDK as
+one app, with Android's must-pass lists beside it; `run.py` runs a list in
+batches, as Tradefed does on a device, takes a case that ends the process as
+Crash and goes on with the rest, and counts as CTS counts (NotSupported is a
+pass). CI runs both lists on Windows (Direct3D's WARP), informational, on
+pull requests, in about seven minutes. By hand:
+
+```bash
+windows/test/deqp/build.sh deqp-out
+python windows/test/deqp/run.py results deqp-out/deqp.apk deqp-out/gles2-master.txt -- stage/bin/winapk-runtime.exe
+```
+
+| List | Windows, WARP | Wine, llvmpipe |
+|---|---|---|
+| GLES2, 14,269 cases | 13,904 (97.4%) | 13,716 (96.1%) |
+| EGL, 3,825 cases | 3,783 (98.9%), before the last fix below | 3,793 (99.2%), from 3,667 at first |
+
+What the EGL list found, fixed with it. Of the pbuffer Win.apk puts behind an
+app's window (`windows/host/gl/guest_gl.cpp`):
+
+- The first viewport and scissor box were the pbuffer's, a square larger than
+  the window, so an app that never calls `glViewport` drew stretched and cut.
+- In a config without alpha, pixels read back had alpha 0 until something
+  cleared the whole surface.
+- `eglQuerySurface` answered for what only a pbuffer has, where the value must
+  be left alone.
+- The error of a window surface that could not be made was read for the log,
+  and the app was told `EGL_SUCCESS`.
+
+And of the configs an app is offered (`windows/host/gl/gl_configs.h`), which
+only Windows showed: ANGLE has RGBA4444 configs there, and EGL sorts the
+smallest first, so an app that names no color sizes and takes the first got a
+window of 16 shades a channel where a phone gives RGB565. RGBA4444 and
+RGBA5551 are no longer offered: 12 `preserve_swap` cases failed by it.
+
+What is left in GLES2 on Windows is ANGLE's on Direct3D 11: front and back
+stencil masks that differ and a constant color blended with a constant alpha,
+which Direct3D has no way to do and ANGLE refuses with `GL_INVALID_OPERATION`
+(`fragment_ops`), and a depth range from far to near. Under Wine two-component
+byte attributes fail too. In EGL: `AHardwareBuffer`, which `libandroid.so` does
+not have (13 cases, each a call through a null pointer); `glCopyTexSubImage2D`
+into a texture made from an `EGLImage` another context made, which crashes in
+Direct3D under ANGLE's own call, on Windows and under Wine, though the calls
+come one at a time (`gl_turn.h`; 16 cases); a floating-point window surface.

@@ -2097,7 +2097,7 @@ jobs:
         id: program
         with:
           path: bionic-tests-out
-          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc') }}
+          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc', 'windows/test/jnicts/**') }}
       - name: Build
         if: steps.program.outputs.cache-hit != 'true'
         run: |
@@ -2107,6 +2107,28 @@ jobs:
           mkdir -p bionic-tests-out
           cp "$RUNNER_TEMP/bionictests/bionic-tests" "$RUNNER_TEMP/bionictests/not-compiled.txt" \
             "$RUNNER_TEMP/bionictests/not-linked.txt" bionic-tests-out/
+          # CtsJniTestCases as an app (windows/test/jnicts), on the same NDK.
+          ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/jnicts/build.sh "$RUNNER_TEMP/jnicts"
+          cp "$RUNNER_TEMP/jnicts/jnicts.apk" bionic-tests-out/
+      - uses: actions/cache@v6
+        id: ctesque
+        with:
+          path: ctesque-out
+          key: ctesque-${{ hashFiles('windows/test/ctesque/**', 'windows/test/aospgfx/fetch.sh') }}
+      - name: Build Robolectric's tests of the framework
+        # As two apps (windows/test/ctesque); a server that does not answer must not cost the job Bionic's tests.
+        if: steps.ctesque.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          windows/test/ctesque/build.sh "$RUNNER_TEMP/ctesque"
+          mkdir -p ctesque-out
+          cp "$RUNNER_TEMP"/ctesque/*.apk ctesque-out/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ctesque-apps
+          retention-days: 3
+          path: ctesque-out
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: bionic-tests-program
@@ -2147,6 +2169,36 @@ jobs:
             "$(cygpath -w "$PWD/bionic-root")" -- "$PWD/build/winapk-exec-test.exe" || rc=$?
           cat bionic-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-stage
+          path: stage
+      - name: CtsJniTestCases in Win.apk
+        continue-on-error: true
+        run: |
+          # Google's tests of JNI and of an app's library loading, as an app (windows/test/jnicts).
+          rc=0
+          windows/test/jnicts/run.sh ./stage/bin/winapk-runtime.exe bionic-tests-out/jnicts.apk jnicts-results || rc=$?
+          cat jnicts-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
+      - uses: actions/download-artifact@v8
+        id: ctesque
+        continue-on-error: true
+        with:
+          name: ctesque-apps
+          path: ctesque-out
+      - name: Robolectric's tests of the framework in Win.apk
+        if: steps.ctesque.outcome == 'success'
+        continue-on-error: true
+        run: |
+          rc=0
+          windows/test/ctesque/run.sh ./stage/bin/winapk-runtime.exe ctesque-out ctesque-results || rc=$?
+          cat ctesque-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2157,6 +2209,90 @@ jobs:
             bionic-results/summary.md
             bionic-results/lost.txt
             bionic-results/logs/**
+            jnicts-results/*.txt
+            jnicts-results/run.log
+            ctesque-results/summary.md
+            ctesque-results/*/results.txt
+            ctesque-results/*/run.log
+
+  deqp-build:
+    # dEQP, the GLES2 and EGL tests of Android's CTS (AOSP 14's external/deqp), as an app, built with the
+    # NDK (windows/test/deqp/build.sh; r26d, fetched only when the app is not cached).
+    name: dEQP, built (informational)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: app
+        with:
+          path: deqp-out
+          key: deqp-${{ hashFiles('windows/test/deqp/build.sh', 'windows/test/deqp/AndroidManifest.xml', 'windows/test/deqp/src/**') }}
+      - name: Build
+        if: steps.app.outputs.cache-hit != 'true'
+        run: |
+          command -v ninja > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build; }
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/deqp/build.sh "$RUNNER_TEMP/deqp"
+          mkdir -p deqp-out
+          cp "$RUNNER_TEMP"/deqp/{deqp.apk,gles2-master.txt,egl-master.txt} deqp-out/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deqp-app
+          retention-days: 3
+          path: deqp-out
+
+  deqp:
+    # Android's must-pass lists for GLES2 and EGL, in Win.apk on Windows
+    # (windows/test/deqp/run.py, docs/research/core-compat.md section 11). On pull requests only,
+    # informational, and not one of "CI result"'s stages.
+    name: dEQP in Win.apk (informational)
+    needs: [changes, build, deqp-build]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
+      needs.deqp-build.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-stage
+          path: stage
+      - uses: actions/download-artifact@v8
+        with:
+          name: deqp-app
+          path: deqp-app
+      - name: The tests
+        continue-on-error: true
+        run: |
+          rc=0
+          for list in gles2 egl; do
+            python windows/test/deqp/run.py deqp-results/$list deqp-app/deqp.apk deqp-app/$list-master.txt \
+              --jobs 3 -- "$PWD/stage/bin/winapk-runtime.exe" || rc=$?
+            cat deqp-results/$list/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          done
+          exit $rc
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: deqp
+          retention-days: 7
+          path: |
+            deqp-results/*/results.txt
+            deqp-results/*/summary.md
+            deqp-results/*/failed.qpa
+            deqp-results/*/logs/**
 
   ui-oracle:
     # The UI gate's first half, on Linux and beside the Windows build: Android's
