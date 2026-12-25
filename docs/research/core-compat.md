@@ -422,11 +422,43 @@ for `enabled`: it does not.
    as they were: on a device they are PermissionController's table, which
    Win.apk has no copy of.
 
-   Next, in this order: the application record
-   (`generateApplicationInfo`), then activities and receivers, services,
-   providers. Those generators take the system's state of the package
-   (`PackageStateInternal`, `PackageUserStateInternal`), which Win.apk has to
-   give them first: enabled settings, install time, the data directories.
+   **The second is built: the application record.** `ApplicationInfo` is
+   AOSP's class (Win.apk's is deleted), and the application's record is the one
+   `PackageInfoUtils.generateApplicationInfo` makes of the parse, with the
+   flags' gates as the server applies them (`metaData` only for
+   `GET_META_DATA`). The generator takes the system's state of the package,
+   `PackageStateInternal` and `PackageUserStateInternal`, the server's
+   `PackageSetting` on a device. Win.apk keeps no such table, so
+   `AospManifest` hands it an object that answers what the package manager
+   knows (installed, the enabled setting) and, for the rest of the two
+   interfaces, what a package installed for the one user with nothing else
+   set answers. What the server decides at install, `MacApkPackageManager`
+   sets on the record as before: the uid, the installed files by their
+   Android names, the data and native library directories. Where there is no
+   AOSP parse the record is still filled from `Manifest`'s reading.
+
+   Two things differ from the server. It computes the record's three flag
+   words once, when it finishes the package at the end of an install
+   (`PackageImpl.hideAsFinal`); that step also asks the system configuration
+   (`SystemConfig`, for the hidden-API allowlist), which belongs to the system
+   server's process and says so when another one reads it. The parse is
+   therefore not finished, and the words are computed per record: the first
+   two by the functions the server calls (`appInfoFlags`,
+   `appInfoPrivateFlags`), the third as its function does without the
+   allowlist. And the uid of a record Win.apk makes with no table of uids
+   (the broker off) is 10000, as Win.apk's class started at; AOSP's field
+   starts at 0.
+
+   `windows/test/manifest/` compares, per app, the record through AOSP with
+   the one filled from `Manifest`'s reading (`APPINFO-DIFF`). On the 92 apps:
+   the same but for `FLAG_IS_GAME`, which Win.apk's reading never set (10
+   apps), the label's resource where Win.apk's reading found another one of
+   that name (4 apps), and a meta-data value given as a resource, which the
+   test's own reading leaves a reference (3 values).
+
+   Next, in this order: activities and receivers (`generateActivityInfo`),
+   services, providers. Their generators take the same state, and the
+   enabled setting of each component with it.
 
 ## 7. ART's run-tests through the DEX converter
 

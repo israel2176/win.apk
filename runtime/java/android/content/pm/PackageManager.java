@@ -692,6 +692,7 @@ public abstract class PackageManager {
         // (the field's own initializer is INTERNAL_ONLY, a different default).
         info.installLocation = PackageInfo.INSTALL_LOCATION_UNSPECIFIED;
         ApplicationInfo ai = new ApplicationInfo();
+        ai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
         ai.packageName      = m.packageName;
         ai.className        = m.applicationClass;
         ai.processName      = m.packageName;

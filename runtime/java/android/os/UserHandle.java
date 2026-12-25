@@ -50,6 +50,10 @@ public final class UserHandle implements Parcelable {
     // synthesizes >= 100000. Process.isApplicationUid()/isApp() below depend on
     // the real formula, not the identity shortcut.
     public static int getAppId(int uid)    { return uid % PER_USER_RANGE; }
+    /** AOSP getUid (hidden): the uid of an app id for a user. */
+    public static int getUid(int userId, int appId) {
+        return appId >= 0 ? userId * PER_USER_RANGE + (appId % PER_USER_RANGE) : appId;
+    }
     public static int myUserId()           { return USER_SYSTEM; }
     public static UserHandle of(int userId){ return new UserHandle(userId); }
 

@@ -9,7 +9,8 @@
 // when the activity names none; its configChanges; which of its intent filters are registered
 // (none without an action); the permissions the package requests; and the permissions and
 // permission groups it declares, each made into the record PackageManager hands out by the system
-// server's own PackageInfoUtils.
+// server's own PackageInfoUtils; and the application's own record, ApplicationInfo, made by the
+// same class from the parse and the system's state of the package (applicationInfo below).
 //
 // One parse per file, kept. Where AOSP's parser cannot read the file (a bundle that is not an APK,
 // one split alone, a manifest Android would refuse at install, a JVM with no AOSP resources or
@@ -56,9 +57,11 @@ final class AospManifest {
     private final List<com.android.server.pm.pkg.component.ParsedPermission> permissions;
     private final List<com.android.server.pm.pkg.component.ParsedPermissionGroup> permissionGroups;
     private final String packageName;
+    private final ParsedPackage pkg;
 
     private AospManifest(ParsedPackage p) {
         packageName = p.getPackageName();
+        pkg = p;
         applicationEnabled = p.isEnabled();
         note(p.getActivities());
         for (com.android.server.pm.pkg.component.ParsedActivity act : p.getActivities()) {
@@ -148,6 +151,80 @@ final class AospManifest {
             out.add(com.android.server.pm.parsing.PackageInfoUtils.generatePermissionGroupInfo(g, flags));
         }
         return out;
+    }
+
+    /** ApplicationInfo as the system server makes it for these flags
+     *  (PackageInfoUtils.generateApplicationInfo): everything the manifest says of the
+     *  application, with the flags' gates (metaData only for GET_META_DATA). `enabledSetting` is
+     *  PackageManager.setApplicationEnabledSetting's state of the package. What the system decides
+     *  at install is not in it and the caller's to set, as the server sets it on the package before
+     *  this: the uid, the installed files' paths, the native library directory. */
+    android.content.pm.ApplicationInfo applicationInfo(long flags, int enabledSetting) {
+        if (TRANSIENT == null) return null;
+        Map<String, Object> user = new HashMap<>();
+        user.put("isInstalled", true);
+        user.put("getEnabledState", enabledSetting);
+        Map<String, Object> state = new HashMap<>();
+        state.put("getTransientState", TRANSIENT);
+        com.android.server.pm.pkg.PackageStateInternal setting =
+                state(com.android.server.pm.pkg.PackageStateInternal.class, state);
+        android.content.pm.ApplicationInfo info =
+                com.android.server.pm.parsing.PackageInfoUtils.generateApplicationInfo(pkg, flags,
+                        state(com.android.server.pm.pkg.PackageUserStateInternal.class, user), 0, setting);
+        if (info == null) return null;
+        // The manifest's flags. The server computes the three words once, when it finishes the
+        // package at the end of an install (PackageImpl.hideAsFinal), and the generator starts from
+        // them. That step also asks the system configuration (SystemConfig, for the hidden-API
+        // allowlist), a table of the system server's own process that Win.apk has none of, so the
+        // parse is not finished here and the words are computed per record: the first two by the
+        // functions the server calls, the third as its function does without the allowlist.
+        info.flags |= com.android.server.pm.parsing.PackageInfoUtils.appInfoFlags(pkg, setting);
+        info.privateFlags |= com.android.server.pm.parsing.PackageInfoUtils.appInfoPrivateFlags(pkg, setting);
+        if (pkg.isProfileable()) info.privateFlagsExt |= android.content.pm.ApplicationInfo.PRIVATE_FLAG_EXT_PROFILEABLE;
+        if (pkg.hasRequestForegroundServiceExemption()) {
+            info.privateFlagsExt |= android.content.pm.ApplicationInfo.PRIVATE_FLAG_EXT_REQUEST_FOREGROUND_SERVICE_EXEMPTION;
+        }
+        if (pkg.isAttributionsUserVisible()) {
+            info.privateFlagsExt |= android.content.pm.ApplicationInfo.PRIVATE_FLAG_EXT_ATTRIBUTIONS_ARE_USER_VISIBLE;
+        }
+        if (pkg.isOnBackInvokedCallbackEnabled()) {
+            info.privateFlagsExt |= android.content.pm.ApplicationInfo.PRIVATE_FLAG_EXT_ENABLE_ON_BACK_INVOKED_CALLBACK;
+        }
+        return info;
+    }
+
+    // The system's state of a package, PackageStateInternal and PackageUserStateInternal, is the
+    // system server's PackageSetting on a device. Win.apk keeps no such table: what it knows of an
+    // installed package (its uid, its files, its enabled setting) is the package manager's, and
+    // the generators are given an object that answers those and, for the rest of the two
+    // interfaces, what a package installed for the one user with nothing else set answers: false,
+    // zero, none.
+    private static <T> T state(Class<T> type, Map<String, Object> answers) {
+        return type.cast(java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type },
+                (proxy, method, args) -> {
+                    Object v = answers.get(method.getName());
+                    if (v != null) return v;
+                    Class<?> r = method.getReturnType();
+                    if (r == boolean.class) return false;
+                    if (r == int.class) return 0;
+                    if (r == long.class) return 0L;
+                    if (r == float.class) return 0f;
+                    return null;
+                }));
+    }
+
+    /** PackageStateInternal.getTransientState of such a package: no shared libraries, not hidden.
+     *  By reflection: the constructor names PackageSetting, which javac has no class of. */
+    private static final Object TRANSIENT;
+    static {
+        Object t = null;
+        try {
+            t = com.android.server.pm.pkg.PackageStateUnserialized.class.getDeclaredConstructors()[0]
+                    .newInstance(new Object[] { null });
+        } catch (Throwable e) {
+            NativeLog.w(TAG, "no PackageStateUnserialized (" + e + "); application records are Manifest's");
+        }
+        TRANSIENT = t;
     }
 
     // path -> { length, modified, AospManifest or NONE }

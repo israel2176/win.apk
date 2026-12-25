@@ -228,6 +228,7 @@ public final class MacApkPackageManager extends PackageManager {
             hi.signingInfo = new android.content.pm.SigningInfo(hi.signatures);
             android.content.pm.ApplicationInfo hai =
                 new android.content.pm.ApplicationInfo();
+            hai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
             hai.packageName = MACAPK_HOST_PACKAGE;
             hai.enabled = true;
             hi.applicationInfo = hai;
@@ -1338,6 +1339,7 @@ public final class MacApkPackageManager extends PackageManager {
             info.versionCode     = (int) row.versionCode;
             info.longVersionCode = row.versionCode;
             ApplicationInfo ai = new ApplicationInfo();
+            ai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
             ai.packageName = row.pkg;
             ai.processName = row.pkg;
             if (apk != null) {
@@ -2753,6 +2755,7 @@ public final class MacApkPackageManager extends PackageManager {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
         app.packageName = DOCUMENTSUI_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -2768,6 +2771,7 @@ public final class MacApkPackageManager extends PackageManager {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
         app.packageName = MACAPK_HOST_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -2814,6 +2818,7 @@ public final class MacApkPackageManager extends PackageManager {
         ai.exported = true;
         ai.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
         app.packageName = MACAPK_INSTALLER_PACKAGE;
         ai.applicationInfo = app;
         ri.activityInfo = ai;
@@ -4696,9 +4701,20 @@ public final class MacApkPackageManager extends PackageManager {
     }
 
     private ApplicationInfo makeAppInfo(int flags) {
-        ApplicationInfo info = new ApplicationInfo();
+        // What the manifest says of the application is AOSP's reading of it, made into the record
+        // by the system server's own PackageInfoUtils (Manifest.applicationInfo). Where there is no
+        // AOSP parse of the file, `parsed` false, the record is filled from Manifest's reading as
+        // before. What the system decides at install is set on either below: the uid, the
+        // installed files by their Android names, the data and native library directories.
+        Manifest am = manifest();
+        ApplicationInfo info = am != null ? am.applicationInfo(flags, applicationEnabledSetting) : null;
+        final boolean parsed = info != null;
+        if (!parsed) info = new ApplicationInfo();
+        // An app's uid where no table of them is kept (below): the record's own start is 0, root,
+        // and the server's -1 for a package it gave none.
+        info.uid = android.os.Process.FIRST_APPLICATION_UID;
         info.packageName      = this.packageName;
-        info.processName      = this.packageName;
+        if (!parsed) info.processName = this.packageName;
         // THIS package's app uid (AppUids, per package with the broker on; the
         // field's default otherwise) -- also when this PM answers for a peer.
         if (AppUids.enabled()) {
@@ -4706,8 +4722,10 @@ public final class MacApkPackageManager extends PackageManager {
             int u = AppUids.uidFor(this.packageName, um != null ? um.sharedUserId : null);
             if (u > 0) info.uid = u;
         }
-        info.minSdkVersion    = this.minSdk;
-        info.targetSdkVersion = this.targetSdk;
+        if (!parsed) {
+            info.minSdkVersion    = this.minSdk;
+            info.targetSdkVersion = this.targetSdk;
+        }
         // `<application android:enabled>`. This field defaulted to true and was
         // never assigned, which made the application half of
         // `ComponentInfo.isEnabled() == enabled && applicationInfo.enabled`
@@ -4715,7 +4733,7 @@ public final class MacApkPackageManager extends PackageManager {
         // what it declared. MEASURED over the 64-package corpus: zero apps
         // declare it, so this changes no behaviour today; it exists so the
         // first app that does declare it is answered correctly.
-        {
+        if (!parsed) {
             Manifest m = manifest();
             info.enabled = (m == null) || m.applicationEnabled;
             // PackageInfoUtils.updateApplicationInfo: setApplicationEnabledSetting's value over it.
@@ -4819,6 +4837,21 @@ public final class MacApkPackageManager extends PackageManager {
         // MACAPK_DATADIR_DEVICE (EXPERIMENT): also present nativeLibraryDir under /data/app so a
         // guest (pairip) that reads it and strips "/lib/arm64" gets the /data/app-shaped code dir
         // its path-fidelity check wants. Lib LOADING uses AppClassLoader.findLibrary(appDir), not
+        // StorageManager.UUID_DEFAULT -- the UUID of internal ("private")
+        // storage, which is the volume every Mac.apk app's data lives on.
+        // AOSP frameworks/base core/java/android/os/storage/StorageManager.java:
+        //   public static final UUID UUID_DEFAULT =
+        //       UUID.fromString("41217664-9172-527a-b3d5-edabb50a7d69");
+        info.storageUuid = UUID_DEFAULT;
+        if (parsed) {
+            // A platform package (the store, Play services) is a system app on every device: what
+            // the server's scan of /system says there (applicationFlags has the rest).
+            if (platformSystemPackage(packageName) && macapkPlatformApkTrusted()) {
+                info.flags |= ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
+            }
+            return info;
+        }
+        info.flags = applicationFlags();
         // AOSP: `<application android:taskAffinity>` defaults to the package
         // name (PackageParser: `String str = sa.getNonConfigurationString(
         // ..._taskAffinity, 0); ai.taskAffinity = buildTaskAffinityName(
@@ -4833,13 +4866,6 @@ public final class MacApkPackageManager extends PackageManager {
         info.appComponentFactory     = emptyToNull(appAttr("appComponentFactory"));
         info.descriptionRes          = resolveResRef(appAttr("description"), "string");
         info.networkSecurityConfigRes = resolveResRef(appAttr("networkSecurityConfig"), "xml");
-        // StorageManager.UUID_DEFAULT -- the UUID of internal ("private")
-        // storage, which is the volume every Mac.apk app's data lives on.
-        // AOSP frameworks/base core/java/android/os/storage/StorageManager.java:
-        //   public static final UUID UUID_DEFAULT =
-        //       UUID.fromString("41217664-9172-527a-b3d5-edabb50a7d69");
-        info.storageUuid = UUID_DEFAULT;
-        info.flags = applicationFlags();
         // v1.0.861: carry `<application android:label>`. AOSP's
         // ComponentInfo.loadLabel falls back to the APPLICATION's label when a
         // component declares none, and most activities declare none -- so with
@@ -5795,6 +5821,7 @@ public final class MacApkPackageManager extends PackageManager {
             pi.firstInstallTime = pi.lastUpdateTime = macapkInstallTimeMs();
 
             android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
+            ai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
             ai.packageName = VENDING_PACKAGE;
             ai.enabled = true;
             // FLAG_SYSTEM | FLAG_UPDATED_SYSTEM_APP: on a device the store is a
@@ -6059,6 +6086,7 @@ public final class MacApkPackageManager extends PackageManager {
         si.exported = true;
         si.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
         app.packageName = MACAPK_HOST_PACKAGE;
         app.enabled = true;
         si.applicationInfo = app;
@@ -6089,6 +6117,7 @@ public final class MacApkPackageManager extends PackageManager {
         si.exported = true;
         si.enabled = true;
         android.content.pm.ApplicationInfo app = new android.content.pm.ApplicationInfo();
+        app.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
         app.packageName = MACAPK_HOST_PACKAGE;
         app.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM;
         app.enabled = true;
@@ -6173,6 +6202,7 @@ public final class MacApkPackageManager extends PackageManager {
             pi.longVersionCode = PlayServices.VERSION_CODE;
             pi.firstInstallTime = pi.lastUpdateTime = macapkInstallTimeMs();
             android.content.pm.ApplicationInfo ai = new android.content.pm.ApplicationInfo();
+            ai.uid = android.os.Process.FIRST_APPLICATION_UID;  // an app's; AOSP's field starts at 0, root
             ai.packageName = GMS_PACKAGE;
             ai.enabled = true;
             ai.flags |= android.content.pm.ApplicationInfo.FLAG_SYSTEM

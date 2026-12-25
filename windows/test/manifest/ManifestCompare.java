@@ -7,8 +7,9 @@
 //
 //   ManifestCompare <app.apk>...        -Dwinapk.test.host=<libplainjvm_host.so>
 //
-// Prints a DIFF line per field that differs, an APP line per app, a REGISTRY line per answer of the
-// permission registry (registry() below) and a SUMMARY at the end, where
+// Prints a DIFF line per field that differs, an APP line per app, an APPINFO-DIFF line per field of
+// the application's record that differs between the two (appRecord() below), a REGISTRY line per
+// answer of the permission registry (registry() below) and a SUMMARY at the end, where
 // representation is set aside: AOSP gives every package android.app.AppDetailsActivity, resolves
 // an absent task affinity to the package name, Win.apk's
 // reader says "" for no application class and keeps a <data> value given as a resource as the
@@ -64,13 +65,49 @@ public class ManifestCompare {
                 if(representation(k,x,y,pkg)) continue;
                 String[] w=k.split(" "); byField.merge(w.length>1? w[0]+"."+w[w.length-1] : k, 1, Integer::sum); real++; }
             System.out.println("APP\t"+app+"\tfields="+keys.size()+"\tsame="+sameHere);
+            appRecord(f, app);
             apps++; fields+=keys.size(); same+=sameHere;
         }
         registry(args.length>0? args[0] : null);
         System.out.println("SUMMARY\tapps="+apps+"\tnot read="+failed+"\tfields="+fields+"\tsame="+same+"\tdiffer beyond representation="+real);
         for(var e: byField.entrySet()) System.out.println("SUMMARY-FIELD\t"+e.getKey()+"\t"+e.getValue());
+        System.out.println("SUMMARY-APPINFO\trecords="+records+"\tfields that differ="+recordDiffs+"\t"+recordFields);
         if(apps==0) System.exit(1);
     }
+    static int records, recordDiffs; static Map<String,Integer> recordFields = new TreeMap<>();
+    /** The application's record of a package manager, getApplicationInfo with GET_META_DATA, made by
+     *  AOSP's PackageInfoUtils from its parse, against the one filled from Win.apk's reading, which
+     *  an app whose file AOSP's parser does not read still gets (the manifest's `aosp` taken away,
+     *  here only): an APPINFO-DIFF line per field that differs. */
+    static void appRecord(String apk, String app) {
+        try {
+            Manifest m = Manifest.parseApk(apk);
+            Map<String,String> first = record(apk, m, false), second = record(apk, m, true);
+            records++;
+            for (String k : first.keySet()) { String x = first.get(k), y = second.get(k);
+                if (Objects.equals(x, y)) continue;
+                System.out.println("APPINFO-DIFF\t"+app+"\t"+k+"\taosp="+x+"\town="+y); recordDiffs++; recordFields.merge(k, 1, Integer::sum); }
+        } catch (Throwable t) { System.out.println("APPINFO-THROW\t"+app+"\t"+t); t.printStackTrace(System.out); }
+    }
+    static Map<String,String> record(String apk, Manifest m, boolean own) throws Throwable {
+        var pm = new com.macapk.loader.MacApkPackageManager(m.packageName, apk, null, null, m.applicationMetaData, m.services, new LinkedHashMap<>());
+        pm.macapkSetVersionInfo(m.minSdk, m.targetSdk, null, 0); pm.macapkSetApplicationMetaTypes(m.applicationMetaDataTypes);   // as Boot tells it
+        if (own) {
+            var its = com.macapk.loader.MacApkPackageManager.class.getDeclaredMethod("manifest"); its.setAccessible(true);
+            var fa = Manifest.class.getDeclaredField("aosp"); fa.setAccessible(true); fa.set(its.invoke(pm), null);
+        }
+        var ai = pm.getApplicationInfo(m.packageName, android.content.pm.PackageManager.GET_META_DATA);
+        Map<String,String> r = new TreeMap<>();
+        r.put("className",""+ai.className); r.put("processName",""+ai.processName); r.put("taskAffinity",""+ai.taskAffinity); r.put("permission",""+ai.permission);
+        r.put("theme",""+ai.theme); r.put("icon",""+ai.icon); r.put("labelRes",""+ai.labelRes); r.put("nonLocalizedLabel",""+ai.nonLocalizedLabel); r.put("descriptionRes",""+ai.descriptionRes);
+        r.put("flags",Integer.toHexString(ai.flags)); r.put("enabled",""+ai.enabled); r.put("minSdkVersion",""+ai.minSdkVersion); r.put("targetSdkVersion",""+ai.targetSdkVersion);
+        r.put("backupAgentName",""+ai.backupAgentName); r.put("manageSpaceActivityName",""+ai.manageSpaceActivityName); r.put("appComponentFactory",""+ai.appComponentFactory);
+        r.put("networkSecurityConfigRes",""+ai.networkSecurityConfigRes); r.put("uid",""+ai.uid); r.put("sourceDir",""+ai.sourceDir); r.put("dataDir",""+ai.dataDir); r.put("nativeLibraryDir",""+ai.nativeLibraryDir);
+        TreeMap<String,String> md = new TreeMap<>(); if (ai.metaData != null) for (String k : ai.metaData.keySet()) { Object v = ai.metaData.get(k); md.put(k, v == null ? "null" : v.getClass().getSimpleName()+":"+v); }
+        r.put("metaData", ai.metaData == null ? "null" : md.toString());
+        return r;
+    }
+
     /** The permission registry's answers of a package manager, for the platform's permissions (the
      *  platform's manifest is framework-res-34.apk's) and for the first app's own: a REGISTRY line
      *  each, ok or what was expected. */

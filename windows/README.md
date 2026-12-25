@@ -1919,6 +1919,23 @@ every such change is listed here:
   `getAllPermissionGroups` and `queryPermissionsByGroup` from them;
   `Environment.getDataDirectoryPath`, hidden, which `PackageInfoUtils` reads
   (docs/research/core-compat.md, section 6, step 4).
+- `android/content/pm/ApplicationInfo.java`, deleted (AOSP's, `PARSED_TAKE`).
+  `Manifest.java` gains `applicationInfo`, the record AOSP's
+  `PackageInfoUtils.generateApplicationInfo` makes of the parse
+  (`AospManifest.applicationInfo`, with the system's state of the package it
+  asks for), which `MacApkPackageManager.makeAppInfo` starts from and sets the
+  uid, the installed files and the directories on; it fills the record from
+  `Manifest`'s reading only where there is no AOSP parse. Every other place
+  that makes an `ApplicationInfo` sets the app uid Win.apk's class started at
+  (`MacApkPackageManager.java`, `PackageManager.java`, `Context.java`,
+  `CameraCaptureHandler.java`, `DeviceCredentialHandler.java`,
+  `SpecialAccessHandler.java`). Hidden members AOSP's `ApplicationInfo` and
+  the generator call, added as AOSP declares them: `Parcel`'s
+  `writeString8Array`, `createString8Array`, `maybeWriteSquashed`,
+  `readSquashed` and `SquashReadHelper`, `UserHandle.getUid(int, int)`,
+  `StorageManager.convert(UUID)`, `Environment.getDataSystemDirectory`,
+  `getDataUserCePackageDirectory` and `getDataUserDePackageDirectory`
+  (docs/research/core-compat.md, section 6, step 4).
 - Hidden members AOSP's manifest parser calls, added as AOSP declares them
   (docs/research/core-compat.md, section 6): `Build.VERSION.RESOURCES_SDK_INT`,
   `StorageManager.convert(String)`, `Log.wtf`'s six-argument entry,
