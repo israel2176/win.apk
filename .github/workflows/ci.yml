@@ -1761,6 +1761,13 @@ jobs:
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           windows/test/glthread/build.sh glthread
           windows/test/glthread/run.sh ./stage/bin/winapk-runtime.exe glthread/glthread.apk glthread-run
+      - name: Surfaces (windows/test/surfaces)
+        run: |
+          # A TextureView, a SurfaceView on top of its window, a HARDWARE bitmap and a PixelCopy: what the
+          # app is told, and the frame on the screen.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          windows/test/surfaces/build.sh surfaces
+          windows/test/surfaces/run.sh ./stage/bin/winapk-runtime.exe surfaces/surfaces.apk surfaces-run
       - name: Images in native code (AImageDecoder, AndroidBitmap_compress)
         run: |
           mkdir -p image-decoder
@@ -1802,6 +1809,7 @@ jobs:
             window.log
             frames-aosp.log
             glthread-run/*.log
+            surfaces-run/surfaces.*
             ndklibs-run/*.log
             nogfx.log
             host.log

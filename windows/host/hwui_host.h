@@ -8,6 +8,8 @@
 
 #include <cstdint>
 
+struct WinApkHwuiPlace;  // hwui_host_api.h
+
 namespace winapk::host {
 
 // Binds the DLL's compositor to the host window (aosp_gfx_load's, once the DLL is loaded). False
@@ -21,6 +23,10 @@ void hwui_recompose();
 void hwui_host_layer(const uint32_t* argb, int w, int h);
 // The same over the app's windows (a setZOrderOnTop surface); alpha 0 where nothing is.
 void hwui_host_layer_above(const uint32_t* argb, int w, int h);
+// A SurfaceView's frame as pixels, at its own size (null: the surface is gone), and where the surfaces are:
+// layers of the compositor's, stretched over their views on the GPU.
+void hwui_surface(int key, const uint32_t* argb, int w, int h);
+void hwui_surface_places(const WinApkHwuiPlace* places, int count);
 // An app's GL frames as textures (gl/shared_frames.h): `handles` the Direct3D share handles of `count`
 // buffers of w x h px, bottom row first, of the ANGLE config with that EGL_CONFIG_ID. A stream's id, or
 // 0 where the DLL's device cannot open them.
