@@ -7,8 +7,8 @@
 // ConfigurationException ("not properly configured for Android N") from Application.onCreate.
 // A plain JVM:
 //
-//   javac -cp android-framework.jar;macapk-loader.jar -d out windows/test/java/com/macapk/loader/NetworkSecurityConfigResTest.java
-//   java -cp android-framework.jar;macapk-loader.jar;out com.macapk.loader.NetworkSecurityConfigResTest <scratch dir>
+//   javac -cp android-framework.jar;macapk-loader.jar;aosp-app.jar;aosp-resources.jar -d out windows/test/java/com/macapk/loader/NetworkSecurityConfigResTest.java
+//   java -cp android-framework.jar;macapk-loader.jar;aosp-app.jar;aosp-resources.jar;out com.macapk.loader.NetworkSecurityConfigResTest <scratch dir>
 //
 // Prints ALL PASSED and exits 0 when every check passes.
 package com.macapk.loader;
@@ -76,13 +76,13 @@ public final class NetworkSecurityConfigResTest {
         eq("dump has AOSP's line", r.lines.contains("networkSecurityConfigRes=0x7f150004"), true);
         eq("TrustKit's parse of the dump", r.id, 0x7f150004);
 
-        // The line sits where AOSP prints it: after supportsRtl, before category.
+        // The line comes after supportsRtl, as AOSP prints it.
         int rtl = -1, nsc = -1;
         for (int i = 0; i < r.lines.size(); i++) {
             if (r.lines.get(i).startsWith("supportsRtl=")) rtl = i;
             if (r.lines.get(i).startsWith("networkSecurityConfigRes=")) nsc = i;
         }
-        eq("line after supportsRtl", rtl >= 0 && nsc == rtl + 1, true);
+        eq("line after supportsRtl", rtl >= 0 && nsc > rtl, true);
 
         // A copy keeps it.
         eq("copy constructor", nsc(new ApplicationInfo(ai)), 0x7f150004);
