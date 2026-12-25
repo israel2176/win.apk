@@ -1125,6 +1125,20 @@ public final class Boot {
             NativeLog.w(TAG, "Java /proc remap not installed: " + t);
         }
 
+        // The system fonts (their families read and built, ~130 ms), which the zygote has before an app
+        // starts: made beside the manifest and the resources, and waited for where they are published below.
+        final java.util.concurrent.FutureTask<String> systemFonts = new java.util.concurrent.FutureTask<>(() ->
+            // The resolver is CoreText (NativeCocoa.hostFontFile): the CJK
+            // families come from the Mac's own Chinese / Hiragino / Apple SD
+            // Gothic Neo (android.graphics.MacApkHostFonts).
+            GfxBackend.get().materializeSystemFonts(ps -> {
+                try { return NativeCocoa.hostFontFile(ps); }
+                catch (Throwable t) { return null; }   // a runtime without the native
+            }));
+        Thread systemFontsThread = new Thread(systemFonts, "macapk-system-fonts-init");
+        systemFontsThread.setDaemon(true);
+        systemFontsThread.start();
+
         // ---- 1. Parse manifest ----
         Manifest manifest;
         try {
@@ -1671,16 +1685,10 @@ public final class Boot {
         // CoreText's registry is up; the line below logs it). Same timing rule as
         // the calls above: after RegisterNatives, before any guest code runs.
         try {
-            // The resolver is CoreText (NativeCocoa.hostFontFile): the CJK
-            // families come from the Mac's own Chinese / Hiragino / Apple SD
-            // Gothic Neo (android.graphics.MacApkHostFonts).
             long sysFontsT0 = System.nanoTime();
-            String sysFonts = GfxBackend.get().materializeSystemFonts(ps -> {
-                try { return NativeCocoa.hostFontFile(ps); }
-                catch (Throwable t) { return null; }   // a runtime without the native
-            });
+            String sysFonts = systemFonts.get();
             if (sysFonts != null) NativeCocoa.setSystemFontsDir(sysFonts);
-            NativeLog.i(TAG, "system fonts: " + sysFonts + " ("
+            NativeLog.i(TAG, "system fonts: " + sysFonts + " (waited "
                     + (System.nanoTime() - sysFontsT0) / 100_000 / 10.0 + " ms)");
         } catch (Throwable t) {
             NativeLog.w(TAG, "system fonts publish failed (/system/fonts stays absent): " + t);

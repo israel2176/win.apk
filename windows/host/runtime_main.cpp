@@ -1828,6 +1828,10 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
     // phone), so the framework's own objects keep room above that.
     v.push_back("-Xmx1g");
     v.push_back("-Xss16m");
+    // HotSpot collects the whole heap each time the classes' metadata passes a threshold that starts at
+    // 21 MB, to unload classes: a start loads several times that and unloads nothing, so each was a pause
+    // of 20-50 ms or more for no memory back.
+    v.push_back("-XX:MetaspaceSize=256m");
     v.push_back("-XX:+UnlockDiagnosticVMOptions");
     v.push_back("-XX:-BytecodeVerificationRemote");
     v.push_back("-XX:-BytecodeVerificationLocal");
