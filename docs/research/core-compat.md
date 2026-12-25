@@ -407,6 +407,23 @@ for `enabled`: it does not.
    declared permissions of the 92 apps (no difference) and prints a
    `REGISTRY` line per answer of the registry.
 
+   **Then the components and the application.** Every `ActivityInfo` (activity,
+   alias, receiver), `ServiceInfo`, `ProviderInfo` and `ApplicationInfo` is
+   `PackageInfoUtils`' record of the parse, for the app's own package, another
+   installed one and an APK file (`getPackageArchiveInfo`); Win.apk adds what
+   the installation gives (uid, paths, splits, library directory, installed)
+   and its `ApplicationInfo` class is deleted for AOSP's. Compared field by
+   field with what was answered before, over 1,068 records of 23 apps, these
+   were wrong or missing: `resizeMode` (517 activities), `flags` (all 557),
+   `parentActivityName`, `targetActivity` and `processName` given short in the
+   manifest, `maxAspectRatio` of apps for old levels, `windowLayout`, a
+   service's `foregroundServiceType`, icon, label and flags, `directBootAware`,
+   a provider's label; and 126 activities whose name has no dot
+   (`android:name="ContactsListActivity"`) were filed under that name, so a query by the
+   class found nothing. The records of a file AOSP's parser does not take (it
+   needs a newer Android than is presented, it is one split) are Win.apk's own
+   reading as before; a phone does not install such a file.
+
    Found on the way: AOSP's parser refuses the platform's own file, whose
    `minSdkVersion` is 34, in a process that presents a lower API level.
    Win.apk presents each app its own (`PresentedSdk`: the app's targetSdk
@@ -421,12 +438,6 @@ for `enabled`: it does not.
    `getGroupOfPlatformPermission` and `getPlatformPermissionsForGroup` stay
    as they were: on a device they are PermissionController's table, which
    Win.apk has no copy of.
-
-   Next, in this order: the application record
-   (`generateApplicationInfo`), then activities and receivers, services,
-   providers. Those generators take the system's state of the package
-   (`PackageStateInternal`, `PackageUserStateInternal`), which Win.apk has to
-   give them first: enabled settings, install time, the data directories.
 
 ## 7. ART's run-tests through the DEX converter
 

@@ -26,6 +26,8 @@ import java.util.Properties;
 public final class AppUids {
     private AppUids() {}
 
+    /** The uid of every app with the broker off. */
+    public static final int SINGLE = 10000;
     public static final int FIRST = 10001;   // 10000 stays the broker-off uid
 
     private static volatile String sSelfPkg, sSelfShared;

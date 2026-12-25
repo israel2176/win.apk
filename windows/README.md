@@ -1905,13 +1905,22 @@ every such change is listed here:
 - Win.apk's manifest records, deleted: `android/content/IntentFilter.java`,
   `ComponentName.java`, `android/os/PatternMatcher.java` and
   `android/content/pm/ActivityInfo.java`, `ServiceInfo.java`,
-  `ProviderInfo.java`, `PermissionInfo.java`, `Signature.java` (AOSP's, from
+  `ProviderInfo.java`, `ApplicationInfo.java`, `PermissionInfo.java`,
+  `Signature.java` (AOSP's, from
   `lib/aosp-app.jar`: `aosp_app_take.sh`, `PARSED_TAKE`;
   docs/research/core-compat.md, section 6).
 - `com/macapk/loader/AospManifest.java`, new: AOSP's parse of an APK's manifest
   (`ParsingPackageUtils`), which `Manifest.java` now takes `android:enabled`
   from instead of reading the attribute's text; `res/ResBackend.java` gains
   `ensureSystemAssets` for it (docs/research/core-compat.md, section 6).
+- `com/macapk/loader/MacApkPackageManager.java`, `Manifest.java`,
+  `AospManifest.java`, `AppUids.java`, `android/content/pm/PackageManager.java`:
+  the `ActivityInfo`, `ServiceInfo`, `ProviderInfo` and `ApplicationInfo` an app
+  is given, of its own package, another installed one or an APK file, are the
+  records AOSP's `PackageInfoUtils` makes of the parse; the installation's part
+  (uid, paths, installed) is still Win.apk's, and so is the whole record of a
+  file AOSP's parser does not take. `Manifest.java` completes a class name with
+  no dot as Android does (docs/research/core-compat.md, section 6).
 - `android/content/pm/PermissionGroupInfo.java`, deleted (AOSP's, `PARSED_TAKE`);
   `Manifest.java` gains `permissionInfos`, `definedPermissionInfos` and
   `permissionGroupInfos`, the records AOSP's `PackageInfoUtils` makes of the

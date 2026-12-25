@@ -56,11 +56,11 @@ PLATFORM_TAKE+='|android/media/(MediaRoute2ProviderService|MediaRoute2ProviderIn
 PLATFORM_TAKE+='|IMediaRoute2ProviderServiceCallback)([$].*)?'
 
 PARSED_TAKE='android/os/PatternMatcher|android/content/(IntentFilter|ComponentName)'
-PARSED_TAKE+='|android/content/pm/(PermissionInfo|PermissionGroupInfo|Signature|ActivityInfo|ServiceInfo|ProviderInfo)'
+PARSED_TAKE+='|android/content/pm/(PermissionInfo|PermissionGroupInfo|Signature|ActivityInfo|ServiceInfo|ProviderInfo|ApplicationInfo)'
 
 PARSER_TAKE='com/android/server/pm/(pkg/component|pkg/parsing|parsing/pkg|split)/[^/]*'
-PARSER_TAKE+='|com/android/server/pm/(SharedUidMigration|permission/CompatibilityPermissionInfo|parsing/PackageInfoUtils)([$].*)?'
-PARSER_TAKE+='|com/android/server/pm/pkg/(AndroidPackage|AndroidPackageSplit|AndroidPackageSplitImpl)([$].*)?'
+PARSER_TAKE+='|com/android/server/pm/(SharedUidMigration|permission/CompatibilityPermissionInfo|parsing/(PackageInfoUtils|ParsedComponentStateUtils))([$].*)?'
+PARSER_TAKE+='|com/android/server/pm/pkg/(AndroidPackage|AndroidPackageSplit|AndroidPackageSplitImpl|PackageState(|Internal)|PackageUserState(|Internal|Default|Utils))([$].*)?'
 PARSER_TAKE+='|android/app/AppDetailsActivity|android/content/pm/PackageParser[$](Callback|PackageParserException)'
 PARSER_TAKE+='|com/android/internal/util/SizedInputStream|android/permission/PermissionManager[$]SplitPermissionInfo'
 PARSER_TAKE+='|android/annotation/StringRes'
