@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "gl/gl_loader.h"
+#include "gl/gl_configs.h"
 #include "gl/gl_turn.h"
 
 // GLES 1's one type gl2.h lacks (GLES/gl.h is not included: its prototypes

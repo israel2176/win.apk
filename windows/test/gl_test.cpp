@@ -261,6 +261,34 @@ bool make_current(int w, int h) {
 
 }  // namespace
 
+// The configs an app is offered (gl_configs.h): no 16-bit one with alpha, which no phone's window has.
+void check_configs() {
+    const EGLDisplay dpy = winapk::host::gl_shared_display();
+    EGLint total = 0, n = 0;
+    eglGetConfigs(dpy, nullptr, 0, &total);
+    std::vector<EGLConfig> all(static_cast<size_t>(total));
+    check("eglGetConfigs gives as many as it counts", eglGetConfigs(dpy, all.data(), total, &n) && n == total && n > 0);
+    bool phone = true, by_id = true;
+    for (EGLConfig c : all) {
+        EGLint bits = 0, alpha = 0, id = 0;
+        eglGetConfigAttrib(dpy, c, EGL_CONFIG_ID, &id);
+        const EGLint one[] = {EGL_CONFIG_ID, id, EGL_NONE};
+        EGLConfig got = nullptr;
+        if (!eglChooseConfig(dpy, one, &got, 1, &n) || n != 1 || got != c) by_id = false;
+        eglGetConfigAttrib(dpy, c, EGL_BUFFER_SIZE, &bits);
+        eglGetConfigAttrib(dpy, c, EGL_ALPHA_SIZE, &alpha);
+        if (bits == 16 && alpha > 0) phone = false;
+    }
+    check("no RGBA4444 or RGBA5551 config", phone);
+    check("each is given for its ID, a floating-point one too", by_id);
+    const EGLint any[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
+    EGLConfig first = nullptr;
+    EGLint green = 0;
+    check("eglChooseConfig with no sizes gives one", eglChooseConfig(dpy, any, &first, 1, &n) && n == 1);
+    eglGetConfigAttrib(dpy, first, EGL_GREEN_SIZE, &green);
+    check("the first has at least RGB565's green", green >= 6, static_cast<unsigned>(green));
+}
+
 int main() {
     // Unbuffered: a crash in ANGLE must not take the lines before it along.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -289,6 +317,9 @@ int main() {
 
     std::printf("\nThe extensions an app's native code is told of\n");
     check_guest_extensions();
+
+    std::printf("\nThe configs an app is offered\n");
+    check_configs();
 
     std::printf("\nTwo GL threads on the app's display\n");
     check_two_gl_threads();

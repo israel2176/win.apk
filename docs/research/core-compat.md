@@ -558,3 +558,51 @@ suite the first run did not reach the end of. What they found, fixed with them:
 The largest group left is one cause: an `ImageReader`'s window is a stub on
 AOSP's graphics, so a frame drawn into it, `Bitmap.createBitmap(Picture)`'s
 among them, does not come back.
+
+## 11. dEQP's GLES2 and EGL tests in Win.apk
+
+dEQP is the graphics part of CTS (AOSP 14's `external/deqp`).
+`windows/test/deqp/build.sh` builds its GLES2 and EGL modules with the NDK as
+one app, with Android's must-pass lists beside it; `run.py` runs a list in
+batches, as Tradefed does on a device, takes a case that ends the process as
+Crash and goes on with the rest, and counts as CTS counts (NotSupported is a
+pass). CI runs both lists on Windows (Direct3D's WARP), informational, on
+pull requests, in about seven minutes. By hand:
+
+```bash
+windows/test/deqp/build.sh deqp-out
+python windows/test/deqp/run.py results deqp-out/deqp.apk deqp-out/gles2-master.txt -- stage/bin/winapk-runtime.exe
+```
+
+| List | Windows, WARP | Wine, llvmpipe |
+|---|---|---|
+| GLES2, 14,269 cases | 13,904 (97.4%) | 13,716 (96.1%) |
+| EGL, 3,825 cases | 3,783 (98.9%), before the last fix below | 3,793 (99.2%), from 3,667 at first |
+
+What the EGL list found, fixed with it. Of the pbuffer Win.apk puts behind an
+app's window (`windows/host/gl/guest_gl.cpp`):
+
+- The first viewport and scissor box were the pbuffer's, a square larger than
+  the window, so an app that never calls `glViewport` drew stretched and cut.
+- In a config without alpha, pixels read back had alpha 0 until something
+  cleared the whole surface.
+- `eglQuerySurface` answered for what only a pbuffer has, where the value must
+  be left alone.
+- The error of a window surface that could not be made was read for the log,
+  and the app was told `EGL_SUCCESS`.
+
+And of the configs an app is offered (`windows/host/gl/gl_configs.h`), which
+only Windows showed: ANGLE has RGBA4444 configs there, and EGL sorts the
+smallest first, so an app that names no color sizes and takes the first got a
+window of 16 shades a channel where a phone gives RGB565. RGBA4444 and
+RGBA5551 are no longer offered: 12 `preserve_swap` cases failed by it.
+
+What is left in GLES2 on Windows is ANGLE's on Direct3D 11: front and back
+stencil masks that differ and a constant color blended with a constant alpha,
+which Direct3D has no way to do and ANGLE refuses with `GL_INVALID_OPERATION`
+(`fragment_ops`), and a depth range from far to near. Under Wine two-component
+byte attributes fail too. In EGL: `AHardwareBuffer`, which `libandroid.so` does
+not have (13 cases, each a call through a null pointer); `glCopyTexSubImage2D`
+into a texture made from an `EGLImage` another context made, which crashes in
+Direct3D under ANGLE's own call, on Windows and under Wine, though the calls
+come one at a time (`gl_turn.h`; 16 cases); a floating-point window surface.

@@ -87,6 +87,7 @@ struct WindowSurface {
     // eglSwapInterval's, clamped to the config's range: the vsync periods a
     // presenting swap takes (swap_pacing.h). EGL's default is 1.
     int interval = 1;
+    bool unclear = true;  // a new pbuffer, before clear_new
 };
 
 // The window's size: what the app should draw (eglQuerySurface) and what the
@@ -127,6 +128,35 @@ int side_for(int w, int h, int at_least) {
     return need > at_least ? need : at_least;
 }
 
+// Makes a new pbuffer's alpha 1 in a config that has none: ANGLE keeps such a config's pixels with an alpha
+// that only a clear of the whole surface sets, and the app's covers the window's part of this one. The
+// pbuffer is current; g_lock held.
+void clear_new(EGLDisplay dpy, WindowSurface& ws) {
+    if (!ws.unclear) return;
+    ws.unclear = false;
+    EGLint alpha = 0;
+    GLint framebuffer = 0;
+    eglGetConfigAttrib(dpy, ws.config, EGL_ALPHA_SIZE, &alpha);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+    if (alpha > 0 || framebuffer != 0) return;
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLboolean mask[4];
+    GLfloat color[4];
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, color);
+    if (scissor) glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(color[0], color[1], color[2], color[3]);
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+}
+
+// The contexts that have been current once (g_lock): a context's first surface sets its viewport and scissor
+// box, which many a renderer of one window never sets itself.
+std::unordered_set<EGLContext> g_used_contexts;
+
 // Replaces the pbuffer behind `handle` by one that holds the window when the
 // window outgrew it. g_lock held. When the old pbuffer is current on this
 // thread (eglSwapBuffers), the new one takes its place; eglMakeCurrent makes
@@ -144,6 +174,7 @@ void grow(EGLDisplay dpy, EGLSurface handle, WindowSurface& ws) {
         return;
     }
     const EGLSurface draw = eglGetCurrentSurface(EGL_DRAW), read = eglGetCurrentSurface(EGL_READ);
+    const bool was_current = draw == ws.real;
     if (draw == ws.real || read == ws.real) {
         if (!eglMakeCurrent(dpy, draw == ws.real ? s : draw, read == ws.real ? s : read, eglGetCurrentContext())) {
             std::fprintf(stderr, "[win.apk] GL: the grown window surface could not be made current (0x%x)\n",
@@ -157,6 +188,8 @@ void grow(EGLDisplay dpy, EGLSurface handle, WindowSurface& ws) {
                  side, w, h);
     ws.real = s;
     ws.side = side;
+    ws.unclear = true;
+    if (was_current) clear_new(dpy, ws);
 }
 
 EGLDisplay shared_display() { return static_cast<EGLDisplay>(gl_shared_display()); }
@@ -219,7 +252,8 @@ EGLSurface create_window_surface(EGLDisplay dpy, EGLConfig config, const void* w
     const EGLint attribs[] = {EGL_WIDTH, side, EGL_HEIGHT, side, EGL_NONE};
     EGLSurface s = eglCreatePbufferSurface(dpy, config, attribs);
     if (s == EGL_NO_SURFACE) {
-        std::fprintf(stderr, "[win.apk] GL: the app's window surface (%dx%d) failed (0x%x)\n", w, h, eglGetError());
+        // Not its error: reading that would take it from the app.
+        std::fprintf(stderr, "[win.apk] GL: the app's window surface (%dx%d) failed\n", w, h);
         return s;
     }
     const bool texture = native_window_is_texture(window);
@@ -270,8 +304,27 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglMakeCurrent(EGLDisplay dpy, EGLSurface draw
     std::lock_guard<std::mutex> hold(g_lock);
     auto d = g_window_surfaces.find(draw), r = g_window_surfaces.find(read);
     if (d != g_window_surfaces.end() && ctx != EGL_NO_CONTEXT && !d->second.fixed) grow(dpy, draw, d->second);
-    return eglMakeCurrent(dpy, d == g_window_surfaces.end() ? draw : d->second.real,
-                          r == g_window_surfaces.end() ? read : r->second.real, ctx);
+    if (!eglMakeCurrent(dpy, d == g_window_surfaces.end() ? draw : d->second.real,
+                        r == g_window_surfaces.end() ? read : r->second.real, ctx)) {
+        return EGL_FALSE;
+    }
+    if (ctx != EGL_NO_CONTEXT && d != g_window_surfaces.end()) clear_new(dpy, d->second);
+    // ANGLE's first viewport is the whole pbuffer; the app's surface is the window.
+    if (ctx != EGL_NO_CONTEXT && g_used_contexts.insert(ctx).second && d != g_window_surfaces.end()) {
+        int w = 0, h = 0;
+        window_size(d->second, &w, &h);
+        glViewport(0, 0, w, h);
+        glScissor(0, 0, w, h);
+    }
+    return EGL_TRUE;
+}
+
+WINAPK_GUEST_ABI EGLBoolean guest_eglDestroyContext(EGLDisplay dpy, EGLContext ctx) {
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_used_contexts.erase(ctx);
+    }
+    return eglDestroyContext(dpy, ctx);
 }
 
 WINAPK_GUEST_ABI EGLSurface guest_eglGetCurrentSurface(EGLint readdraw) {
@@ -408,6 +461,12 @@ WINAPK_GUEST_ABI EGLBoolean guest_eglQuerySurface(EGLDisplay dpy, EGLSurface sur
         int w = 0, h = 0;
         window_size(ws, &w, &h);
         *value = attribute == EGL_WIDTH ? w : h;
+        return EGL_TRUE;
+    }
+    // What only a pbuffer has: the query succeeds and leaves the value as it was (EGL 1.5, 3.5.6).
+    if (ws.window && (attribute == EGL_LARGEST_PBUFFER || attribute == EGL_TEXTURE_FORMAT ||
+                      attribute == EGL_TEXTURE_TARGET || attribute == EGL_MIPMAP_TEXTURE ||
+                      attribute == EGL_MIPMAP_LEVEL)) {
         return EGL_TRUE;
     }
     return eglQuerySurface(dpy, ws.window ? ws.real : surface, attribute, value);
@@ -631,6 +690,7 @@ const std::unordered_map<std::string, void*>& symbols() {
         WINAPK_GUEST_GL(eglCreatePlatformWindowSurface),
         WINAPK_GUEST_GL(eglCreatePlatformWindowSurfaceEXT),
         WINAPK_GUEST_GL(eglDestroySurface),
+        WINAPK_GUEST_GL(eglDestroyContext),
         WINAPK_GUEST_GL(eglMakeCurrent),
         WINAPK_GUEST_GL(eglGetCurrentSurface),
         WINAPK_GUEST_GL(eglSurfaceAttrib),
@@ -707,6 +767,7 @@ void* surface_view_window_create(void* dpy, void* config) {
     std::lock_guard<std::mutex> hold(g_lock);
     WindowSurface ws{window, config, s, w > h ? w : h};
     ws.fixed = true;
+    ws.unclear = false;
     g_window_surfaces[s] = ws;
     return s;
 }
