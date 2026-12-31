@@ -323,8 +323,13 @@ bool in_permission_store(const std::wstring& host) {
     const size_t cut = root.find_last_of(L"\\/");
     if (cut == std::wstring::npos) return false;
     const std::wstring file = full_path(plain_path(host)), store = full_path(root.substr(0, cut) + L"\\appops");
+    // A device form names its file by more than a drive ("\\?\Volume{...}\x", "\\?\GLOBALROOT\Device\...",
+    // "\\.\C:\x"): without its first characters it is another path, so its handle is asked for as given.
+    const bool device = host.size() > 3 && is_separator(host[0]) && is_separator(host[1]) &&
+                        (host[2] == L'?' || host[2] == L'.') && is_separator(host[3]);
     return is_under(opened_path(file), opened_path(store)) ||
-           is_under(opened_path(plain_path(final_path(file))), opened_path(plain_path(final_path(store))));
+           is_under(opened_path(plain_path(final_path(device ? full_path(host) : file))),
+                    opened_path(plain_path(final_path(store))));
 }
 
 // Where a path an app may not reach is sent: a name under this process's own program, a file, so

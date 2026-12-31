@@ -776,7 +776,20 @@ void permission_store() {
         }
     }
 
-    // A folder named the same that is the app's own is a folder: only the store is refused.
+    // And the volume's own name for the drive ("\\?\Volume{...}\"), where Windows opens the key by it.
+    wchar_t volume[MAX_PATH];
+    if (data.size() > 3 && data[1] == L':' && GetVolumeNameForVolumeMountPointW(data.substr(0, 3).c_str(), volume, MAX_PATH)) {
+        const std::wstring by_volume = std::wstring(volume) + key.substr(3);
+        if (GetFileAttributesW(by_volume.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            const std::string path = utf8(by_volume);
+            if ((fd = g_open(path.c_str(), 0, 0)) >= 0) {
+                g_close(fd);
+                fail("opened by the volume's name", path);
+            }
+            if (!winapk::refused_to_app(by_volume)) fail("not refused by the volume's name", path);
+        }
+    }
+
     const std::string same_name = "/data/user/0/com.example.app/appops/app-ops.json";
     if ((fd = g_open(same_name.c_str(), 0101, 0600)) < 0) fail("the app's own folder of that name", same_name);
     else g_close(fd);
