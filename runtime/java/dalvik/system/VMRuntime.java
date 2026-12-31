@@ -63,6 +63,62 @@ public final class VMRuntime {
 
     private VMRuntime() {}
 
+    // The heap's two sizes, which a device's ART is started with: dalvik.vm.heapsize, the
+    // hard cap (ActivityManager.getLargeMemoryClass), and dalvik.vm.heapgrowthlimit, the limit
+    // an app without android:largeHeap has (getMemoryClass). They are derived once, here,
+    // from HotSpot's -Xmx: the large one is -Xmx clamped to [96, 512] MB (a high-RAM phone's
+    // is 512, never the whole RAM), the growth limit half of it, which leaves the framework's
+    // own objects room under -Xmx. Runtime.maxMemory() answers the growth limit from the
+    // moment this class is loaded (Boot's setProcessDataDirectory, before any of the app's
+    // code), as ART's does: before that it is HotSpot's, which is what is read here.
+    private static final int HEAP_SIZE_MB;
+    private static final int HEAP_GROWTH_LIMIT_MB;
+    static {
+        long m = Runtime.getRuntime().maxMemory();
+        int mb = (m <= 0 || m == Long.MAX_VALUE) ? 512 : (int) Math.min(m / (1024 * 1024), 512);
+        HEAP_SIZE_MB = Math.max(96, mb);
+        HEAP_GROWTH_LIMIT_MB = Math.max(16, HEAP_SIZE_MB / 2);
+        setRuntimeGrowthLimit(HEAP_GROWTH_LIMIT_MB);
+    }
+
+    /** Win.apk's java.lang.Runtime answers maxMemory() with the limit it is given here
+     *  (windows/java/java_base_patch/java/lang/Runtime.java). A JVM without that Runtime
+     *  (a test on a stock JDK) has no such method, and its maxMemory() stays HotSpot's. */
+    private static void setRuntimeGrowthLimit(int mb) {
+        try {
+            java.lang.reflect.Method set = Runtime.class.getDeclaredMethod("setGrowthLimit", long.class);
+            set.setAccessible(true);
+            set.invoke(null, mb * 1024L * 1024L);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // a stock java.lang.Runtime, or java.lang not opened
+        }
+    }
+
+    /** Mac.apk-internal: dalvik.vm.heapgrowthlimit in MB, the device's memory class. On a
+     *  device ActivityManager reads the system property ART was started with; here both read
+     *  this one value. */
+    public static int heapGrowthLimitMb() {
+        return HEAP_GROWTH_LIMIT_MB;
+    }
+
+    /** Mac.apk-internal: dalvik.vm.heapsize in MB, the device's large memory class. */
+    public static int heapSizeMb() {
+        return HEAP_SIZE_MB;
+    }
+
+    /** AOSP: drop the growth limit, so that the heap may grow to the hard cap.
+     *  ActivityThread.handleBindApplication calls it for an app with android:largeHeap, and
+     *  from then on Runtime.maxMemory() is the large memory class. */
+    public void clearGrowthLimit() {
+        setRuntimeGrowthLimit(HEAP_SIZE_MB);
+    }
+
+    /** AOSP: put the growth limit back (handleBindApplication calls it for an app without
+     *  android:largeHeap, in case the zygote's heap had grown past it). */
+    public void clampGrowthLimit() {
+        setRuntimeGrowthLimit(HEAP_GROWTH_LIMIT_MB);
+    }
+
     /** AOSP: the process-wide singleton. */
     public static VMRuntime getRuntime() {
         return INSTANCE;
