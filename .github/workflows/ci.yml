@@ -2,6 +2,7 @@
 #
 #   What changed ──┬─ Guest libraries (Ubuntu) ─────────┬─ Unit tests
 #                  ├─ Launcher check (Ubuntu, MinGW)    ├─ Runtime tests
+#                  ├─ Linux checks (ASan, UBSan, fuzz)  ├─ ART run-tests, Bionic's tests (pass lists; pull requests, nightly)
 #                  └─ Build (Windows, ccache) ──────────┼─ App smoke test (10 apps)
 #                                                       ├─ AOSP app layer: task restore; lifecycle, accessibility tree (Ubuntu, informational)
 #                                                       ├─ AOSP graphics (Skia, minikin)
@@ -2147,13 +2148,14 @@ jobs:
     # ART's own run-tests through Win.apk's DEX converter, on HotSpot (windows/test/artrun,
     # docs/research/core-compat.md section 7): each Java or smali test of platform/art's test folder
     # compiled to DEX, converted as an app's code is and run over the build's staged framework, its
-    # output compared with ART's. On pull requests only, informational, and not one of "CI result"'s
-    # stages: the summary says how many pass and which of windows/test/artrun/pass.txt no longer do.
-    name: ART run-tests through the converter (informational)
+    # output compared with ART's. On pull requests and the night's run. How many pass is
+    # informational; that no test of windows/test/artrun/pass.txt was lost is one of "CI result"'s
+    # stages (the last step). The summary says how many pass and which of the list no longer do.
+    name: ART run-tests through the converter (pass.txt must hold)
     needs: [changes, build]
     if: >-
-      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
-      needs.changes.outputs.tests == 'true'
+      !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'schedule') &&
+      needs.build.result == 'success' && needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -2178,6 +2180,25 @@ jobs:
           windows/test/artrun/run.sh stage thirdparty/artrun artrun-out || rc=$?
           cat artrun-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - name: No test of pass.txt was lost
+        # run.sh compares and never fails on it (lost.txt: the tests of pass.txt that did not pass now;
+        # results.tsv: each test's state). A run that did not get as far as comparing (ART's tests or
+        # d8 not downloaded) decided nothing and fails nothing. A test that ran out of its minute is
+        # named and not counted: on a busy machine that is not the change's doing.
+        run: |
+          if [[ ! -f artrun-out/lost.txt || ! -f artrun-out/results.tsv ]]; then
+            echo "::warning::ART run-tests: the run did not finish, so pass.txt was not checked"
+            exit 0
+          fi
+          awk -F'\t' 'NR == FNR { state[$1] = $2; next } { print (($1 in state) ? state[$1] : "gone") "\t" $1 }' \
+            artrun-out/results.tsv artrun-out/lost.txt > artrun-out/lost-states.tsv
+          slow=$(awk -F'\t' '$1 == "timeout" { print $2 }' artrun-out/lost-states.tsv | paste -sd' ')
+          lost=$(awk -F'\t' '$1 != "timeout" { print $2 " (" $1 ")" }' artrun-out/lost-states.tsv | paste -sd, | sed 's/,/, /g')
+          [[ -z "$slow" ]] || echo "::warning::ART run-tests of pass.txt that timed out (not counted): $slow"
+          if [[ -n "$lost" ]]; then
+            echo "::error::ART run-tests of windows/test/artrun/pass.txt that no longer pass: $lost"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2191,9 +2212,11 @@ jobs:
   bionic-tests-build:
     # Bionic's own tests (AOSP 14's bionic/tests) as one Android x86_64 program, built with the NDK
     # (windows/test/bionictests/build.sh; r26d, fetched only when the program is not cached).
-    name: Bionic's tests, built (informational)
+    name: Bionic's tests, built
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true'
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'schedule') &&
+      needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2244,13 +2267,15 @@ jobs:
   bionic-tests:
     # That program run through the shim on Windows, a process per suite (windows/test/bionictests/run.py,
     # docs/research/core-compat.md section 8): how much of Bionic's behaviour the shim has, by
-    # Google's own tests. On pull requests only, informational, and not one of "CI result"'s
-    # stages: the summary says how many pass and which of windows/test/bionictests/pass.txt no longer do.
-    name: Bionic's tests through the shim (informational)
+    # Google's own tests. On pull requests and the night's run (when its program was built: a night
+    # the NDK's download fails skips it). How many pass is informational, and so are the symbols,
+    # CtsJniTestCases and Robolectric's tests below; that no test of
+    # windows/test/bionictests/pass.txt was lost is one of "CI result"'s stages (the last step).
+    # The summary says how many pass and which of the list no longer do.
+    name: Bionic's tests through the shim (pass.txt must hold)
     needs: [changes, build, bionic-tests-build]
     if: >-
-      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
-      needs.bionic-tests-build.result == 'success'
+      !cancelled() && needs.build.result == 'success' && needs.bionic-tests-build.result == 'success'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -2313,6 +2338,26 @@ jobs:
           windows/test/ctesque/run.sh ./stage/bin/winapk-runtime.exe ctesque-out ctesque-results || rc=$?
           cat ctesque-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - name: No test of pass.txt was lost
+        # Last, so that a lost test does not cost the run the steps above. run.py's lost.txt: "<state>
+        # <test>" for each test of pass.txt that did not pass, after a failed test was run once more
+        # in a process of its own. A run that wrote none (the program
+        # listed no tests) decided nothing and fails nothing. FAIL (twice), CRASH and GONE (the test
+        # is no longer in the program) are counted; TIMEOUT and NOTRUN are named and not counted: a
+        # suite that ran out of its 90 s, or whose process did not start, on a busy machine is not
+        # the change's doing. (Python on Windows ends the file's lines with CR LF.)
+        run: |
+          if [[ ! -f bionic-results/lost.txt ]]; then
+            echo "::warning::Bionic's tests: the run did not finish, so pass.txt was not checked"
+            exit 0
+          fi
+          slow=$(awk '{ sub(/\r$/, "") } $1 == "TIMEOUT" || $1 == "NOTRUN" { print $2 " (" $1 ")" }' bionic-results/lost.txt | paste -sd, | sed 's/,/, /g')
+          lost=$(awk '{ sub(/\r$/, "") } $1 != "TIMEOUT" && $1 != "NOTRUN" { print $2 " (" $1 ")" }' bionic-results/lost.txt | paste -sd, | sed 's/,/, /g')
+          [[ -z "$slow" ]] || echo "::warning::Bionic's tests of pass.txt that did not run to their end (not counted): $slow"
+          if [[ -n "$lost" ]]; then
+            echo "::error::Bionic's tests of windows/test/bionictests/pass.txt that no longer pass: $lost"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2335,7 +2380,9 @@ jobs:
     # NDK (windows/test/deqp/build.sh; r26d, fetched only when the app is not cached).
     name: dEQP, built (informational)
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true'
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'schedule') &&
+      needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -2362,13 +2409,13 @@ jobs:
 
   deqp:
     # Android's must-pass lists for GLES2 and EGL, in Win.apk on Windows
-    # (windows/test/deqp/run.py, docs/research/core-compat.md section 11). On pull requests only,
-    # informational, and not one of "CI result"'s stages.
+    # (windows/test/deqp/run.py, docs/research/core-compat.md section 11). On pull requests and the
+    # night's run, informational, and not one of "CI result"'s stages: it has no list of tests that
+    # must still pass.
     name: dEQP in Win.apk (informational)
     needs: [changes, build, deqp-build]
     if: >-
-      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
-      needs.deqp-build.result == 'success'
+      !cancelled() && needs.build.result == 'success' && needs.deqp-build.result == 'success'
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -2786,10 +2833,13 @@ jobs:
     # The one check to require (branch protection, "Require status checks to pass"): the stages
     # above each pass, or were skipped because the change cannot affect them. A failed or
     # cancelled stage fails it, and so does "What changed" itself. The compatibility sweep is not
-    # here: its report ranks what blocks apps and fails nothing.
+    # here: its report ranks what blocks apps and fails nothing. Of the conformance lists, ART's
+    # run-tests and Bionic's tests are: each fails only when a test of its pass.txt was lost (its
+    # other steps are informational, continue-on-error), and a night their tools could not be
+    # downloaded they are skipped. dEQP is not.
     name: CI result
     if: always()
-    needs: [changes, guest, launcher, codecs, build, unit-tests, runtime-tests, aosp-graphics, smoke, aosp-app, ui-oracle, ui-gate, package]
+    needs: [changes, guest, launcher, codecs, build, unit-tests, runtime-tests, aosp-graphics, smoke, aosp-app, art-tests, bionic-tests, ui-oracle, ui-gate, package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
