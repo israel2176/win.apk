@@ -221,14 +221,17 @@ jobs:
     # The software codecs, the picture conversions, the WebM reader and AMediaMuxer's writers need
     # no Windows call: their tests also run here under AddressSanitizer and
     # UndefinedBehaviorSanitizer, on the same libraries cmake/soft_codecs.cmake builds for Windows
-    # (the Windows build runs them too).
-    name: Software codecs (Linux, ASan)
+    # (the Windows build runs them too). First, with nothing to install, the check that every
+    # environment variable the code reads is in windows/README.md's table.
+    name: Linux checks (the environment table, ASan)
     needs: changes
     if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Every environment variable read is in windows/README.md's table
+        run: python3 windows/scripts/env_table_check.py
       - name: Install nasm, ninja and clang's sanitizer runtime
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ninja-build clang libclang-rt-18-dev
       - name: Build
