@@ -62,7 +62,8 @@ struct Layout {
     int crop_w = 0, crop_h = 0;
     int stride = 0;               // bytes per row, 0 = tightly packed
     bool p010 = false;
-    bool bt709 = false, full_range = false;
+    int standard = 0;             // a ColorAspects::Standard, never unsaid (effective_standard)
+    bool full_range = false;
     int rotation = 0;
 };
 
@@ -92,9 +93,20 @@ bool read_layout(IMFMediaType* type, Layout* out) {
     UINT32 v = 0;
     out->stride = SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &v)) ? static_cast<int>(static_cast<INT32>(v)) : 0;
     if (out->stride < 0) out->stride = 0;  // NV12 is never bottom-up; a negative value is a type's confusion
-    // Unsaid, the matrix follows the picture size, as players do.
-    out->bt709 = SUCCEEDED(type->GetUINT32(MF_MT_YUV_MATRIX, &v)) ? v == MFVideoTransferMatrix_BT709
-                                                                   : out->crop_h >= 720;
+    // Unsaid (no matrix, or Media Foundation's "unknown"), the standard follows the picture's size
+    // as Android's codecs choose it, the same as for the built-in decoders' pictures. SMPTE 240M,
+    // which the conversion has no matrix for, is converted as BT.601.
+    int named = 0;
+    if (SUCCEEDED(type->GetUINT32(MF_MT_YUV_MATRIX, &v))) {
+        switch (v) {
+            case MFVideoTransferMatrix_Unknown: break;
+            case MFVideoTransferMatrix_BT709: named = ColorAspects::kBt709; break;
+            case MFVideoTransferMatrix_BT2020_10:
+            case MFVideoTransferMatrix_BT2020_12: named = ColorAspects::kBt2020; break;
+            default: named = ColorAspects::kBt601Ntsc; break;
+        }
+    }
+    out->standard = effective_standard(named, out->crop_w, out->crop_h);
     out->full_range = SUCCEEDED(type->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &v)) && v == MFNominalRange_0_255;
     out->rotation = SUCCEEDED(type->GetUINT32(MF_MT_VIDEO_ROTATION, &v)) ? static_cast<int>(v) % 360 : 0;
     if (out->rotation % 90 != 0) out->rotation = 0;
@@ -112,7 +124,7 @@ std::shared_ptr<Frame> frame_from_planes(const uint8_t* luma, const uint8_t* chr
     const uint8_t* y = luma + static_cast<size_t>(lay.crop_y) * pitch + static_cast<size_t>(lay.crop_x) * bpp;
     const uint8_t* uv = chroma + static_cast<size_t>(lay.crop_y / 2) * pitch +
                         static_cast<size_t>(lay.crop_x & ~1) * bpp;
-    yuv420_to_argb(y, pitch, uv, pitch, lay.crop_w, lay.crop_h, lay.p010, lay.bt709, lay.full_range, lay.rotation,
+    yuv420_to_argb(y, pitch, uv, pitch, lay.crop_w, lay.crop_h, lay.p010, lay.standard, lay.full_range, lay.rotation,
                    f->argb.data());
     return f;
 }

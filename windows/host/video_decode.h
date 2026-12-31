@@ -69,17 +69,25 @@ struct Frame {
 
 // The rest is yuv_convert.cpp.
 
+// The standard a picture of `width` x `height` is converted by: the one its stream names, or
+// for a stream that names none the one Android's codecs take for a picture of that size
+// (ColorUtils::setDefaultCodecColorAspectsIfNeeded: BT.2020 from 4K up, BT.601 up to PAL's
+// size, BT.709 between). Every conversion asks here, so that a file's colours do not depend on
+// which decoder decoded it.
+int effective_standard(int standard, int width, int height);
+
 // An NV12 (8-bit) or P010 (16-bit samples, the value in the top 10 bits) picture
 // to ARGB, rotated clockwise by `rotation` degrees (0, 90, 180 or 270): `out`
 // holds height x width pixels for 90 and 270, width x height otherwise. Strides
 // are in bytes; the chroma plane is half the height, with interleaved Cb,Cr.
+// `standard` is a ColorAspects::Standard, the one effective_standard gives.
 // Media Foundation's pictures.
 void yuv420_to_argb(const uint8_t* y, int y_stride, const uint8_t* uv, int uv_stride, int width, int height,
-                    bool sixteen_bit, bool bt709, bool full_range, int rotation, uint32_t* out);
+                    bool sixteen_bit, int standard, bool full_range, int rotation, uint32_t* out);
 
 // The frame as ARGB (0xAARRGGBB, row stride = width) into `out`, width * height pixels:
-// copied, or converted from its Picture by the picture's colour standard and range, 10 and
-// 12-bit dithered to 8. False for an empty frame.
+// copied, or converted from its Picture by the picture's colour standard (effective_standard)
+// and range, 10 and 12-bit dithered to 8. False for an empty frame.
 bool frame_to_argb(const Frame& f, uint32_t* out);
 // The same into a new vector, for code that wants one.
 std::vector<uint32_t> frame_argb(const Frame& f);

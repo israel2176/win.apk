@@ -76,25 +76,34 @@ void test_conversion() {
     const uint8_t y[2][4] = {{235, 16, 81, 41}, {235, 16, 81, 41}};
     const uint8_t uv[4] = {128, 128, 128, 128};
     uint32_t out[8];
-    vd::yuv420_to_argb(&y[0][0], 4, uv, 4, 4, 2, false, false, false, 0, out);
+    const int k601 = vd::ColorAspects::kBt601Ntsc;
+    vd::yuv420_to_argb(&y[0][0], 4, uv, 4, 4, 2, false, k601, false, 0, out);
     check("601 white", near_color(out[0], 255, 255, 255, 4), hex(out[0]));
     check("601 black", near_color(out[1], 0, 0, 0, 4), hex(out[1]));
     // Red (81,90,240) and blue (41,240,110) proper, one pixel each.
     const uint8_t yr[1] = {81}, uvr[2] = {90, 240};
-    vd::yuv420_to_argb(yr, 1, uvr, 2, 1, 1, false, false, false, 0, out);
+    vd::yuv420_to_argb(yr, 1, uvr, 2, 1, 1, false, k601, false, 0, out);
     check("601 red", near_color(out[0], 255, 0, 0, 6), hex(out[0]));
     const uint8_t yb[1] = {41}, uvb[2] = {240, 110};
-    vd::yuv420_to_argb(yb, 1, uvb, 2, 1, 1, false, false, false, 0, out);
+    vd::yuv420_to_argb(yb, 1, uvb, 2, 1, 1, false, k601, false, 0, out);
     check("601 blue", near_color(out[0], 0, 0, 255, 6), hex(out[0]));
     // BT.709 white and full-range black, and a P010 white (235 << 8 in 16 bits).
     const uint8_t y709[1] = {235}, uvn[2] = {128, 128};
-    vd::yuv420_to_argb(y709, 1, uvn, 2, 1, 1, false, true, false, 0, out);
+    vd::yuv420_to_argb(y709, 1, uvn, 2, 1, 1, false, vd::ColorAspects::kBt709, false, 0, out);
     check("709 white", near_color(out[0], 255, 255, 255, 4), hex(out[0]));
+    // BT.2020's red (74, 97, 240), which BT.601's matrix would not give back.
+    const uint8_t y2020[1] = {74}, uv2020[2] = {97, 240};
+    vd::yuv420_to_argb(y2020, 1, uv2020, 2, 1, 1, false, vd::ColorAspects::kBt2020, false, 0, out);
+    check("2020 red", near_color(out[0], 255, 0, 0, 5), hex(out[0]));
+    // The same in P010, as an HDR stream's pictures are.
+    const uint8_t y2020p[2] = {0x00, 74}, uv2020p[4] = {0x00, 97, 0x00, 240};
+    vd::yuv420_to_argb(y2020p, 2, uv2020p, 4, 1, 1, true, vd::ColorAspects::kBt2020, false, 0, out);
+    check("2020 red, P010", near_color(out[0], 255, 0, 0, 5), hex(out[0]));
     const uint8_t yfull[1] = {0};
-    vd::yuv420_to_argb(yfull, 1, uvn, 2, 1, 1, false, false, true, 0, out);
+    vd::yuv420_to_argb(yfull, 1, uvn, 2, 1, 1, false, k601, true, 0, out);
     check("full-range black", near_color(out[0], 0, 0, 0, 2), hex(out[0]));
     const uint8_t y16[2] = {0x00, 0xeb}, uv16[4] = {0x00, 0x80, 0x00, 0x80};
-    vd::yuv420_to_argb(y16, 2, uv16, 4, 1, 1, true, false, false, 0, out);
+    vd::yuv420_to_argb(y16, 2, uv16, 4, 1, 1, true, k601, false, 0, out);
     check("P010 white", near_color(out[0], 255, 255, 255, 4), hex(out[0]));
 
     // Rotation: a 2x2 picture of distinct greys (16, 81, 145, 235 in reading
@@ -102,14 +111,14 @@ void test_conversion() {
     const uint8_t yg[2][2] = {{16, 81}, {145, 235}};
     const uint8_t uvg[2] = {128, 128};
     auto grey = [](uint32_t px) { return static_cast<int>(px & 0xff); };
-    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, false, false, 90, out);
+    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, k601, false, 90, out);
     auto about = [&](uint32_t px, int v) { return std::abs(grey(px) - v) <= 6; };
     check("rotate 90", about(out[0], 150) && about(out[1], 0) && about(out[2], 255) && about(out[3], 76),
           hex(out[0]) + " " + hex(out[1]) + " " + hex(out[2]) + " " + hex(out[3]));
-    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, false, false, 180, out);
+    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, k601, false, 180, out);
     check("rotate 180", about(out[0], 255) && about(out[1], 150) && about(out[2], 76) && about(out[3], 0),
           hex(out[0]) + " " + hex(out[1]) + " " + hex(out[2]) + " " + hex(out[3]));
-    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, false, false, 270, out);
+    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, k601, false, 270, out);
     check("rotate 270", about(out[0], 76) && about(out[1], 255) && about(out[2], 0) && about(out[3], 150),
           hex(out[0]) + " " + hex(out[1]) + " " + hex(out[2]) + " " + hex(out[3]));
 }

@@ -319,6 +319,30 @@ void conversions() {
     check("12-bit full-range mid grey",
           near_color(one(*flat_frame(2, 2, 12, 2048, 2048, 2048, C::kBt709, C::kFull)), 128, 128, 128, 2));
 
+    // A stream that names no standard gets the one Android's codecs take for its size
+    // (ColorUtils::setDefaultCodecColorAspectsIfNeeded), whichever decoder decoded it.
+    const auto std_of = [](int w, int h) { return vd::effective_standard(0, w, h); };
+    check("a named standard stays", vd::effective_standard(C::kBt601Pal, 3840, 2160) == C::kBt601Pal &&
+                                        vd::effective_standard(C::kBt2020, 320, 240) == C::kBt2020);
+    check("unsaid, NTSC's size or smaller is BT.601 (525)",
+          std_of(720, 480) == C::kBt601Ntsc && std_of(320, 240) == C::kBt601Ntsc && std_of(480, 720) == C::kBt601Ntsc);
+    check("unsaid, PAL's size is BT.601 (625)", std_of(720, 576) == C::kBt601Pal && std_of(576, 720) == C::kBt601Pal);
+    check("unsaid, between PAL and 4K is BT.709",
+          std_of(1280, 720) == C::kBt709 && std_of(1920, 1080) == C::kBt709 && std_of(960, 540) == C::kBt709 &&
+              std_of(1024, 576) == C::kBt709 && std_of(720, 1280) == C::kBt709);
+    check("unsaid, 4K or larger is BT.2020",
+          std_of(3840, 2160) == C::kBt2020 && std_of(3840, 1634) == C::kBt2020 && std_of(2160, 3840) == C::kBt2020 &&
+              std_of(3840, 1600) == C::kBt2020 && std_of(3000, 1600) == C::kBt709);
+    // The same Y'CbCr sample of an unsaid stream is BT.709's red in a 720p picture and not in an
+    // SD one, where it is read as BT.601.
+    check("an unsaid 720p picture is converted as BT.709",
+          near_color(one(*flat_frame(1280, 720, 8, 63, 102, 240, 0, C::kLimited)), 255, 0, 0, 5) &&
+              one(*flat_frame(1280, 720, 8, 63, 102, 240, 0, C::kLimited)) ==
+                  one(*flat_frame(1280, 720, 8, 63, 102, 240, C::kBt709, C::kLimited)),
+          hex(one(*flat_frame(1280, 720, 8, 63, 102, 240, 0, C::kLimited))));
+    check("an unsaid SD picture as BT.601", one(*flat_frame(640, 480, 8, 63, 102, 240, 0, C::kLimited)) ==
+                                                one(*flat_frame(640, 480, 8, 63, 102, 240, C::kBt601Ntsc, C::kLimited)));
+
     // Dither: a flat 10-bit grey between two 8-bit levels comes out as a mix of both, averaging
     // the true value; I420 the same. An 8-bit picture is not dithered.
     const auto grey = flat_frame(16, 16, 10, 514, 512, 512, C::kBt709, C::kFull);  // 514 / 1023 * 255 = 128.1
