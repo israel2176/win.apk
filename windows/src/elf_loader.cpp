@@ -1042,10 +1042,15 @@ void* ElfImage::dlsym(const SymbolName& name) const {
         const uint32_t h = name.sysv_hash;
         const uint32_t* table = at<const uint32_t>(hash_);
         const uint32_t nbucket = table[0], nchain = table[1];
-        if (nbucket == 0 || !in_image(hash_, 8 + (uint64_t{nbucket} + nchain) * 4)) return nullptr;
+        // The buckets have to be there; of the chain, what a lookup follows. A packed library's
+        // nchain may say more than the image holds and bionic, which checks neither, still finds
+        // its symbols.
+        const uint64_t buckets = 8 + uint64_t{nbucket} * 4;
+        if (nbucket == 0 || !in_image(hash_, buckets)) return nullptr;
         const uint32_t* bucket = table + 2;
         const uint32_t* chain = bucket + nbucket;
-        for (uint32_t i = bucket[h % nbucket], hops = 0; i != 0 && i < nchain && hops < nchain;
+        const uint64_t room = std::min<uint64_t>(nchain, (hi_vaddr_ - hash_ - buckets) / 4);
+        for (uint32_t i = bucket[h % nbucket], hops = 0; i != 0 && i < room && hops < room;
              i = chain[i], ++hops) {
             if (void* p = exported(i)) return p;
         }
