@@ -331,6 +331,12 @@ void test_installs() {
         t.ended(a, true, false);
         check("ok without having been committed is not done", how(t, a) == InstallEnd::kFailed);
     }
+    {  // the install's thread could not be made: the library ends it where it stands
+        InstallTable t;
+        t.begin(a);
+        check("ended while queued, by the library", t.ended(a, false, false) && t.state(a) == InstallState::kEnded);
+        check("which is: failed, and forgotten", how(t, a) == InstallEnd::kFailed && !t.pending(a) && t.begin(a));
+    }
     {  // Cancel while it waits for its turn
         InstallTable t;
         Killer kill;
@@ -518,6 +524,7 @@ void test_updates() {
         check("GitHub not reached, by hand: could not check",
               t.checked(result(true, true, false, true, true), v2, true, true) == Say::kCouldNotCheck &&
                   t.fetch_failed());
+        check("with no status: GitHub was not reached", t.failure() == Tracker::Failure::kUnreached);
         check("the newer version found before is still known", t.available() && t.latest().version == L"2.0");
         t.begin_check(true);
         check("GitHub not reached and nothing kept: failed, what was known stays",
@@ -532,6 +539,26 @@ void test_updates() {
         t.begin_check(true);
         check("an answer that cannot be read is a failure too",
               t.checked(result(true, true, true, false, false), {}, false, true) == Say::kCouldNotCheck);
+        check("which is: unreadable", t.failure() == Tracker::Failure::kUnreadable && t.failed_status() == 0);
+        {
+            auto limited = result(true, true, false, false, false);
+            limited.status = 403;
+            t.begin_check(true);
+            check("GitHub answers 403 (its rate limit): could not check, answered, with the status",
+                  t.checked(limited, {}, false, true) == Say::kCouldNotCheck &&
+                      t.failure() == Tracker::Failure::kAnswered && t.failed_status() == 403);
+            auto offline = result(true, true, false, false, false);
+            offline.error = 12007;
+            t.begin_check(true);
+            check("no connection: unreached, with Windows' error and no status",
+                  t.checked(offline, {}, false, true) == Say::kCouldNotCheck &&
+                      t.failure() == Tracker::Failure::kUnreached && t.failed_error() == 12007 &&
+                      t.failed_status() == 0);
+            t.begin_check(true);
+            t.checked(result(true, false, true, true, true), v2, true, true);
+            check("GitHub answers again: no failure left",
+                  t.failure() == Tracker::Failure::kNone && t.failed_error() == 0);
+        }
         t.begin_check(true);
         check("a list without a release: none known, by hand 'up to date'",
               t.checked(result(true, true, true, true, false), {}, false, true) == Say::kUpToDate &&
@@ -1073,6 +1100,11 @@ void test_update_signer() {
     check("the installed app's old key (a rollback): an update", signer_continues("bb", "aa,bb", "aa", ""));
     check("unknown on either side is left to the caller",
           signer_continues("", "", "bb", "") && signer_continues("aa", "", "", ""));
+    check("a split of the base's signer: one install", same_signers("aa", "aa"));
+    check("a split of another signer: inconsistent", !same_signers("aa", "bb"));
+    check("the same signers in another order: one install", same_signers("aa,bb", "bb,aa"));
+    check("a split with one of the base's two signers only: inconsistent", !same_signers("aa,bb", "aa"));
+    check("a split whose signature does not verify: inconsistent", !same_signers("aa", "") && !same_signers("", ""));
 }
 
 // third_party_stores.h: which store an app is, an update's signer, and when a store's install asks first.

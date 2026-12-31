@@ -157,7 +157,7 @@ constexpr UINT kStoreAppProgress = WM_APP + 6;    // wParam: percent of apk-stor
 constexpr UINT kStoreAppDownloaded = WM_APP + 7;  // wParam: a StoreAppDownload
 constexpr UINT kGmsDone = WM_APP + 10;       // the Google sign-in window closed; wParam: exit code, lParam: new std::wstring (stdout)
 constexpr UINT kRunReady = WM_APP + 11;       // the app's window is up; lParam: new std::wstring (the app's name)
-constexpr UINT kGmsAccount = WM_APP + 12;     // lParam: new std::wstring (the signed-in account, or empty)
+constexpr UINT kGmsAccount = WM_APP + 12;     // wParam: which asking; lParam: new std::vector<std::wstring>
 constexpr UINT kUpdateChecked = WM_APP + 13;  // lParam: new UpdateCheck (the check, with its result)
 constexpr UINT kUpdateProgress = WM_APP + 14; // wParam: percent of Win.apk-Setup.exe downloaded
 constexpr UINT kUpdateDownloaded = WM_APP + 15;  // wParam: 0 broke off, else updates.h SetupVerdict + 1
@@ -171,6 +171,7 @@ constexpr UINT kInstallProbed = WM_APP + 25;  // lParam: new InstallProbe (a fil
 constexpr UINT kRunForwarded = WM_APP + 26;   // a shortcut's start (--run) handed over; lParam: new std::wstring (apk)
 constexpr UINT kReportSent = WM_APP + 28;     // lParam: new Report (what the report server answered)
 constexpr UINT kLinkChecked = WM_APP + 27;    // Settings' "Open a link": lParam new LinkCheck (open_link_thread)
+constexpr UINT kAppSizes = WM_APP + 29;       // lParam: new AppSizesJob (an app's sizes, for its details page)
 constexpr UINT_PTR kInfoBarTimer = 2;  // the InfoBar closes itself
 constexpr UINT_PTR kUpdateTimer = 3;   // hourly: is the daily update check due?
 constexpr UINT_PTR kSetupScanTimer = 4;  // the Downloads folder settled: look for new files in it
@@ -419,6 +420,8 @@ const wchar_t* tr(const wchar_t* en) {
          L"החתימה של הקובץ הזה לא מאומתת, ולכן לא ידוע מי יצר אותו. הוא יקבל את הנתונים של {0} המותקנת, כולל "
          L"ההתחברויות. טלפון לא מתקין אותו. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים עליו."},
         {L"{0} was not replaced: the file is from another developer.", L"{0} לא הוחלפה: הקובץ הוא של מפתח אחר."},
+        {L"{0} was not installed: {1} is not signed by the same developer as the app's other files.",
+         L"{0} לא הותקן: {1} לא חתום על ידי אותו מפתח כמו שאר הקבצים של האפליקציה."},
         {L"The library was cleared, except {0}. Close it, then try again.",
          L"הספרייה נוקתה, מלבד {0}. יש לסגור את האפליקציה ולנסות שוב."},
         {L"The library was cleared, except {0} apps: {1}. Close them, then try again.",
@@ -444,6 +447,7 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Temporary files. The app makes them again when it needs them.",
          L"קבצים זמניים. האפליקציה יוצרת אותם מחדש כשהיא צריכה."},
         {L"Clear cache", L"ניקוי מטמון"},
+        {L"Calculating…", L"מחשב…"},
         {L"The cache of {0} was cleared.", L"המטמון של {0} נוקה."},
         {L"Clear the storage of {0}?", L"לנקות את הנתונים של {0}?"},
         {L"Everything the app saved, including accounts, files and settings, is deleted for good.",
@@ -452,6 +456,8 @@ const wchar_t* tr(const wchar_t* en) {
          L"לא היה אפשר למחוק את כל מה ש-{0} שמרה: קובץ שלה נמצא בשימוש. נסו שוב בעוד רגע."},
         {L"The storage of {0} was cleared. It opens as if it was just installed.",
          L"הנתונים של {0} נוקו. היא תיפתח כאילו הותקנה עכשיו."},
+        {L"The storage of {0} was cleared, but its permissions could not be reset: they stay as they were.",
+         L"הנתונים של {0} נוקו, אבל לא היה אפשר לאפס את ההרשאות שלה: הן נשארו כפי שהיו."},
         {L"Show", L"הצגה"},
         {L"Open", L"פתיחה"},
         {L"Desktop shortcut", L"קיצור דרך בשולחן העבודה"},
@@ -796,7 +802,19 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Win.apk is up to date (version {0}).", L"Win.apk מעודכנת (גרסה {0})."},
         {L"Version {0} is available.", L"גרסה {0} זמינה."},
         {L"A new version of Win.apk is available: {0}.", L"יש גרסה חדשה של Win.apk: {0}."},
-        {L"Couldn't check for updates. Check the internet connection.", L"לא ניתן היה לבדוק אם יש עדכונים. יש לבדוק את החיבור לאינטרנט."},
+        {L"Couldn't check for updates: GitHub could not be reached. Check the internet connection.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: לא הייתה אפשרות להגיע אל GitHub. יש לבדוק את החיבור לאינטרנט."},
+        {L"Couldn't check for updates: GitHub could not be reached (error {0}). Check the internet connection.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: לא הייתה אפשרות להגיע אל GitHub (שגיאה {0}). יש לבדוק את החיבור "
+         L"לאינטרנט."},
+        {L"Couldn't check for updates: GitHub answered {0}, which usually means too many requests from this network. "
+         L"Try again in an hour.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: GitHub ענה {0}, ובדרך כלל פירוש הדבר שנשלחו יותר מדי בקשות מהרשת הזו. "
+         L"אפשר לנסות שוב בעוד שעה."},
+        {L"Couldn't check for updates: GitHub answered {0}. Try again later.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: GitHub ענה {0}. אפשר לנסות שוב מאוחר יותר."},
+        {L"Couldn't check for updates: GitHub's answer could not be read. Try again later.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: לא הייתה אפשרות לקרוא את התשובה של GitHub. אפשר לנסות שוב מאוחר יותר."},
         {L"What's new", L"מה חדש"},
         {L"What's new in {0}", L"מה חדש בגרסה {0}"},
         {L"Released {0}", L"תאריך פרסום: {0}"},
@@ -2454,10 +2472,11 @@ HINTERNET http_session() {
 // gets the bytes so far and the total (0 when unknown); `headers` are more
 // request headers ("Name: value", CRLF between); `session` defaults to
 // http_session(). Returns the HTTP status, 0 when the server could not be reached or
-// the body broke off.
+// the body broke off; `error`, when given, then gets WinHTTP's error for a server not reached (0 otherwise).
 int http_get(const std::wstring& url, const fs::path& out, const std::wstring& etag, std::wstring* new_etag,
              const std::function<void(uint64_t, uint64_t)>& progress, const std::wstring& headers = L"",
-             HINTERNET session = nullptr) {
+             HINTERNET session = nullptr, DWORD* error = nullptr) {
+    if (error) *error = 0;
     URL_COMPONENTS uc{};
     uc.dwStructSize = sizeof(uc);
     uc.dwHostNameLength = uc.dwUrlPathLength = uc.dwExtraInfoLength = static_cast<DWORD>(-1);
@@ -2541,6 +2560,8 @@ int http_get(const std::wstring& url, const fs::path& out, const std::wstring& e
                 status = 0;
             }
         }
+    } else if (error) {
+        *error = GetLastError();  // of the connect, the request or the answer: whichever did not come about
     }
     if (request) WinHttpCloseHandle(request);
     if (connection) WinHttpCloseHandle(connection);
@@ -2935,13 +2956,18 @@ DWORD WINAPI update_check_thread(void* param) {
             std::getline(f, s);
             etag = utf8_to_wide(s);
         }
+        DWORD error = 0;
         const int status = http_get(kReleasesUrl, releases_file(), etag, &new_etag, {},
                                     L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28",
-                                    updater_session());
+                                    updater_session(), &error);
         if (status == 200) {
             std::ofstream(releases_etag_file(), std::ios::binary | std::ios::trunc) << wide_to_utf8(new_etag);
         }
         c->reached = status == 200 || (status == 304 && have);
+        // What GitHub said instead of the list (its rate limit answers 403 or 429), or why it was not reached:
+        // the two are different things to tell the user.
+        c->status = c->reached ? 0 : status;
+        c->error = error;
         read = c->reached || have;  // unreached, the answer kept still shows a newer version found before
     }
     if (read) {
@@ -3624,6 +3650,11 @@ struct Layout {
 // The signed-in Google account the toolbar's account button shows; empty when there is none
 // (refresh_account asks the runtime in the background).
 std::wstring g_account;
+// Every signed-in account, as the runtime last listed them, for Settings > Google account; g_accounts_known is
+// false until it has answered once. g_account_asked numbers the askings: only the newest one's answer is taken.
+std::vector<std::wstring> g_accounts;
+bool g_accounts_known = false;
+unsigned g_account_asked = 0;
 void refresh_account();
 // The account's picture, round, at the button's size: what the runtime saved at sign-in
 // (com.macapk.gms.AccountPhoto), loaded once per account and size. Null: none, the initial shows.
@@ -5273,8 +5304,22 @@ void install(const fs::path& source, std::wstring name = L"", bool quiet = false
     job.file = source.filename().wstring();
     job.update = find_app(name) != nullptr;
     g_jobs.push_back(job);
-    CloseHandle(CreateThread(nullptr, 0, install_thread, new InstallJob{source, name, quiet || downloaded,
-                                                                               std::move(splits)}, 0, nullptr));
+    auto* work = new InstallJob{source, name, quiet || downloaded, std::move(splits)};
+    if (HANDLE t = CreateThread(nullptr, 0, install_thread, work, 0, nullptr)) {
+        CloseHandle(t);
+    } else {
+        // No thread, so nothing would ever end the install: it is ended here as its thread ends one that failed,
+        // and the library hears of it the same way.
+        const DWORD err = GetLastError();
+        std::unique_ptr<InstallJob> unstarted(work);
+        log_launcher_error(install_log(name), L"could not start the install's thread", err);
+        AcquireSRWLockExclusive(&g_installs_lock);
+        g_installs.ended(name, false, false);
+        ReleaseSRWLockExclusive(&g_installs_lock);
+        std::error_code ec;
+        if (unstarted->temporary) fs::remove(unstarted->source, ec);
+        PostMessageW(g_main, kInstalled, 0, reinterpret_cast<LPARAM>(new std::wstring(name)));
+    }
     update_timer();
     rebuild_tiles();
     if (!quiet || g_install_wnd) show_install_window();
@@ -5325,7 +5370,12 @@ void install_files(const std::vector<fs::path>& files) {
         delete apks;
         return;
     }
-    CloseHandle(CreateThread(nullptr, 0, install_sets_thread, apks, 0, nullptr));
+    if (HANDLE t = CreateThread(nullptr, 0, install_sets_thread, apks, 0, nullptr)) {
+        CloseHandle(t);
+    } else {  // not asked: each file alone, as when the question gets no answer
+        for (const fs::path& f : *apks) probe_install(f);
+        delete apks;
+    }
 }
 
 void add_from_dialog() {
@@ -5526,6 +5576,23 @@ bool choose_activity(const App& app, const std::vector<StartableActivity>& list,
     return true;
 }
 
+// Starts the thread of a run begun with begin_run. With no thread nothing would ever end the run, and the app
+// could not be opened again: it is ended here as run_thread ends one whose runtime did not start, with Windows'
+// error in its log, and the library hears of it the same way.
+void start_run_thread(RunJob* job) {
+    if (HANDLE t = CreateThread(nullptr, 0, run_thread, job, 0, nullptr)) {
+        CloseHandle(t);
+        return;
+    }
+    const DWORD err = GetLastError();
+    std::unique_ptr<RunJob> unstarted(job);
+    log_launcher_error(start_run_log(unstarted->name), L"could not start the app's thread", err);
+    AcquireSRWLockExclusive(&g_proc_lock);
+    g_runs.ended(unstarted->name, false);
+    ReleaseSRWLockExclusive(&g_proc_lock);
+    PostMessageW(g_main, kRunExited, 0, reinterpret_cast<LPARAM>(new std::wstring(unstarted->name)));
+}
+
 // The starting window shows at once; while an install of the app is under way, the app opens when it ends
 // (run_thread). `url`, when given, is an App Link opened outside the app (app_links.h): the app opens with it,
 // as a phone starts it with the browser's ACTION_VIEW; a copy that runs already is handed it and comes forward.
@@ -5558,7 +5625,7 @@ void launch(const App& app, const std::wstring& url = L"") {
     if (const HWND start = start_window(app.name)) {
         job->env.push_back(L"WINAPK_START_WINDOW=" + std::to_wstring(reinterpret_cast<uintptr_t>(start)));
     }
-    CloseHandle(CreateThread(nullptr, 0, run_thread, job, 0, nullptr));
+    start_run_thread(job);
     update_timer();
 }
 
@@ -5571,7 +5638,7 @@ void open_shortcut_app(const fs::path& apk, const std::wstring& url = L"") {
 }
 
 void appops_forget(const std::string& pkg);
-void appops_reset_runtime(const std::string& pkg);
+bool appops_reset_runtime(const std::string& pkg);
 std::vector<std::string> package_of(const std::wstring& name);
 namespace appops {
 bool stop_runtime_of(const fs::path& apk, DWORD wait_ms = 0);
@@ -5642,18 +5709,34 @@ void remove_app_files(const std::wstring& name) {
     }
 }
 
-// What the app saved, as Android's uninstall takes it (library_files.h, data_folders), and the
-// <package> and <package>_<version> data folders older runs made.
+// What the app saved, as Android's uninstall takes it (library_files.h, data_folders), and the <package> data
+// folder older runs made. Those folders by name, and no other: a folder whose name only starts with the package
+// ("<package>_...") may be another app's (com.example_pro, com.example_2), whose data is not this one's to delete.
+// A "<package>_<version>" folder an older build made for an app it named after its file goes with that app, whose
+// name it is.
 void remove_app_data(const std::wstring& name, const std::string& pkg) {
     const fs::path android = data_dir() / L"android";
     const std::vector<fs::path> dirs = winapk::launcher::data_folders(android, name, pkg, true);
     if (dirs.empty()) return;
     for (const fs::path& d : dirs) remove_tree(d);
     remove_tree(android / L"data" / L"data" / utf8_to_wide(pkg));
-    std::error_code ec;
-    for (const auto& e : fs::directory_iterator(android / L"data" / L"data", ec)) {
-        if (e.path().filename().wstring().rfind(utf8_to_wide(pkg) + L"_", 0) == 0) remove_tree(e.path());
+}
+
+// Whether `dir` is a folder of the Android filesystem that is really there: it, and every folder leading to it
+// from the filesystem's root, is a plain folder. One that is a junction or a link (an app can put one in place of
+// its cache, or of its whole data folder) names files elsewhere, the user's own perhaps: they are not what the app
+// saved, and are neither counted nor deleted as that. remove_tree does the same for what is inside a folder.
+bool own_folder(const fs::path& dir) {
+    const fs::path root = data_dir() / L"android";
+    for (fs::path p = dir; p != root; p = p.parent_path()) {
+        if (p.empty() || p == p.parent_path()) return false;  // not under the root at all
+        const DWORD attrs = GetFileAttributesW(p.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            return false;
+        }
     }
+    return true;
 }
 
 // App details > Storage: what the app saved and its caches, in bytes (the caches are not in `data`, as in
@@ -5667,15 +5750,21 @@ SavedSizes saved_sizes(const std::wstring& name, const std::string& pkg) {
     const fs::path android = data_dir() / L"android";
     SavedSizes s;
     s.running = app_is_running(name);
-    for (const fs::path& d : winapk::launcher::cache_folders(android, name, pkg)) s.cache += folder_size(d);
-    for (const fs::path& d : winapk::launcher::data_folders(android, name, pkg, false)) s.data += folder_size(d);
+    for (const fs::path& d : winapk::launcher::cache_folders(android, name, pkg)) {
+        if (own_folder(d)) s.cache += folder_size(d);
+    }
+    for (const fs::path& d : winapk::launcher::data_folders(android, name, pkg, false)) {
+        if (own_folder(d)) s.data += folder_size(d);
+    }
     s.data -= (std::min)(s.data, s.cache);
     return s;
 }
 
-// Empties folders and leaves them, as installd does; a file in use stays.
+// Empties folders and leaves them, as installd does; a file in use stays. A folder that is a junction or a link,
+// or is reached through one, is left alone (own_folder): listing it would list, and then delete, its target's files.
 void empty_folders(const std::vector<fs::path>& dirs) {
     for (const fs::path& d : dirs) {
+        if (!own_folder(d)) continue;
         std::error_code ec;
         std::vector<fs::path> inside;
         for (const auto& e : fs::directory_iterator(d, ec)) inside.push_back(e.path());
@@ -5710,10 +5799,14 @@ bool clear_storage(const App& a, const std::string& pkg) {
     std::error_code ec;
     fs::remove(app_dir(a.name) / L"shortcuts.parcel", ec);  // the shortcuts it published (ShortcutStore.java)
     remove_jump_list(a.name);
-    appops_reset_runtime(pkg);
+    const bool permissions_reset = appops_reset_runtime(pkg);
     if (saved_sizes(a.name, pkg).data > 0) {
         info(fmt(L"Not everything {0} saved could be deleted: a file of it is in use. Try again in a moment.",
                  {a.label}), kError);
+    } else if (!permissions_reset) {  // the store was locked by another process, or could not be signed or written
+        info(fmt(L"The storage of {0} was cleared, but its permissions could not be reset: they stay as they were.",
+                 {a.label}),
+             kError);
     } else {
         info(fmt(L"The storage of {0} was cleared. It opens as if it was just installed.", {a.label}), kSuccess);
     }
@@ -6567,6 +6660,8 @@ struct InstallProbe {
     std::vector<std::pair<std::wstring, fs::path>> installed;
     std::string signer, past, installed_signer, installed_past;
     bool verified = false;  // the file's signature verifies (ApkCheck's VERIFIED)
+    // The first of `splits` that is not signed as the file is (same_signers), or whose signature does not verify.
+    fs::path odd_split;
 };
 
 std::deque<std::unique_ptr<InstallProbe>> g_probe_queue;
@@ -6592,6 +6687,18 @@ DWORD WINAPI install_probe_thread(void* param) {
     p->signer = get(facts, "SIGNER");
     p->past = get(facts, "PAST");
     p->verified = get(facts, "VERIFIED") == "1";
+    // Every APK of one install has the same signers, on a phone (PackageInstallerSession: INSTALL_FAILED_INVALID_APK,
+    // "signatures are inconsistent"): a split is code and resources loaded into the app, so one from somebody else
+    // would run as the app, with its data. Each split is read as the base was; a base that does not verify is
+    // asked about or installs as before, and its own install says what is wrong with it.
+    if (p->verified) {
+        for (const SplitFile& split : p->splits) {
+            const auto s = apk_facts(split.first, logs_dir() / L"install-check.log");
+            if (get(s, "VERIFIED") == "1" && winapk::launcher::same_signers(p->signer, get(s, "SIGNER"))) continue;
+            p->odd_split = split.first;
+            break;
+        }
+    }
     for (const auto& [pkg, apk] : p->installed) {
         if (p->id.package.empty() || pkg != p->id.package) continue;
         const auto have = apk_facts(apk, logs_dir() / L"install-check.log");
@@ -6684,6 +6791,19 @@ void install_probed(InstallProbe& p) {
     for (const auto& [name, pkg] : g_queued_packages) {
         if (!find_app(name)) library.push_back({name, pkg, -1});
     }
+    if (!p.odd_split.empty()) {
+        // Refused whole, as a phone refuses the session, and said in a dialog as its installer says it: files
+        // opened from Explorer show no library, whose InfoBar would say it to nobody before the process ends.
+        Prompt q;
+        q.caption = L"Win.apk";
+        q.question = tr(L"App not installed.");
+        q.note = fmt(L"{0} was not installed: {1} is not signed by the same developer as the app's other files.",
+                     {p.file.filename().wstring(), p.odd_split.filename().wstring()});
+        q.buttons = {{IDOK, tr(L"OK")}};
+        q.default_id = IDOK;
+        run_dialog(q, owner());
+        return;
+    }
     const winapk::launcher::PlaceResult r = winapk::launcher::place_install(install_name(p.file), p.id, library,
                                                                             pending_names());
     // A file from another developer over an installed app: a phone refuses it (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
@@ -6731,23 +6851,31 @@ std::vector<std::wstring> google_accounts() {
     return out;
 }
 
-// The toolbar's account: none without the marker; else the first account, asked on a thread
-// (a JVM start) and posted to the library's window.
-DWORD WINAPI account_thread(void*) {
-    const std::vector<std::wstring> accounts = google_accounts();
-    auto* out = new std::wstring(accounts.empty() ? L"" : accounts[0]);
-    if (!PostMessageW(g_main, kGmsAccount, 0, reinterpret_cast<LPARAM>(out))) delete out;
+// The accounts, for the toolbar (the first) and Settings > Google account (all): none without the marker; else
+// asked on a thread (a JVM start) and posted to the library's window. Never asked on the window's thread: the
+// Settings page is built from what was last posted.
+DWORD WINAPI account_thread(void* param) {
+    auto* out = new std::vector<std::wstring>(google_accounts());
+    if (!PostMessageW(g_main, kGmsAccount, reinterpret_cast<uintptr_t>(param), reinterpret_cast<LPARAM>(out))) {
+        delete out;
+    }
     return 0;
 }
 
 void refresh_account() {
+    ++g_account_asked;  // an answer still on its way is older than this
     if (!google_account_present()) {
         g_account.clear();
+        g_accounts.clear();
+        g_accounts_known = true;
         g_account_photo_key.clear();
         if (g_main) InvalidateRect(g_main, nullptr, FALSE);
         return;
     }
-    HANDLE t = CreateThread(nullptr, 0, account_thread, nullptr, 0, nullptr);
+    HANDLE t = CreateThread(nullptr, 0, account_thread,
+                            reinterpret_cast<void*>(static_cast<uintptr_t>(g_account_asked)), 0, nullptr);
+    // The marker with no account listed (the first asking, or a sign-in just made): not known until the answer.
+    g_accounts_known = !t || !g_accounts.empty();
     if (t) CloseHandle(t);
 }
 
@@ -6782,6 +6910,9 @@ void google_signout(const std::wstring& account) {
     std::wstring text;
     if (run_gms(L"signout " + gms_arg(account), &text) == 0) {
         info(fmt(L"Signed out of {0}.", {account}), kInfo);
+        // Gone from the page at once; the runtime's list follows.
+        g_accounts.erase(std::remove(g_accounts.begin(), g_accounts.end(), account), g_accounts.end());
+        g_account = g_accounts.empty() ? L"" : g_accounts[0];
         refresh_account();
     } else {
         // Signing out only removes what this PC keeps (GmsCli signout): no network is asked, so the cause is here.
@@ -6818,12 +6949,19 @@ Section google_account_section() {
         sec.rows.push_back(text_row(tr(L"Google account"), tr(L"Signing in…"),
                                     tr(L"Complete the sign-in in the Google window, or close it to cancel.")));
     } else {
-        const std::vector<std::wstring> accounts = google_accounts();
-        g_account = accounts.empty() ? L"" : accounts[0];
+        // The accounts as the runtime last listed them (refresh_account: asked on a thread when Settings opens
+        // and after a sign-in or sign-out, the page built again at its answer). Asking here started a JVM on the
+        // window's thread at every build of the page.
+        const bool present = google_account_present();
+        const std::vector<std::wstring> accounts = present ? g_accounts : std::vector<std::wstring>();
+        if (present && !g_accounts_known) {
+            sec.rows.push_back(text_row(tr(L"Google account"), tr(L"Checking…")));
+        }
         for (const std::wstring& a : accounts) {
             sec.rows.push_back(button_row(a, L"", tr(L"Sign out"), [a] { google_signout(a); }, true));
         }
-        sec.rows.push_back(button_row(accounts.empty() ? tr(L"Sign in with Google") : tr(L"Add another account"),
+        const bool none = accounts.empty() && (!present || g_accounts_known);
+        sec.rows.push_back(button_row(none ? tr(L"Sign in with Google") : tr(L"Add another account"),
                                       tr(L"One account for every app: Google sign-in, Play license checks and "
                                          L"push notifications."),
                                       tr(L"Sign in…"), [] { start_google_signin(); }));
@@ -7750,7 +7888,7 @@ void start_embedded(Embedded& e, const App& app) {
     auto* job = new RunJob{app.name, app.apk, {}};
     job->env = {L"WINAPK_EMBED_PARENT=" + std::to_wstring(reinterpret_cast<uintptr_t>(e.panel)),
                 L"WINAPK_PHONE_SIZE=" + std::to_wstring(w) + L"x" + std::to_wstring(h)};
-    CloseHandle(CreateThread(nullptr, 0, run_thread, job, 0, nullptr));
+    start_run_thread(job);
     place_panels();
     update_timer();
 }
@@ -8390,6 +8528,32 @@ void show_update() {
     g_page.reveal = static_cast<int>(g_updates_section);
 }
 
+// Why the last check got no list of releases (UpdateTracker::failure): GitHub not reached is the connection's
+// matter; GitHub answering with a status is not, and its rate limit (403 or 429 for a network that asked too often
+// within the hour) passes by itself.
+std::wstring update_failure_text() {
+    using Failure = UpdateTracker::Failure;
+    switch (g_update.failure()) {
+        case Failure::kAnswered: {
+            const int status = g_update.failed_status();
+            return fmt(status == 403 || status == 429
+                           ? L"Couldn't check for updates: GitHub answered {0}, which usually means too many "
+                             L"requests from this network. Try again in an hour."
+                           : L"Couldn't check for updates: GitHub answered {0}. Try again later.",
+                       {std::to_wstring(status)});
+        }
+        case Failure::kUnreadable:
+            return tr(L"Couldn't check for updates: GitHub's answer could not be read. Try again later.");
+        default:
+            return g_update.failed_error() != 0
+                       ? fmt(L"Couldn't check for updates: GitHub could not be reached (error {0}). Check the "
+                             L"internet connection.",
+                             {std::to_wstring(g_update.failed_error())})
+                       : std::wstring(tr(L"Couldn't check for updates: GitHub could not be reached. Check the "
+                                         L"internet connection."));
+    }
+}
+
 void update_checked(UpdateCheck& c) {
     const bool newer = c.found && compare_versions(c.latest.version, version()) > 0;
     const UpdateTracker::Say say = g_update.checked(c, std::move(c.latest), newer, setting(L"AutoUpdate", 1) != 0);
@@ -8398,7 +8562,7 @@ void update_checked(UpdateCheck& c) {
     switch (say) {
         case UpdateTracker::Say::kNothing: break;
         case UpdateTracker::Say::kCouldNotCheck:
-            info(tr(L"Couldn't check for updates. Check the internet connection."), kError);
+            info(update_failure_text(), kError);
             break;
         case UpdateTracker::Say::kUpToDate:
             info(fmt(L"Win.apk is up to date (version {0}).", {version()}), kSuccess);
@@ -8502,8 +8666,8 @@ void update_downloaded(int result) {
     if (g_view == kSettingsView) rebuild_page();
 }
 
-// The Update button shows how far the download is; changed in place, since a rebuild asks the runtime for the
-// Google account.
+// The Update button shows how far the download is; changed in place, not by building the whole page again at
+// every percent.
 void update_progress(int percent) {
     g_update.progress(percent);
     if (g_view != kSettingsView) return;
@@ -8525,7 +8689,7 @@ std::vector<Section> update_sections() {
     std::wstring status;
     if (g_update.asking()) status = tr(L"Checking for updates…");
     else if (newer) status = fmt(L"Version {0} is available.", {r.version});
-    else if (g_update.fetch_failed()) status = tr(L"Couldn't check for updates. Check the internet connection.");
+    else if (g_update.fetch_failed()) status = update_failure_text();
     else if (const DWORD last = setting(L"LastUpdateCheck", 0)) {
         status = g_update.known() != UpdateTracker::Known::kNothing ? fmt(L"Win.apk is up to date. Last checked {0}.", {long_date(unix_filetime(last))})
                                : fmt(L"Last checked {0}.", {long_date(unix_filetime(last))});
@@ -8805,6 +8969,7 @@ void show_settings() {
     p.title = tr(L"Settings");
     p.build = settings_sections;
     open_page(kSettingsView, std::move(p));
+    refresh_account();  // an app may have added an account since; the page is built again when the runtime answers
 }
 
 std::vector<Row> permission_rows(const App& a);
@@ -8870,17 +9035,71 @@ AotState aot_state(const std::wstring& name) {
 }
 
 // An app's details: how it opens, its permissions, its shortcut and files, and Stop, Update, Remove.
-void show_info(const App& app) {
-    const App a = app;
+// What App details says an app takes on disk. Measuring walks the app's whole trees (what it saved can be
+// gigabytes in many thousands of files), so it is done on a thread (app_sizes_thread), which posts kAppSizes; the
+// page opens at once and says "Calculating…" until then.
+struct AppSizes {
+    uintmax_t apk = 0, files = 0;  // its file with its splits; what Win.apk prepared to run it
+    SavedSizes saved;
+    bool known = false;        // apk and files were measured
+    bool saved_known = false;  // and saved, since it last changed here (Clear storage, Clear cache)
+};
+
+// One measuring, from the library's thread to its own and back.
+struct AppSizesJob {
+    std::wstring name;
+    fs::path apk;
+    std::string pkg;  // empty: the app's package is not known, and what it saved is not measured
+    unsigned asked = 0;
+    AppSizes sizes;
+};
+
+// The sizes the open details page shows, and the number of the last measuring asked for: an answer to an earlier
+// one (another app's page, or the same app's before it changed) is dropped.
+std::shared_ptr<AppSizes> g_app_sizes;
+unsigned g_app_sizes_asked = 0;
+
+void measure_app(AppSizesJob& job) {
     std::error_code ec;
     // A bundle's app is its .apk and the splits beside it (library_files.h): hard links to the installed APKs,
     // so this is what the app takes on disk, once.
-    const fs::path splits = library_dir() / (a.name + L".splits");
-    const bool has_splits = fs::is_directory(splits, ec);
-    const std::wstring apk_size = format_bytes(fs::file_size(a.apk, ec) + (has_splits ? folder_size(splits) : 0));
-    const std::wstring files_size = format_bytes(folder_size(app_dir(a.name)));
+    const fs::path splits = library_dir() / (job.name + L".splits");
+    job.sizes.apk = fs::file_size(job.apk, ec);
+    if (ec) job.sizes.apk = 0;
+    if (fs::is_directory(splits, ec)) job.sizes.apk += folder_size(splits);
+    job.sizes.files = folder_size(app_dir(job.name));
+    if (!job.pkg.empty()) job.sizes.saved = saved_sizes(job.name, job.pkg);
+    job.sizes.known = job.sizes.saved_known = true;
+}
+
+DWORD WINAPI app_sizes_thread(void* param) {
+    auto* job = static_cast<AppSizesJob*>(param);
+    measure_app(*job);
+    if (!PostMessageW(g_main, kAppSizes, 0, reinterpret_cast<LPARAM>(job))) delete job;
+    return 0;
+}
+
+// Asks for the sizes of `a` again, for the page showing `sizes`. What it shows stays until the answer.
+void measure_app_sizes(const App& a, const std::string& pkg, const std::shared_ptr<AppSizes>& sizes) {
+    g_app_sizes = sizes;
+    sizes->saved.running = app_is_running(a.name);  // as of this asking: the page asks again when it changes
+    auto* job = new AppSizesJob{a.name, a.apk, pkg, ++g_app_sizes_asked, {}};
+    if (HANDLE t = CreateThread(nullptr, 0, app_sizes_thread, job, 0, nullptr)) {
+        CloseHandle(t);
+    } else {  // no thread: measured here, as it was
+        measure_app(*job);
+        *sizes = job->sizes;
+        delete job;
+    }
+}
+
+void show_info(const App& app) {
+    const App a = app;
+    std::error_code ec;
+    const bool has_splits = fs::is_directory(library_dir() / (a.name + L".splits"), ec);
     const std::vector<std::string> pkg = package_of(a.name);
-    const auto saved = std::make_shared<SavedSizes>(pkg.empty() ? SavedSizes{} : saved_sizes(a.name, pkg[0]));
+    const auto sizes = std::make_shared<AppSizes>();
+    measure_app_sizes(a, pkg.empty() ? std::string() : pkg[0], sizes);
     Page p;
     p.app = a.name;
     p.title = a.label;
@@ -8888,7 +9107,7 @@ void show_info(const App& app) {
     p.sub += pkg.empty() ? a.name : utf8_to_wide(pkg[0]);
     p.back = true;
     p.from = kLibraryView;
-    p.build = [a, apk_size, has_splits, files_size, pkg, saved] {
+    p.build = [a, has_splits, pkg, sizes] {
         std::vector<Section> out;
         // The orientation the app opens in: what its manifest fixes, or the user's choice for it over the settings'.
         std::vector<Row> window;
@@ -9011,34 +9230,39 @@ void show_info(const App& app) {
         }
         std::vector<Row> storage = {
                         button_row(fmt(has_splits ? L"The app's files  ·  {0}" : L"The app's file  ·  {0}",
-                                       {apk_size}),
+                                       {sizes->known ? format_bytes(sizes->apk) : tr(L"Calculating…")}),
                                    a.apk.wstring(), tr(L"Show"),
                                    [a] { show_in_explorer(a.apk); }),
-                        button_row(fmt(L"Run files  ·  {0}", {files_size}),
+                        button_row(fmt(L"Run files  ·  {0}",
+                                       {sizes->known ? format_bytes(sizes->files) : tr(L"Calculating…")}),
                                    fmt(L"What Win.apk prepared to run the app: {0}",  // a path reads left to right
                                        {g_rtl ? L"\x200E" + app_dir(a.name).wstring() + L"\x200E"
                                               : app_dir(a.name).wstring()}),
                                    tr(L"Open"), [a] { open_path(app_dir(a.name)); })};
         if (!pkg.empty()) {
             // The page is built again when the app starts or stops (refresh_running): what it saved has changed.
-            if (app_is_running(a.name) != saved->running) *saved = saved_sizes(a.name, pkg[0]);
-            Row data = button_row(fmt(L"User data  ·  {0}", {format_bytes(saved->data)}),
+            if (app_is_running(a.name) != sizes->saved.running) measure_app_sizes(a, pkg[0], sizes);
+            const SavedSizes& saved = sizes->saved;
+            const bool known = sizes->saved_known;
+            Row data = button_row(fmt(L"User data  ·  {0}", {known ? format_bytes(saved.data) : tr(L"Calculating…")}),
                                   tr(L"What the app saved: accounts, files and settings."), tr(L"Clear storage…"),
-                                  [a, pkg, saved] {
+                                  [a, pkg, sizes] {
                                       if (!clear_storage(a, pkg[0])) return;
-                                      *saved = saved_sizes(a.name, pkg[0]);
+                                      sizes->saved_known = false;  // "Calculating…" until it is measured again
+                                      measure_app_sizes(a, pkg[0], sizes);
                                       rebuild_page();
                                   }, true);
-            Row cache = button_row(fmt(L"Cache  ·  {0}", {format_bytes(saved->cache)}),
+            Row cache = button_row(fmt(L"Cache  ·  {0}", {known ? format_bytes(saved.cache) : tr(L"Calculating…")}),
                                    tr(L"Temporary files. The app makes them again when it needs them."),
-                                   tr(L"Clear cache"), [a, pkg, saved] {
+                                   tr(L"Clear cache"), [a, pkg, sizes] {
                                        clear_cache(a, pkg[0]);
-                                       *saved = saved_sizes(a.name, pkg[0]);
+                                       sizes->saved_known = false;
+                                       measure_app_sizes(a, pkg[0], sizes);
                                        rebuild_page();
                                    });
-            // Nothing to clear; a running app may have saved something since.
-            data.disabled = !saved->running && saved->data + saved->cache == 0;
-            cache.disabled = !saved->running && saved->cache == 0;
+            // Nothing to clear; a running app may have saved something since. Not measured yet, there may be.
+            data.disabled = known && !saved.running && saved.data + saved.cache == 0;
+            cache.disabled = known && !saved.running && saved.cache == 0;
             storage.push_back(data);
             storage.push_back(cache);
         }
@@ -12231,6 +12455,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!text.empty() && text[0] == L'L') show_library(SW_SHOWDEFAULT);
             return TRUE;
         }
+        case kAppSizes: {  // app_sizes_thread: an app's sizes, for its details page if that is still the one
+            std::unique_ptr<AppSizesJob> job(reinterpret_cast<AppSizesJob*>(lp));
+            if (!g_app_sizes || job->asked != g_app_sizes_asked) return 0;
+            *g_app_sizes = job->sizes;
+            if (g_view == kAppView && g_page.app == job->name) rebuild_page();
+            return 0;
+        }
         case kLinkChecked: {
             std::unique_ptr<LinkCheck> c(reinterpret_cast<LinkCheck*>(lp));
             const App* app = c->app.empty() ? nullptr : find_app(c->app);
@@ -12263,9 +12494,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp && google_account_present() != !g_account.empty()) refresh_account();
             break;
         case kGmsAccount: {
-            std::unique_ptr<std::wstring> account(reinterpret_cast<std::wstring*>(lp));
-            g_account = *account;
+            std::unique_ptr<std::vector<std::wstring>> accounts(reinterpret_cast<std::vector<std::wstring>*>(lp));
+            if (static_cast<unsigned>(wp) != g_account_asked) return 0;  // asked again since: that answer is coming
+            g_accounts = std::move(*accounts);
+            g_accounts_known = true;
+            g_account = g_accounts.empty() ? L"" : g_accounts[0];
             g_account_photo_key.clear();  // a sign-in or sign-out may have changed the picture
+            if (g_view == kSettingsView) rebuild_page();  // its Google account rows
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -13535,20 +13770,34 @@ bool record(const Identity& id, const std::map<std::string, std::string>& perms,
 // Removes every grant of `pkg` (the app left the library: a reinstall starts
 // with none, as AOSP clears app-ops on uninstall).
 // The package's runtime permissions are asked again (PermissionManagerService.resetRuntimePermissions, which
-// clearing an app's data does); its special access stays.
-void reset_runtime(const std::string& pkg) {
+// clearing an app's data does); its special access stays. An entry is signed over its permissions too, so each one
+// changed is signed again as record() signs it: written with its old signature the whole entry would be refused,
+// and the special access lost with the permissions. An entry that is not genuine is left as it is (nothing reads
+// it, and signing it here would make it one). False when the permissions could not be reset.
+bool reset_runtime(const std::string& pkg) {
     std::error_code ec;
-    if (pkg.empty() || !fs::exists(store_file(), ec)) return;
-    Lock lock(2000);
-    if (!lock.held) return;
+    if (pkg.empty() || !fs::exists(store_file(), ec)) return true;
+    Lock lock(10000);
+    if (!lock.held) return false;
     Store s = read_store();
-    bool changed = false;
+    Key k;
+    bool changed = false, have_key = false;
     for (auto& [key, e] : s) {
         if (e.package != pkg || e.perms.empty()) continue;
-        e.perms.clear();
+        if (!have_key && !load_key(&k)) return false;
+        have_key = true;
+        if (!genuine(k, e)) continue;
+        Entry cleared = e;
+        cleared.perms.clear();
+        cleared.has_perms = true;
+        cleared.updated_at = now_iso();
+        cleared.by = "panel";
+        std::string p;
+        if (!payload(kPayloadTag, cleared, &p) || (cleared.sig = sign(k, p)).empty()) return false;
+        e = cleared;
         changed = true;
     }
-    if (changed) write_store(s);
+    return !changed || write_store(s);
 }
 
 void forget(const std::string& pkg) {
@@ -14663,7 +14912,7 @@ int camera_source(bool webcam) {
 }  // namespace appops
 
 void appops_forget(const std::string& pkg) { appops::forget(pkg); }
-void appops_reset_runtime(const std::string& pkg) { appops::reset_runtime(pkg); }
+bool appops_reset_runtime(const std::string& pkg) { return appops::reset_runtime(pkg); }
 
 // The Get Info sheet's permissions: each grant as a switch, and a reset that
 // forgets them all, so the app asks again.

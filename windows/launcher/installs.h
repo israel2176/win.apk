@@ -19,6 +19,7 @@
 //   (none)                    kQueued      library           begin(): install()
 //   kQueued                   kInstalling  install's thread  start(): its turn, and not cancelled
 //   kQueued                   kEnded       install's thread  start(): its turn, but cancelled: never started
+//   kQueued                   kEnded       library           ended(): its thread could not be made: never started
 //   kInstalling               kCommitted   install's thread  commit(): the runtime exited with 0, not cancelled
 //   kInstalling, kCommitted   kEnded       install's thread  ended(): kept, or undone
 //   kEnded                    (none)       library           finish(): kInstalled

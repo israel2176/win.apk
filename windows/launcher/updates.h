@@ -14,7 +14,8 @@
 //   what is known kNothing -> kNoRelease | kRelease   checked(), when the list of releases was read
 //                 kNoRelease <-> kRelease             the same, at a later check
 //                 A check that read nothing leaves what was known as it was. Beside it: whether the
-//                 last check that asked GitHub failed, and whether the InfoBar has told of this release.
+//                 last check that asked GitHub failed and how (not reached, or what it answered instead), and
+//                 whether the InfoBar has told of this release.
 //
 //   the download  not downloading -> 0..99 %          begin_download(): "Update"
 //                 n % -> m %                          progress(): kUpdateProgress
@@ -255,6 +256,10 @@ struct CheckResult {
     bool reached = true;   // GitHub answered (a fetch)
     bool ok = false;       // the list of releases was read, GitHub's answer or the one kept
     bool found = false;    // and it has a release
+    // A fetch GitHub did not answer with the list: the HTTP status it answered with instead (403 or 429 when it
+    // limits the network's requests), or 0 when it was not reached, then with Windows' error (WinHTTP's).
+    int status = 0;
+    unsigned long error = 0;
 };
 
 // `Release` is the launcher's: all that is asked of it here is `.version`.
@@ -264,6 +269,10 @@ public:
     enum class Check { kIdle, kReadingKept, kAsking };
     enum class Known { kNothing, kNoRelease, kRelease };
     enum class Say { kNothing, kCouldNotCheck, kUpToDate, kNewVersion };
+    // Why the last check that asked GitHub got no list: GitHub was not reached (no connection, a proxy, DNS), it
+    // answered with something else than the list (failed_status(): a rate limit is 403 or 429), or its list could
+    // not be read.
+    enum class Failure { kNone, kUnreached, kAnswered, kUnreadable };
 
     // A check starts. False, changing nothing, while one runs.
     bool begin_check(bool fetch) {
@@ -287,7 +296,15 @@ public:
             }
             known_ = r.found ? Known::kRelease : Known::kNoRelease;
         }
-        if (r.fetch) fetch_failed_ = !r.reached || !r.ok;
+        if (r.fetch) {
+            fetch_failed_ = !r.reached || !r.ok;
+            failure_ = !fetch_failed_ ? Failure::kNone
+                       : r.reached    ? Failure::kUnreadable
+                       : r.status != 0 ? Failure::kAnswered
+                                       : Failure::kUnreached;
+            failed_status_ = failure_ == Failure::kAnswered ? r.status : 0;
+            failed_error_ = failure_ == Failure::kUnreached ? r.error : 0;
+        }
         if (r.manual && fetch_failed_) return Say::kCouldNotCheck;
         if (r.manual && !available()) return Say::kUpToDate;
         if (available() && !told_ && (r.manual || auto_on)) {
@@ -312,6 +329,9 @@ public:
     bool asking() const { return check_ == Check::kAsking; }  // GitHub is being asked
     Known known() const { return known_; }
     bool fetch_failed() const { return fetch_failed_; }  // the last check that asked GitHub got no list
+    Failure failure() const { return failure_; }
+    int failed_status() const { return failed_status_; }            // kAnswered: GitHub's HTTP status
+    unsigned long failed_error() const { return failed_error_; }    // kUnreached: Windows' error, 0 when unknown
     // A release newer than this build is known.
     bool available() const { return known_ == Known::kRelease && newer_; }
     const Release& latest() const { return latest_; }  // the newest release last found; empty before any
@@ -323,6 +343,9 @@ private:
     Known known_ = Known::kNothing;
     bool newer_ = false;         // latest_ is newer than this build
     bool fetch_failed_ = false;
+    Failure failure_ = Failure::kNone;
+    int failed_status_ = 0;
+    unsigned long failed_error_ = 0;
     bool told_ = false;          // the InfoBar has said this session that latest_ is out
     std::optional<int> download_;  // Win.apk-Setup.exe is downloading: how far
     Release latest_;

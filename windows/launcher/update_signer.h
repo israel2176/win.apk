@@ -6,6 +6,9 @@
 // user instead (install_probed). A file whose signature does not verify has no SIGNER: the callers handle that
 // before asking here.
 //
+// The APKs of one app (a base and its splits, opened as loose files) must have the same signers, or none is
+// installed, whether or not the app is installed: same_signers.
+//
 // No Windows call here, so that test/launcher_state_test.cpp checks it.
 
 #pragma once
@@ -46,6 +49,19 @@ inline bool signer_continues(const std::string& installed, const std::string& in
     for (const std::string& s : have)
         if (in(now_past, s)) return true;
     return false;
+}
+
+// Whether two APKs of one install have the same signers, as PackageInstallerSession asks of a session's APKs
+// (SigningDetails.signaturesMatchExactly, else INSTALL_FAILED_INVALID_APK, "signatures are inconsistent"): the
+// same certificates, in any order. An APK with no signer read (its signature does not verify) matches none.
+inline bool same_signers(const std::string& a, const std::string& b) {
+    std::vector<std::string> x = split_list(a), y = split_list(b);
+    if (x.empty() || y.empty()) return false;
+    std::sort(x.begin(), x.end());
+    x.erase(std::unique(x.begin(), x.end()), x.end());
+    std::sort(y.begin(), y.end());
+    y.erase(std::unique(y.begin(), y.end()), y.end());
+    return x == y;
 }
 
 }  // namespace winapk::launcher
