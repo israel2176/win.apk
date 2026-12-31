@@ -21,12 +21,24 @@
 // STOPPED 10, CLOSED 12; the data callback is
 //   aaudio_data_callback_result_t (*)(AAudioStream*, void* userData,
 //                                     void* audioData, int32_t numFrames)
-// returning CONTINUE 0 or STOP 1. There is no capture (an INPUT stream does
-// not open).
+// returning CONTINUE 0 or STOP 1.
+//
+// An INPUT stream is the microphone, audio_capture.h's WASAPI capture, which
+// AudioRecord and OpenSL ES's recorders read too. As AOSP's AudioStreamRecord
+// is an AudioRecord underneath, it opens as one does: not without
+// android.permission.RECORD_AUDIO, nor when Windows' privacy settings deny the
+// microphone or there is none (AAUDIO_ERROR_INTERNAL, what a failed
+// AudioRecord::set becomes). READ mode: AAudioStream_read takes what was
+// captured, waiting for all of it when given a timeout. CALLBACK mode: the
+// feeder thread hands the guest's data callback each burst as it is captured.
+// An input stream neither pauses nor flushes (AAUDIO_ERROR_UNIMPLEMENTED, as
+// AudioStream::systemPause and safeFlush answer for one).
 
 #include "native_aaudio.h"
 
+#include "audio_capture.h"
 #include "audio_engine.h"
+#include "audio_pcm.h"
 #include "winapk/arm64_guest.h"
 #include "winapk/guest_abi.h"
 #include "winapk/mini_bionic.h"
@@ -39,6 +51,7 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <vector>
 
 namespace winapk::host {
 
@@ -46,6 +59,7 @@ namespace {
 
 constexpr int kOk = 0;
 constexpr int kErrorIllegalArgument = -898;
+constexpr int kErrorInternal = -896;
 constexpr int kErrorInvalidState = -895;
 constexpr int kErrorUnimplemented = -890;
 
@@ -66,15 +80,18 @@ struct Builder {
     int direction = 0;
     int buffer_capacity = 0;
     int frames_per_cb = 0;
-    // Stored only: there is no capture, and AOSP's AudioStream::open resolves
-    // an unset (0) preset to VOICE_RECOGNITION the same way.
+    // Stored only: the capture has one source, Windows' default input device.
+    // AOSP's AudioStream::open resolves an unset (0) preset to
+    // VOICE_RECOGNITION the same way.
     int input_preset = 0;
     void* data_cb = nullptr;
     void* user_data = nullptr;
 };
 
 struct AStream {
-    std::shared_ptr<audio::Stream> out;
+    std::shared_ptr<audio::Stream> out;   // an OUTPUT stream's
+    std::shared_ptr<audio::Capture> in;   // an INPUT stream's
+    int direction = 0;
     int sample_rate = 48000;
     int channels = 2;
     int format = kFormatI16;
@@ -92,7 +109,9 @@ struct AStream {
     std::atomic<bool> in_cb{false};  // true while the guest callback runs
     std::thread feeder;
     std::atomic<int64_t> frames_written{0};
+    std::atomic<int64_t> frames_read{0};
 
+    bool input() const { return direction == kDirectionInput; }
     int encoding() const { return format == kFormatFloat ? kEncodingFloat : kEncodingPcm16; }
     int64_t buffered() const {
         return frames_written.load(std::memory_order_relaxed) - audio::stream_position(out.get());
@@ -128,6 +147,51 @@ void feed(AStream* s) {
     }
 }
 
+// Up to `frames` captured frames into `buffer` in the stream's format. Blocking: waits for all
+// of them while the stream is STARTED, as AudioRecord::read does; gives up on a microphone
+// that delivers nothing.
+int capture_frames(AStream* s, void* buffer, int frames, bool blocking, std::vector<float>* scratch) {
+    const size_t channels = static_cast<size_t>(s->channels);
+    scratch->resize(static_cast<size_t>(frames) * channels);
+    size_t got = 0;
+    while (got < scratch->size()) {
+        const bool wait = blocking && s->state.load(std::memory_order_acquire) == kStateStarted;
+        const size_t n = audio::capture_read(s->in.get(), scratch->data() + got, scratch->size() - got, wait);
+        got += n;
+        if (!wait || !n) break;
+    }
+    const audio::pcm::Sample sample = s->format == kFormatFloat ? audio::pcm::Sample::kF32 : audio::pcm::Sample::kS16;
+    const size_t bytes = audio::pcm::sample_bytes(sample);
+    for (size_t i = 0; i < got; ++i) {
+        audio::pcm::write_sample(sample, (*scratch)[i], static_cast<uint8_t*>(buffer) + i * bytes);
+    }
+    s->frames_read.fetch_add(static_cast<int64_t>(got / channels), std::memory_order_relaxed);
+    return static_cast<int>(got / channels);
+}
+
+// An INPUT stream's feeder: each burst the microphone captured goes to the guest's callback.
+void feed_input(AStream* s) {
+    const int frames = s->frames_per_burst > 0 ? s->frames_per_burst : 256;
+    const size_t frame_bytes = static_cast<size_t>(s->channels) * (s->format == kFormatFloat ? 4 : 2);
+    std::unique_ptr<uint8_t[]> buf(new uint8_t[static_cast<size_t>(frames) * frame_bytes]);
+    std::vector<float> scratch;
+    int have = 0;  // frames of the burst captured so far
+    while (s->running.load(std::memory_order_relaxed)) {
+        if (s->state.load(std::memory_order_acquire) != kStateStarted) {
+            have = 0;  // a stopped stream's part of a burst is not the next start's
+            sleep_ms(2);
+            continue;
+        }
+        have += capture_frames(s, buf.get() + static_cast<size_t>(have) * frame_bytes, frames - have, true, &scratch);
+        if (have < frames) continue;  // stopped while waiting, or nothing captured yet
+        have = 0;
+        s->in_cb.store(true, std::memory_order_release);
+        const int res = s->data_cb(s, s->user_data, buf.get(), frames);
+        s->in_cb.store(false, std::memory_order_release);
+        if (res == kCallbackStop) break;
+    }
+}
+
 void join_feeder(AStream* s) {
     s->running.store(false, std::memory_order_relaxed);
     if (s->feeder.joinable() && s->feeder.get_id() != std::this_thread::get_id()) s->feeder.join();
@@ -149,6 +213,7 @@ WINAPK_GUEST_ABI const char* AAudio_convertResultToText(int result) {
     switch (result) {
         case kOk: return "AAUDIO_OK";
         case kErrorIllegalArgument: return "AAUDIO_ERROR_ILLEGAL_ARGUMENT";
+        case kErrorInternal: return "AAUDIO_ERROR_INTERNAL";
         case kErrorInvalidState: return "AAUDIO_ERROR_INVALID_STATE";
         case kErrorUnimplemented: return "AAUDIO_ERROR_UNIMPLEMENTED";
         default: return "AAUDIO_ERROR";
@@ -199,11 +264,8 @@ WINAPK_GUEST_ABI int AAudioStreamBuilder_openStream(void* b, void** stream) {
     *stream = nullptr;
     Builder def;
     const Builder* bld = b ? B(b) : &def;
-    if (bld->direction == kDirectionInput) {
-        std::fprintf(stderr, "[aaudio] openStream: input (capture) is not supported -> AAUDIO_ERROR_UNIMPLEMENTED\n");
-        return kErrorUnimplemented;
-    }
     auto* s = new AStream();
+    s->direction = bld->direction == kDirectionInput ? kDirectionInput : 0;
     s->sample_rate = bld->sample_rate > 0 ? bld->sample_rate : 48000;
     s->channels = bld->channels > 0 ? (bld->channels > 2 ? 2 : bld->channels) : 2;
     s->format = bld->format == kFormatFloat ? kFormatFloat : kFormatI16;
@@ -216,6 +278,29 @@ WINAPK_GUEST_ABI int AAudioStreamBuilder_openStream(void* b, void** stream) {
     // A guest function pointer: arm64 code gets a System V entry, x86_64
     // code is called as it is.
     s->data_cb = reinterpret_cast<DataCallback>(bld->data_cb ? arm64::host_callable(bld->data_cb) : nullptr);
+    if (s->input()) {
+        // The microphone, asked for as AudioRecord asks (AudioInputBridge.open) and OpenSL ES's
+        // recorder does at Realize: the app's permission, Windows' privacy switch, then the
+        // device, started once to prove it opens and stopped until requestStart.
+        const char* refused = nullptr;
+        if (!audio::record_audio_permitted()) refused = "the app does not hold android.permission.RECORD_AUDIO";
+        else if (!audio::microphone_allowed()) refused = "Windows' privacy settings deny the microphone";
+        if (!refused) {
+            s->in = audio::capture_create(s->sample_rate, s->channels, s->buffer_capacity);
+            if (!s->in || !audio::capture_start(s->in.get())) refused = "no microphone could be opened";
+            else audio::capture_stop(s->in.get());
+        }
+        if (refused) {
+            std::fprintf(stderr, "[aaudio] openStream: input refused: %s -> AAUDIO_ERROR_INTERNAL\n", refused);
+            delete s;
+            return kErrorInternal;
+        }
+        *stream = s;
+        std::fprintf(stderr, "[aaudio] openStream input sr=%d ch=%d fmt=%s cb=%s bufCap=%d -> burst=%d\n",
+                     s->sample_rate, s->channels, s->format == kFormatFloat ? "FLOAT" : "I16",
+                     s->data_cb ? "yes" : "no", s->buffer_capacity, s->frames_per_burst);
+        return kOk;
+    }
     s->out = audio::stream_create(s->sample_rate, s->channels, s->encoding(), s->buffer_capacity);
     if (!s->out) {
         std::fprintf(stderr, "[aaudio] openStream sr=%d ch=%d: no output stream -> AAUDIO_ERROR_INVALID_STATE\n",
@@ -241,7 +326,8 @@ WINAPK_GUEST_ABI int AAudioStream_close(void* st) {
     AStream* s = S(st);
     if (!s) return kOk;
     join_feeder(s);
-    audio::stream_release(s->out);
+    if (s->in) audio::capture_stop(s->in.get());
+    else audio::stream_release(s->out);
     delete s;
     return kOk;
 }
@@ -249,28 +335,36 @@ WINAPK_GUEST_ABI int AAudioStream_release(void* st) {
     AStream* s = S(st);
     if (!s) return kOk;
     join_feeder(s);
-    audio::stream_stop(s->out.get());
+    if (s->in) audio::capture_stop(s->in.get());
+    else audio::stream_stop(s->out.get());
     return kOk;
 }
 
 WINAPK_GUEST_ABI int AAudioStream_requestStart(void* st) {
     AStream* s = S(st);
     if (!s) return kErrorIllegalArgument;
-    audio::stream_play(s->out.get());
+    if (s->input()) {
+        // The microphone went away since the stream opened: the start fails, as AudioRecord's.
+        if (!audio::capture_start(s->in.get())) return kErrorInternal;
+    } else {
+        audio::stream_play(s->out.get());
+    }
     // Release-store: the feeder acquire-loads STARTED before touching the
     // callback, so what the guest set up before requestStart is visible to it.
     s->state.store(kStateStarted, std::memory_order_release);
     if (s->data_cb && !s->feeder.joinable()) {
         s->running.store(true, std::memory_order_relaxed);
-        s->feeder = std::thread(feed, s);
+        s->feeder = std::thread(s->input() ? feed_input : feed, s);
     }
-    std::fprintf(stderr, "[aaudio] requestStart mode=%s\n", s->data_cb ? "callback" : "write");
+    std::fprintf(stderr, "[aaudio] requestStart mode=%s\n",
+                 s->data_cb ? "callback" : s->input() ? "read" : "write");
     return kOk;
 }
 
 WINAPK_GUEST_ABI int AAudioStream_requestPause(void* st) {
     AStream* s = S(st);
     if (!s) return kOk;
+    if (s->input()) return kErrorUnimplemented;  // only an output stream pauses
     // The feeder stays and resumes on the next requestStart; an in-flight
     // callback is drained by waitForStateChange.
     s->state.store(kStatePaused, std::memory_order_release);
@@ -283,13 +377,16 @@ WINAPK_GUEST_ABI int AAudioStream_requestStop(void* st) {
     if (!s) return kOk;
     // STOPPED first so the feeder stops calling back before it is joined.
     s->state.store(kStateStopped, std::memory_order_release);
+    if (s->in) audio::capture_stop(s->in.get());  // first: it wakes a feeder waiting for the microphone
     join_feeder(s);
-    audio::stream_stop(s->out.get());
+    if (!s->in) audio::stream_stop(s->out.get());
     return kOk;
 }
 
 WINAPK_GUEST_ABI int AAudioStream_requestFlush(void* st) {
-    if (AStream* s = S(st)) audio::stream_flush(s->out.get());
+    AStream* s = S(st);
+    if (s && s->input()) return kErrorUnimplemented;  // only an output stream flushes
+    if (s) audio::stream_flush(s->out.get());
     return kOk;
 }
 
@@ -317,6 +414,7 @@ WINAPK_GUEST_ABI int AAudioStream_waitForStateChange(void* st, int input, int* n
 WINAPK_GUEST_ABI int AAudioStream_write(void* st, const void* buffer, int frames, int64_t) {
     AStream* s = S(st);
     if (!s || frames <= 0 || !buffer) return 0;
+    if (s->input()) return kErrorUnimplemented;  // AudioStream::write, which only an output stream overrides
     const size_t taken = audio::stream_write(s->out.get(), buffer, static_cast<size_t>(frames) * s->channels,
                                              s->encoding(), true);
     const int done = static_cast<int>(taken / static_cast<size_t>(s->channels));
@@ -324,7 +422,18 @@ WINAPK_GUEST_ABI int AAudioStream_write(void* st, const void* buffer, int frames
     return done;
 }
 
-WINAPK_GUEST_ABI int AAudioStream_read(void*, void*, int, int64_t) { return 0; }
+// AudioStreamRecord::read: all the frames when the timeout is positive (its length is not used:
+// AudioRecord's blocking read has none), else the ones already captured.
+WINAPK_GUEST_ABI int AAudioStream_read(void* st, void* buffer, int frames, int64_t timeout_ns) {
+    AStream* s = S(st);
+    if (!s || !buffer || frames < 0) return kErrorIllegalArgument;
+    if (!s->input()) return kErrorUnimplemented;  // AudioStream::read, which only an input stream overrides
+    // "Cannot read from a callback stream when running."
+    if (s->data_cb && s->state.load(std::memory_order_acquire) == kStateStarted) return kErrorInvalidState;
+    if (!frames) return 0;
+    std::vector<float> scratch;
+    return capture_frames(s, buffer, frames, timeout_ns > 0, &scratch);
+}
 
 WINAPK_GUEST_ABI int AAudioStream_getBufferCapacityInFrames(void* st) { return st ? S(st)->buffer_capacity : 2048; }
 WINAPK_GUEST_ABI int AAudioStream_getBufferSizeInFrames(void* st) { return st ? S(st)->buffer_capacity : 2048; }
@@ -339,15 +448,21 @@ WINAPK_GUEST_ABI int AAudioStream_getState(void* st) { return st ? S(st)->state.
 WINAPK_GUEST_ABI int AAudioStream_getXRunCount(void*) { return 0; }
 WINAPK_GUEST_ABI int AAudioStream_getDeviceId(void*) { return 0; }
 WINAPK_GUEST_ABI int AAudioStream_getSessionId(void*) { return -1; }  // AAUDIO_SESSION_ID_NONE
-WINAPK_GUEST_ABI int AAudioStream_getDirection(void*) { return 0; }   // OUTPUT
+WINAPK_GUEST_ABI int AAudioStream_getDirection(void* st) { return st ? S(st)->direction : 0; }
 WINAPK_GUEST_ABI int AAudioStream_getUsage(void*) { return 1; }       // AAUDIO_USAGE_MEDIA
 WINAPK_GUEST_ABI int AAudioStream_getContentType(void*) { return 2; } // AAUDIO_CONTENT_TYPE_MUSIC
 WINAPK_GUEST_ABI int AAudioStream_getInputPreset(void* st) { return st ? S(st)->input_preset : 6; }
 WINAPK_GUEST_ABI int AAudioStream_getPerformanceMode(void*) { return 10; }  // NONE
 WINAPK_GUEST_ABI int AAudioStream_getSharingMode(void*) { return 0; }
-WINAPK_GUEST_ABI int64_t AAudioStream_getFramesRead(void*) { return 0; }
+// An input stream's frames written are the ones the microphone captured: here, the ones the
+// app has taken, its frames read.
+WINAPK_GUEST_ABI int64_t AAudioStream_getFramesRead(void* st) {
+    return st ? S(st)->frames_read.load(std::memory_order_relaxed) : 0;
+}
 WINAPK_GUEST_ABI int64_t AAudioStream_getFramesWritten(void* st) {
-    return st ? S(st)->frames_written.load(std::memory_order_relaxed) : 0;
+    AStream* s = S(st);
+    if (!s) return 0;
+    return (s->input() ? s->frames_read : s->frames_written).load(std::memory_order_relaxed);
 }
 WINAPK_GUEST_ABI bool AAudioStream_isMMapUsed(void*) { return false; }
 
@@ -362,7 +477,7 @@ WINAPK_GUEST_ABI int AAudioStream_getTimestamp(void* st, int clockid, int64_t* p
     static auto clock_gettime = reinterpret_cast<ClockGettime>(mini_bionic_resolve("clock_gettime"));
     int64_t ts[2] = {0, 0};
     if (clock_gettime) clock_gettime(clockid ? clockid : 1 /* CLOCK_MONOTONIC */, ts);
-    *position = audio::stream_position(s->out.get());
+    *position = s->input() ? s->frames_read.load(std::memory_order_relaxed) : audio::stream_position(s->out.get());
     *nanos = ts[0] * 1000000000LL + ts[1];
     return kOk;
 }
