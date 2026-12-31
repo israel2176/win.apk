@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import worker, { Limits, failure, fenced, issueOf, parseReport, senderOf } from "../src/index.js";
+import worker, { Limits, failure, fenced, issueOf, parseReport, plainTitle, senderOf } from "../src/index.js";
 
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pem = keys.privateKey.export({ type: "pkcs1", format: "pem" }); // as GitHub's download is
@@ -195,6 +195,13 @@ test("the sender's text stays text", () => {
   assert.equal(r.app, "AB");
   const { title, body } = issueOf(r);
   assert(!title.includes("\n"));
+  // The title has no code block: what would be a mention, a reference, a link, a picture or code is only text.
+  const t = issueOf(parseReport(JSON.stringify({
+    ...report, app: "@org/team", appVersion: "<b>#12", what: "![x](https://e/x.png) `c` [a](http://www.e.com) @all GH#7",
+  }))).title;
+  assert.equal(t, "＠org/team ‹b›＃12: !(x)(https: //e/x.png) 'c' (a)(http: //www e.com) ＠all GH＃7");
+  assert(!/[@`\[\]<>]|#\d|:\/\/|www\./.test(t));
+  assert.equal(plainTitle("App 1.2: java.lang.RuntimeException: bad # in a_b.C$1"), "App 1.2: java.lang.RuntimeException: bad # in a_b.C$1");
   // Nothing of it outside a code block.
   assert(!body.replace(/(`{3,})text\n[\s\S]*?\n\1(?=\n)/g, "").includes("@all"));
   const long = parseReport(JSON.stringify({ ...report, log: "x".repeat(60_000), what: "y".repeat(9000) }));

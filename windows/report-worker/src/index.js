@@ -6,9 +6,10 @@
 //   4xx / 5xx {"error"}                       nothing was opened
 //
 // The address is in a public program, so anyone can post here. Therefore: the sender chooses no part of the issue's
-// structure; every text they send is in a code block, where it makes no link, picture or mention; and a sender, an
-// hour and a day have a limit. The sender's address (an IPv6 address's network) is kept only as a keyed hash, for
-// that day's count, and never in the issue.
+// structure; every text they send is in a code block, where it makes no link, picture or mention, and the title,
+// which has none, has the characters that make them replaced; and a sender, an hour and a day have a limit. The
+// sender's address (an IPv6 address's network) is kept only as a keyed hash, for that day's count, and never in the
+// issue.
 
 const MAX_REQUEST = 100_000; // bytes
 const FIELDS = { app: 100, package: 200, appVersion: 60, winapk: 40, windows: 100, graphics: 150, what: 2000, log: 40_000 };
@@ -135,6 +136,21 @@ export function failure(log) {
   return line.replace(/0x[0-9a-f]+|[0-9a-f]{8,}|\d+/gi, "#").trim();
 }
 
+// A title's text with nothing GitHub, or a mail or chat program that shows the title, makes more than text of: no
+// mention, issue reference, link, picture, code or HTML. The look-alike characters keep it readable.
+export function plainTitle(text) {
+  return text
+    .replace(/@/g, "\uff20")
+    .replace(/#(?=\d)/g, "\uff03")
+    .replace(/`/g, "'")
+    .replace(/\[/g, "(")
+    .replace(/\]/g, ")")
+    .replace(/</g, "\u2039")
+    .replace(/>/g, "\u203a")
+    .replace(/:\/\//g, ": //")
+    .replace(/\bwww\./gi, "www ");
+}
+
 // The issue, with the headings of .github/ISSUE_TEMPLATE/app_problem.yml.
 export function issueOf(r, sameAs) {
   const app = r.app + (r.appVersion ? ` ${r.appVersion}` : "");
@@ -150,7 +166,7 @@ export function issueOf(r, sameAs) {
   body += `### Error lines from the log\n\n${r.log ? fenced(r.log) : "_No response_"}\n\n`;
   if (sameAs) body += `The same failure as #${sameAs}, which is closed.\n\n`;
   body += "---\n_Sent from Win.apk by someone who may have no GitHub account: they do not see replies here._";
-  return { title: `${app}: ${summary}`, body, labels: ["app"] };
+  return { title: plainTitle(`${app}: ${summary}`), body, labels: ["app"] };
 }
 
 async function openIssue(env, r) {
