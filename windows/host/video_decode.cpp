@@ -17,6 +17,7 @@
 #include <shlwapi.h>
 
 #include "gpu_video.h"
+#include "soft_audio.h"
 #include "soft_codecs.h"
 #include "webm_demux.h"
 
@@ -511,6 +512,11 @@ int Decoder::height() const {
 struct AudioDecoder::Impl {
     // Opus has no Media Foundation decoder: libopus decodes it (soft_codecs.h).
     std::unique_ptr<soft::OpusDecoder> opus;
+    // The decoders that need no library of their own (soft_audio.h): G.711 (10 A-law, 11
+    // mu-law), raw PCM (12) and Vorbis (13).
+    int soft_format = 0;
+    soft::RawPcm raw;
+    std::unique_ptr<soft::VorbisDecoder> vorbis;
     Com<IMFTransform> mft;
     int rate = 0, channels = 0;
     bool provides_samples = false;
@@ -600,6 +606,10 @@ const AudioMime kAudioMimes[] = {
     {1, "audio/mp4a-latm", &MFAudioFormat_AAC},
     {2, "audio/mpeg", &MFAudioFormat_MP3},
     {3, "audio/opus", nullptr},
+    {10, "audio/g711-alaw", nullptr},
+    {11, "audio/g711-mlaw", nullptr},
+    {12, "audio/raw", nullptr},
+    {13, "audio/vorbis", nullptr},
 };
 
 }  // namespace
@@ -637,6 +647,24 @@ std::unique_ptr<AudioDecoder> AudioDecoder::open(int format_id, int sample_rate,
         impl->opus = std::move(opus);
         return std::unique_ptr<AudioDecoder>(new AudioDecoder(std::move(impl)));
     }
+    if (format_id == 13) {  // Vorbis: the rate and channels its identification header (csd-0) names
+        auto vorbis = soft::VorbisDecoder::open(csd0);
+        if (!vorbis) return nullptr;
+        auto impl = std::make_unique<Impl>();
+        impl->soft_format = format_id;
+        impl->rate = vorbis->sample_rate();
+        impl->channels = vorbis->channels();
+        impl->vorbis = std::move(vorbis);
+        return std::unique_ptr<AudioDecoder>(new AudioDecoder(std::move(impl)));
+    }
+    if (format_id >= 10 && format_id <= 12) {  // G.711 and raw PCM: the sound the format says
+        if (sample_rate <= 0 || channels <= 0) return nullptr;
+        auto impl = std::make_unique<Impl>();
+        impl->soft_format = format_id;
+        impl->rate = sample_rate;
+        impl->channels = channels;
+        return std::unique_ptr<AudioDecoder>(new AudioDecoder(std::move(impl)));
+    }
     if ((format_id != 1 && format_id != 2) || sample_rate <= 0 || channels <= 0 || !mf_ready()) return nullptr;
     const GUID& subtype = format_id == 1 ? MFAudioFormat_AAC : MFAudioFormat_MP3;
     auto impl = std::make_unique<Impl>();
@@ -669,6 +697,12 @@ std::unique_ptr<AudioDecoder> AudioDecoder::open(int format_id, int sample_rate,
 std::vector<int16_t> AudioDecoder::decode(const uint8_t* au, size_t size, bool eos) {
     Impl& d = *impl_;
     if (d.opus) return d.opus->decode(au, size);  // one packet in, its PCM out: nothing is held back
+    if (d.soft_format) {  // likewise
+        if (!au || !size) return {};
+        if (d.vorbis) return d.vorbis->decode(au, size);
+        if (d.soft_format == 12) return d.raw.decode(au, size);
+        return soft::g711_decode(au, size, d.soft_format == 10);
+    }
     std::vector<int16_t> pcm;
     if (au && size) {
         Com<IMFSample> sample;
@@ -701,6 +735,11 @@ void AudioDecoder::flush() {
     Impl& d = *impl_;
     if (d.opus) {
         d.opus->flush();
+        return;
+    }
+    if (d.soft_format) {
+        if (d.vorbis) d.vorbis->flush();
+        d.raw.flush();
         return;
     }
     d.mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -1126,7 +1165,15 @@ struct Demuxer::Impl {
 
     // The next sample from the reader itself. False at the end and on errors.
     bool fetch(Sample* out) {
-        if (webm) return webm->next(out);
+        if (webm) {
+            if (!webm->next(out)) return false;
+            // A Vorbis sample is its packet and a 32-bit count of the frames to play of its Ogg
+            // page, which Android's extractor adds to every one and its decoder takes off again
+            // (soft_audio.h): -1, no limit, for a file that has no Ogg pages.
+            const bool vorbis = tracks[static_cast<size_t>(out->track)].mime == "audio/vorbis";
+            if (vorbis) out->data.insert(out->data.end(), 4, 0xff);
+            return true;
+        }
         for (;;) {
             bool any = false;
             for (size_t i = 0; i < tracks.size(); ++i) any = any || (selected[i] && !done[i]);

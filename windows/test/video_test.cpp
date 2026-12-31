@@ -739,6 +739,24 @@ void test_audio_decoders() {
     // MP3 needs no codec data: it is listed exactly when its decoder opens.
     check("audio/mpeg is listed when its decoder opens",
           (vd::audio_format_of("audio/mpeg") == 2) == (vd::AudioDecoder::open(2, 44100, 2, {}) != nullptr));
+    // The decoders with no library behind them (soft_audio.h; test/soft_audio_test.cpp has the rest).
+    check("G.711, raw PCM and Vorbis are listed",
+          vd::audio_format_of("audio/g711-alaw") == 10 && vd::audio_format_of("audio/g711-mlaw") == 11 &&
+              vd::audio_format_of("audio/raw") == 12 && vd::audio_format_of("audio/vorbis") == 13);
+    const uint8_t companded[] = {0xd5, 0x55, 0xaa};
+    auto alaw = vd::AudioDecoder::open(10, 8000, 1, {});
+    std::vector<int16_t> expanded;
+    if (alaw) expanded = alaw->decode(companded, sizeof(companded), false);
+    check("G.711 A-law decodes a sample per byte, at the format's rate",
+          alaw && alaw->sample_rate() == 8000 && alaw->channels() == 1 &&
+              expanded == std::vector<int16_t>({8, -8, 32256}));
+    const int16_t samples[] = {1, -2, 30000, -30000};
+    auto raw = vd::AudioDecoder::open(12, 44100, 2, {});
+    check("raw PCM passes through",
+          raw && raw->channels() == 2 &&
+              raw->decode(reinterpret_cast<const uint8_t*>(samples), sizeof(samples), false) ==
+                  std::vector<int16_t>(samples, samples + 4));
+    check("Vorbis without its headers does not open", !vd::AudioDecoder::open(13, 44100, 2, {}));
 }
 
 int main(int argc, char** argv) {

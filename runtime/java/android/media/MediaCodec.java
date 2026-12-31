@@ -276,6 +276,7 @@ public final class MediaCodec {
     // the honest "no codec" shape (dequeueOutputBuffer never yields a buffer).
     private long mDec = 0;
     private int  mFormatId = 0, mSampleRate = 0, mChannels = 0;
+    private int  mPcmEncoding = 2;   // ENCODING_PCM_16BIT: what the decoders give
     private byte[] mCsd0 = null;
     private boolean mStarted = false, mFormatReported = false;
     // MACAPK_MEDIA_PROBE (com.macapk.loader.MediaStats): playback-attempt
@@ -667,6 +668,9 @@ public final class MediaCodec {
         mInCap = resolveInputCapacity(format, mIsVideo);
         ByteBuffer csd = format.getByteBuffer("csd-0", null);
         if (csd != null) { mCsd0 = new byte[csd.remaining()]; csd.duplicate().get(mCsd0); }
+        // Win.apk: a raw PCM decoder passes its input through, as Android's
+        // does: the output's PCM encoding is the input format's.
+        mPcmEncoding = mFormatId == 12 ? format.getInteger(MediaFormat.KEY_PCM_ENCODING, 2) : 2;
         if (mFormatId == 13) {
             // Vorbis is not AudioConverter-backed (media_decode.mm dispatches
             // it to audio_vorbis_decode.mm's stb_vorbis wrapper instead -- see
@@ -1708,7 +1712,7 @@ public final class MediaCodec {
         int sr = mDec != 0 ? com.macapk.loader.NativeMedia.nativeDecOutSampleRate(mDec) : mSampleRate;
         int ch = mDec != 0 ? com.macapk.loader.NativeMedia.nativeDecOutChannels(mDec) : mChannels;
         MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_RAW, sr, ch);
-        f.setInteger(MediaFormat.KEY_PCM_ENCODING, 2);  // ENCODING_PCM_16BIT
+        f.setInteger(MediaFormat.KEY_PCM_ENCODING, mPcmEncoding);
         return f;
     }
     public MediaFormat getInputFormat() { return new MediaFormat(); }
