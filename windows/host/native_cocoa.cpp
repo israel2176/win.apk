@@ -183,6 +183,7 @@ jmethodID g_dispatch_mid = nullptr, g_key_mid = nullptr;
 jmethodID g_host_key_mid = nullptr, g_touch_mid = nullptr, g_wheel_mid = nullptr, g_pinch_mid = nullptr;
 jmethodID g_mouse_mid = nullptr, g_mouse_exit_mid = nullptr, g_text_mid = nullptr, g_composing_mid = nullptr;
 jmethodID g_ime_inline_mid = nullptr, g_ime_anchor_mid = nullptr;
+jmethodID g_appearance_mid = nullptr, g_focus_mid = nullptr;
 
 JNIEnv* ui_thread_env() {
     thread_local JNIEnv* env = nullptr;
@@ -543,6 +544,20 @@ public:
     void remember_maximized(bool maximized, int w_dp, int h_dp) override {
         save_window_maximized(maximized, w_dp, h_dp);
     }
+    // InputRouter.hostFocus: the focused window hears windowFocusChanged.
+    void focus_changed(bool focused) override {
+        JNIEnv* env = ui_thread_env();
+        if (!env || !g_dispatcher || !g_focus_mid) return;
+        env->CallVoidMethod(g_dispatcher, g_focus_mid, focused ? JNI_TRUE : JNI_FALSE);
+        report_input_exception(env);
+    }
+    // Boot.macapkOnSystemAppearanceChanged: the night mode's configuration change.
+    void appearance_changed(bool dark) override {
+        JNIEnv* env = ui_thread_env();
+        if (!env || !g_dispatcher || !g_appearance_mid) return;
+        env->CallVoidMethod(g_dispatcher, g_appearance_mid, dark ? JNI_TRUE : JNI_FALSE);
+        report_input_exception(env);
+    }
 };
 
 JavaInput g_java_input;
@@ -574,6 +589,8 @@ void JNICALL Cocoa_registerTouchDispatcher(JNIEnv* env, jclass, jobject dispatch
     g_composing_mid = method("dispatchHostComposingText", "(Ljava/lang/String;)V");
     g_ime_inline_mid = method("hostImeInline", "()Z");
     g_ime_anchor_mid = method("hostImeAnchor", "()J");
+    g_appearance_mid = method("hostAppearanceChanged", "(Z)V");
+    g_focus_mid = method("hostWindowFocusChanged", "(Z)V");
     env->DeleteLocalRef(cls);
 }
 
@@ -662,6 +679,9 @@ jfloat JNICALL Cocoa_backingScale(JNIEnv* env, jclass) {
     static const float density = device_density(env);
     return density;
 }
+
+// Windows' dark mode for apps, which Boot makes the Configuration's night mode of.
+jboolean JNICALL Cocoa_systemIsDark(JNIEnv*, jclass) { return system_dark_mode() ? JNI_TRUE : JNI_FALSE; }
 
 // The inject driver's host mouse (TouchDispatcher's hosttap, hostswipe, hostmouse): the
 // window's own messages, posted to it (win32_window.cpp). False headless: no window.
@@ -1655,6 +1675,7 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kCls, "vsyncPeriodNanos", "()J", Cocoa_vsyncPeriodNanos),
     WINAPK_HOST_NATIVE(kCls, "vsyncAfter", "(JJ)J", Cocoa_vsyncAfter),
     WINAPK_HOST_NATIVE(kCls, "backingScale", "()F", Cocoa_backingScale),
+    WINAPK_HOST_NATIVE(kCls, "systemIsDark", "()Z", Cocoa_systemIsDark),
     WINAPK_HOST_NATIVE(kCls, "postHostMouse", "(IFF)Z", Cocoa_postHostMouse),
     WINAPK_HOST_NATIVE(kCls, "debugTrackpad", "(I[F)Z", Cocoa_debugTrackpad),
     WINAPK_HOST_NATIVE(kCls, "applyRequestedOrientation", "(Z)V", Cocoa_applyRequestedOrientation),

@@ -14,24 +14,35 @@
 //     pointer leaves gets HOVER_EXIT;
 //   - a key and a joystick go to the focused window: the topmost visible, focusable one (no
 //     FLAG_NOT_FOCUSABLE). When that window changes, the old one hears onFocusEvent(false) and the
-//     new one onFocusEvent(true) (ViewRootImpl.windowFocusChanged: what starts the IME's input);
-//   - an event reaches a window in its own coordinates: the display's, less its frame's origin.
+//     new one onFocusEvent(true) (ViewRootImpl.windowFocusChanged: what starts the IME's input).
+//     While another program's window has Windows' focus no window of the app has it, as when
+//     another task has the focus in multi-window: the activity stays resumed and its window
+//     hears onFocusEvent(false), then true when the user comes back;
+//   - an event reaches a window in its own coordinates: the display's, less its frame's origin;
+//   - a key the window finishes unhandled becomes its fallback key (afterKey: Escape is BACK, a
+//     controller's B is BACK and its A DPAD_CENTER), to the same window.
 // Each window gets its own copy, which its receiver recycles when it finishes it.
 package com.winapk.aospviews;
 
 import android.view.InputEvent;
 import android.view.InputEventReceiver;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.WindowManager;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 final class InputRouter {
     private InputRouter() {}
 
     private static AospWindows.Win sTouchTarget, sHoverTarget, sFocused;
+    /** Whether the host's window has Windows' input focus (AospInput.hostWindowFocusChanged). */
+    private static boolean sHostFocused = true;
 
     /** The visible windows with a receiver, top first (the compositor's order, reversed). */
     static List<AospWindows.Win> topFirst() {
@@ -71,10 +82,17 @@ final class InputRouter {
 
     /** The window keys go to. */
     static AospWindows.Win focused() {
+        if (!sHostFocused) return null;
         for (AospWindows.Win w : topFirst()) {
             if ((w.attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) return w;
         }
         return null;
+    }
+
+    /** The host's window gained or lost Windows' input focus. Main thread. */
+    static void hostFocus(boolean focused) {
+        sHostFocused = focused;
+        windowsChanged();
     }
 
     /** The windows changed (one came, went, showed or hid): moves the focus if it must. Main
@@ -178,6 +196,88 @@ final class InputRouter {
         }
         deliver(f, ev);
         return true;
+    }
+
+    // ---- fallback keys ------------------------------------------------------------------------
+    //
+    // InputDispatcher::afterKeyEventLockedInterruptable and PhoneWindowManager.dispatchUnhandledKey
+    // (android14-release): when the window finishes a key unhandled, the key's initial down asks
+    // its character map for a fallback (KeyCharacterMap.getFallbackAction) and latches it for the
+    // key until its up; the down, its repeats and the up then go to the same window again as the
+    // fallback key with FLAG_FALLBACK. A window that takes the original key after its fallback
+    // started gets the fallback's up with FLAG_CANCELED. HOME is the one fallback no window gets:
+    // the policy takes it and goes to the home screen, which Win.apk has none of, so it is dropped.
+
+    /** A key a window was sent and has not finished. */
+    private static final class Sent {
+        final WeakReference<InputEventReceiver> receiver;
+        final KeyEvent event;
+
+        Sent(InputEventReceiver receiver, KeyEvent event) {
+            this.receiver = new WeakReference<>(receiver);
+            this.event = event;
+        }
+    }
+
+    private static final ConcurrentHashMap<Integer, Sent> sSent = new ConcurrentHashMap<>();
+    /** The fallback each held key latched, {key code, meta state}, by device and key code;
+     *  KEYCODE_UNKNOWN when its down had none. Main thread. */
+    private static final HashMap<Long, int[]> sFallbacks = new HashMap<>();
+
+    /** NativeInputEventReceiver hands `ev` to the receiver as event `seq`. */
+    static void keySent(int seq, InputEventReceiver receiver, KeyEvent ev) {
+        if ((ev.getFlags() & KeyEvent.FLAG_FALLBACK) == 0) sSent.put(seq, new Sent(receiver, ev));
+    }
+
+    /** The receiver finished event `seq`. The fallback is the main thread's next message, as the
+     *  dispatcher's is the connection's next event. */
+    static void keyFinished(int seq, boolean handled) {
+        Sent s = sSent.remove(seq);
+        if (s != null) AospWindows.main().postAtFrontOfQueue(() -> afterKey(s, handled));
+    }
+
+    private static void afterKey(Sent s, boolean handled) {
+        final KeyEvent ev = s.event;
+        final long key = ((long) ev.getDeviceId() << 32) | (ev.getKeyCode() & 0xffffffffL);
+        int[] fallback = sFallbacks.get(key);
+        if (ev.getAction() == KeyEvent.ACTION_UP) sFallbacks.remove(key);
+        final InputEventReceiver receiver = s.receiver.get();
+        AospWindows.Win w = null;
+        for (AospWindows.Win each : AospWindows.sWindows.values()) {
+            if (receiver != null && NativeInputEventReceiver.receiverFor(each.inputChannel) == receiver) w = each;
+        }
+        if (handled) {
+            if (fallback == null) return;
+            sFallbacks.remove(key);
+            if (fallback[0] != KeyEvent.KEYCODE_UNKNOWN && w != null) {
+                fallbackKey(w, new KeyEvent(ev.getDownTime(), ev.getEventTime(), KeyEvent.ACTION_UP, fallback[0], 0,
+                        fallback[1], ev.getDeviceId(), ev.getScanCode(),
+                        ev.getFlags() | KeyEvent.FLAG_FALLBACK | KeyEvent.FLAG_CANCELED, ev.getSource()));
+            }
+            return;
+        }
+        final boolean initialDown = ev.getAction() == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0;
+        if (fallback == null && !initialDown) return;  // its down was handled: no fallback for the rest
+        if (initialDown) {
+            KeyCharacterMap.FallbackAction a = ev.getKeyCharacterMap().getFallbackAction(ev.getKeyCode(),
+                    ev.getMetaState());
+            fallback = a != null && a.keyCode != KeyEvent.KEYCODE_HOME ? new int[] {a.keyCode, a.metaState}
+                    : new int[] {KeyEvent.KEYCODE_UNKNOWN, 0};
+            if (a != null) a.recycle();
+            sFallbacks.put(key, fallback);
+        }
+        if (fallback[0] == KeyEvent.KEYCODE_UNKNOWN || w == null) return;
+        fallbackKey(w, new KeyEvent(ev.getDownTime(), ev.getEventTime(), ev.getAction(), fallback[0],
+                ev.getRepeatCount(), fallback[1], ev.getDeviceId(), ev.getScanCode(),
+                ev.getFlags() | KeyEvent.FLAG_FALLBACK, ev.getSource()));
+    }
+
+    private static void fallbackKey(AospWindows.Win w, KeyEvent ev) {
+        if (OnScreenKeyboard.shown()) {
+            android.view.View v = focusedView();
+            if (OnScreenKeyboard.back(ev, v != null ? v.getRootView() : null)) return;
+        }
+        deliver(w, ev);
     }
 
     /** The focused window's focused view (the IME's anchor). Main thread only. */

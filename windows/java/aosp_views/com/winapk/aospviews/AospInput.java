@@ -262,6 +262,21 @@ public final class AospInput extends TouchDispatcher {
         return ev;
     }
 
+    // ---- the host window's focus ------------------------------------------------------------
+
+    /** Another program's window became the one the user works in (false), or the app's did again. */
+    public void hostWindowFocusChanged(boolean focused) {
+        main().post(() -> InputRouter.hostFocus(focused));
+    }
+
+    // ---- the host's dark mode ---------------------------------------------------------------
+
+    /** The user switched Windows between dark and light: the night mode's configuration change, as
+     *  UiModeManagerService sends when the device's dark theme is switched. */
+    public void hostAppearanceChanged(boolean dark) {
+        com.macapk.loader.Boot.macapkOnSystemAppearanceChanged(dark);
+    }
+
     // ---- the host's input method ------------------------------------------------------------
 
     @Override public void dispatchHostText(final String text) {

@@ -921,10 +921,27 @@ void release_keys() {
     g_dead_key = false;
     g_back_chord = false;
     for (const HeldKeys::Key& key : g_held_keys.take_all()) {
-        // Not Back (Escape): an activity goes back on its release, and losing
-        // the keyboard is not the user going back.
-        if (key.code != 4) g_input->key(1, key.code, key.ch, 0, false);
+        // Not Back, nor Escape, whose release a window that does not take it gets as
+        // Back's: an activity goes back on its release, and losing the keyboard is
+        // not the user going back.
+        if (key.code != 4 && key.code != 111) g_input->key(1, key.code, key.ch, 0, false);
     }
+}
+
+// The app's side is told when the window gains or loses the input focus: it is the active
+// window, a child of it (a WebView2) included, and not minimized. It starts as focused, which
+// is what a window shown without activation, an embedded or a headless one stays.
+bool g_active = true, g_focus_told = true;
+
+void tell_focus(HWND hwnd) {
+    const bool focused = g_active && !IsIconic(hwnd);
+    if (focused == g_focus_told) return;
+    g_focus_told = focused;
+    // The keys that are down are released first, while the app's window still has the focus to
+    // get them in (WM_KILLFOCUS comes after WM_ACTIVATE): a window that loses the focus is sent
+    // the end of its keys on a device too, and a key is not left held in the app.
+    if (!focused) release_keys();
+    g_input->focus_changed(focused);
 }
 
 // ---- input methods --------------------------------------------------------------------
@@ -1421,7 +1438,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
             if (msg == WM_SYSKEYDOWN && wp == VK_F4) break;  // Alt+F4 closes, as everywhere
-            // Alt+Left is Back, as in a browser (Escape is Back too).
+            // Alt+Left is Back, as in a browser.
             if (msg == WM_SYSKEYDOWN && wp == VK_LEFT) {
                 g_back_chord = true;
                 g_input->key(0, 4, 0, 0, false);
@@ -1476,6 +1493,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KILLFOCUS:
             end_pinch(hwnd);
             release_keys();
+            break;
+        // Another program's window is the active one, or this one is again: the app's window
+        // loses or gains the input focus, as a task's does in multi-window.
+        case WM_ACTIVATE:
+            g_active = LOWORD(wp) != WA_INACTIVE;
+            tell_focus(hwnd);
             break;
         case kMsgText:
             run_text(hwnd);
@@ -1554,6 +1577,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // The work area changed: the taskbar moved, grew or was set to hide.
         case WM_SETTINGCHANGE:
             if (wp == SPI_SETWORKAREA) refit(hwnd);
+            // Dark or light mode for apps was chosen; the same message comes for the accent
+            // colour, and more than once, so the app's side drops what changes nothing.
+            if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
+                g_input->appearance_changed(system_dark_mode());
+            }
             break;
         case WM_DISPLAYCHANGE:
             refit(hwnd);
@@ -1682,6 +1710,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 minimized = false;
                 g_input->restored();
             }
+            tell_focus(hwnd);  // activated while still minimized, the window has the focus from here
             // Every other size -- a step of a drag, maximized, restored,
             // snapped (Win+Arrow, the title bar's buttons) -- the app follows.
             // Not our own fits, nor the sizes the window gets before its first
@@ -2428,6 +2457,13 @@ void window_set_cursor_bitmap(const uint32_t* argb, int w, int h, int hot_x, int
     if (mask) DeleteObject(mask);
 }
 
+bool system_dark_mode() {
+    DWORD v = 1, n = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS &&
+           v == 0;
+}
+
 int android_key_code(unsigned vk, wchar_t ch) {
     if (vk >= '0' && vk <= '9') return 7 + static_cast<int>(vk - '0');   // KEYCODE_0..9
     if (vk >= 'A' && vk <= 'Z') return 29 + static_cast<int>(vk - 'A');  // KEYCODE_A..Z
@@ -2438,7 +2474,9 @@ int android_key_code(unsigned vk, wchar_t ch) {
         case VK_DELETE: return 112;  // FORWARD_DEL
         case VK_SPACE: return 62;
         case VK_TAB: return 61;
-        case VK_ESCAPE: return 4;    // BACK, as upstream maps Escape
+        // ESCAPE: a window that does not take it gets BACK, the key's fallback (InputRouter).
+        case VK_ESCAPE: return 111;
+        case VK_BROWSER_BACK: return 4;  // BACK: a keyboard's Back key (Generic.kl's key 158)
         case VK_LEFT: return 21;
         case VK_RIGHT: return 22;
         case VK_UP: return 19;
