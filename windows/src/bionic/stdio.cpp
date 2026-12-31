@@ -793,9 +793,12 @@ WINAPK_GUEST_ABI int g_dup(int fd) {
     return r;
 }
 WINAPK_GUEST_ABI int g_dup2(int fd, int to) {
-    if (fd != to) fd_close_on_exec(to, false), note_append(to, nullptr);
+    if (fd != to) fd_close_on_exec(to, false);
     const int o = fd_dup(fd, to);
-    if (o != -2) return o;
+    if (o != -2) {
+        if (fd != to) note_append(to, nullptr);  // an object in a file's place
+        return o;
+    }
     fd_close(to);  // a file replacing an object
     // The guest's own 0-2 are the runtime's streams too: a file put there (a
     // /dev/null, a log file) would take the runtime's log with it.
