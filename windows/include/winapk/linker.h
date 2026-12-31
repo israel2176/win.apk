@@ -13,9 +13,9 @@
 //     (System.loadLibrary does, for the library it was asked for only).
 //   * system libraries: a DT_NEEDED or dlopen name from the NDK's public set
 //     (libc.so, liblog.so, libGLESv2.so, ...) is not a file. It is answered by
-//     the host shim through LinkerConfig::host, unless the app ships a library
-//     of that name: its own library directory is searched first, as bionic
-//     searches the app's namespace before the system one it links to.
+//     the host shim through LinkerConfig::host, unless a library of the app's
+//     is loaded under that name (its own libicuuc.so, opened by its path):
+//     bionic looks among the app namespace's loaded libraries first.
 //   * symbol lookup when linking a new library, in bionic's order: the global
 //     group first (libraries opened with RTLD_GLOBAL; nothing of libc's is in
 //     it), then the local group (the dlopen'ed root and its dependency tree,
@@ -205,7 +205,6 @@ private:
     static void on_thread_dtor_added(const void* dso);
     static void on_thread_dtor_removed(const void* dso);
     std::filesystem::path locate(const std::string& name, const std::filesystem::path& needer_dir) const;
-    bool is_system(const std::string& name, const std::filesystem::path& needer_dir) const;
     std::vector<GuestLibrary*> local_group(GuestLibrary* root) const;
     void* find_in(GuestLibrary* lib, const char* name) const;
     void* find_in(GuestLibrary* lib, const SymbolName& name) const;
