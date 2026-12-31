@@ -55,6 +55,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 
+#include "winapk/android_paths.h"
 #include "winapk/linker.h"
 #include "winapk/long_path.h"
 #include "winapk/mini_bionic.h"
@@ -122,20 +123,29 @@ bool needs_host_names(const char* p, size_t len) {
     return false;
 }
 
-// Guest code that knows no drive letters takes the host paths Java hands
-// it ("C:\...") for relative ones and joins them onto getcwd() or "/":
-// SQLite's unixFullPathname yields "C:\cwd/C:\data\x.db" or "/C:\data\x.db".
-// The last drive-letter path after a separator is the one that was meant.
+std::wstring mapped_path(const char* p);
+bool is_under(const std::wstring& file, const std::wstring& dir);
+
+// Whether `prefix` (a guest path's first `n` characters) names the process's working
+// directory, by any of its names: the host's ("C:\cwd"), the shim's getcwd ("/C:/cwd") or
+// the Android path the guest changed to.
+bool is_working_directory(const char* prefix, size_t n) {
+    wchar_t cwd[MAX_PATH * 4], full[MAX_PATH * 4];
+    const DWORD c = GetCurrentDirectoryW(MAX_PATH * 4, cwd);
+    if (c == 0 || c >= MAX_PATH * 4) return false;
+    const DWORD f = GetFullPathNameW(mapped_path(std::string(prefix, n).c_str()).c_str(), MAX_PATH * 4, full, nullptr);
+    if (f == 0 || f >= MAX_PATH * 4) return false;
+    const std::wstring a = trimmed(std::wstring(full, f)), b = trimmed(std::wstring(cwd, c));
+    return a.size() == b.size() && is_under(a, b);
+}
+
+// The host path a guest's join of "/" or its working directory and a host path meant
+// (android_paths.h, meant_drive_path: SQLite's unixFullPathname yields "/C:\data\x.db"
+// or "<cwd>/C:\data\x.db"); any other path as it is.
 const char* meant_path(const char* p, size_t* len) {
-    for (size_t i = *len; i-- > 2;) {
-        if (p[i] == ':' && i + 1 < *len && (p[i + 1] == '\\' || p[i + 1] == '/') &&
-            ((p[i - 1] >= 'A' && p[i - 1] <= 'Z') || (p[i - 1] >= 'a' && p[i - 1] <= 'z')) &&
-            (p[i - 2] == '/' || p[i - 2] == '\\')) {
-            *len -= i - 1;
-            return p + i - 1;
-        }
-    }
-    return p;
+    const size_t at = meant_drive_path(p, *len, is_working_directory);
+    *len -= at;
+    return p + at;
 }
 
 bool starts_with(const char* s, const char* prefix) { return std::strncmp(s, prefix, std::strlen(prefix)) == 0; }
@@ -217,12 +227,13 @@ void android_name(wchar_t* name) {
 }
 
 // Whether host_path() reads `p` as an Android path (one leading '/'), whose
-// names it maps, and not as a host path, which it leaves as it is.
+// names it maps, and not as a host path, which it leaves as it is: the one
+// rule of android_paths.h, java.io's and the java.base overlay's too.
 bool is_android_path(const char* p) {
     if (!p) return false;
     size_t len = std::strlen(p);
     p = meant_path(p, &len);
-    return p[0] == '/' && p[1] != '/';
+    return android_path_text(p, len);
 }
 
 namespace {
@@ -246,6 +257,91 @@ std::wstring long_name(const std::wstring& dir) {
     wchar_t buf[2048];
     const DWORD n = GetLongPathNameW(dir.c_str(), buf, 2048);
     return n > 0 && n < 2048 ? std::wstring(buf, n) : dir;
+}
+
+// ---- the permission store ---------------------------------------------------------
+// <data>\appops, beside the android root: app-ops.json, the grants the user gave each
+// app, and signing-key.pub, the key the runtime checks the launcher's signature on them
+// with (SpecialAccessStore). A process that can write the two grants itself anything: the
+// key it would be judged by is its own. On a device the store is system_server's, and no
+// app's uid opens it; here every process is the user's, so the path mapping refuses it,
+// as upstream's shim does (bionic_shim.cpp, macapk_store_guard): to an app's process a
+// path that leads there, by any spelling, names nothing. Every path guest code and
+// java.io's Android paths open goes through host_path(), relative to a descriptor too
+// (stdio.cpp at_path), and the guest can make no link (symlink is EPERM; link's source is
+// a path like any other).
+//
+// Its limit, as upstream states its own: this is the wall for native code and for
+// Android paths. The runtime's own Java reads the store in the same process by its host
+// path, so java.io refuses only a write there (java_io_open.cpp), and java.nio and
+// File.delete on a host path do not come this way at all.
+
+// `path` in full: relative to the working directory no more, ".." folded.
+std::wstring full_path(const std::wstring& path) {
+    const DWORD n = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    if (n == 0) return path;
+    std::wstring full(n, L'\0');
+    const DWORD m = GetFullPathNameW(path.c_str(), n, &full[0], nullptr);
+    if (m == 0 || m >= n) return path;
+    full.resize(m);
+    return full;
+}
+
+// A full path by the one name Windows has for the file: the deepest folder of it that exists as
+// its handle names it (a junction, a SUBST drive, a volume's GUID path and an 8.3 name are followed
+// to where they lead), the rest as given. With no folder that opens, as given.
+std::wstring final_path(const std::wstring& full) {
+    std::wstring head = full, tail;
+    while (head.size() > 3) {
+        const HANDLE h = CreateFileW(long_path(head).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            wchar_t buf[MAX_PATH * 4];
+            const DWORD n = GetFinalPathNameByHandleW(h, buf, MAX_PATH * 4, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            CloseHandle(h);
+            if (n == 0 || n >= MAX_PATH * 4) break;
+            return std::wstring(buf, n) + tail;
+        }
+        const size_t cut = head.find_last_of(L"\\/");
+        if (cut == std::wstring::npos) break;
+        tail = head.substr(cut) + tail;
+        head.resize(cut);
+    }
+    return full;
+}
+
+// Whether `host` is the permission store or in it, for a process that runs an app.
+bool in_permission_store(const std::wstring& host) {
+    // A path that reaches the folder names it, whatever leads there: all but those end here.
+    if (!may_name(host, L"appops")) return false;
+    std::wstring root;
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (g_app_package.empty()) return false;
+        root = g_android_root;
+    }
+    const size_t cut = root.find_last_of(L"\\/");
+    if (cut == std::wstring::npos) return false;
+    const std::wstring file = full_path(plain_path(host)), store = full_path(root.substr(0, cut) + L"\\appops");
+    // A device form names its file by more than a drive ("\\?\Volume{...}\x", "\\?\GLOBALROOT\Device\...",
+    // "\\.\C:\x"): without its first characters it is another path, so its handle is asked for as given.
+    const bool device = host.size() > 3 && is_separator(host[0]) && is_separator(host[1]) &&
+                        (host[2] == L'?' || host[2] == L'.') && is_separator(host[3]);
+    return is_under(opened_path(file), opened_path(store)) ||
+           is_under(opened_path(plain_path(final_path(device ? full_path(host) : file))),
+                    opened_path(plain_path(final_path(store))));
+}
+
+// Where a path an app may not reach is sent: a name under this process's own program, a file, so
+// Windows finds nothing there and makes nothing there. open, stat, access, opendir, mkdir, rename
+// and unlink all fail on it, "not found": to the app the folder is not there.
+const std::wstring& refused_path() {
+    static const std::wstring path = [] {
+        wchar_t self[MAX_PATH * 4];
+        const DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH * 4);
+        return (n > 0 && n < MAX_PATH * 4 ? std::wstring(self, n) : std::wstring(L"NUL")) + L"\\refused";
+    }();
+    return path;
 }
 
 }  // namespace
@@ -405,8 +501,6 @@ void ensure_process_image(const char* path, const std::wstring& file) {
     write_whole(file, bytes);
 }
 
-std::wstring mapped_path(const char* p);
-
 // /proc/self/exe (/proc/thread-self/exe, /proc/<this pid>/exe): the link to the
 // process's program. Opening a link opens what it points to, and in an app's
 // process that is app_process64 (process_image.h). DexProtector's boot library
@@ -435,6 +529,11 @@ bool is_own_exe_link(const char* p) {
 std::wstring host_path(const char* p) {
     if (is_own_exe_link(p)) p = kAppProcessPath;
     std::wstring host = mapped_path(p);
+    if (in_permission_store(host)) {
+        static std::atomic<bool> said{false};
+        say_once(said, "open", "an app may not reach the permission store (appops); the path names nothing to it");
+        return refused_path();
+    }
     if (p && std::strncmp(p, "/proc/", 6) == 0) {
         size_t len = std::strlen(p);
         const std::string self = std::to_string(GetCurrentProcessId());
@@ -462,7 +561,7 @@ std::wstring mapped_path(const char* p) {
     size_t len = std::strlen(p);
     p = meant_path(p, &len);
     // A host path (drive letter, UNC, relative): as it is.
-    if (p[0] != '/' || p[1] == '/') return to_wide(p, len);
+    if (!android_path_text(p, len)) return to_wide(p, len);
     if (std::strcmp(p, "/dev/null") == 0) return L"NUL";
     // /proc/self is the process's own directory, /proc/<pid>. Its files that are
     // not made on the fly (stdio.cpp: maps) are real ones under <android root>/
@@ -547,6 +646,7 @@ void set_app_data(const char* package, const char* host_dir) {
 }
 void set_app_uid(uint32_t uid) { bionic::g_app_uid.store(uid, std::memory_order_relaxed); }
 std::wstring android_host_path(const char* path) { return bionic::host_path(path); }
+bool refused_to_app(const std::wstring& host_file) { return bionic::in_permission_store(host_file); }
 std::wstring android_file_name(std::wstring host_name) {
     if (!host_name.empty()) bionic::android_name(&host_name[0]);
     return host_name;

@@ -37,16 +37,25 @@ public final class WinApkPaths {
     }
 
     /** Whether `p` is an Android absolute path: one leading '/' ("//host/share" is UNC,
-     *  and "/C:/x", a file URL's path, is the drive path Windows also reads it as). */
+     *  and "/C:/x", a file URL's path, is the drive path Windows also reads it as). The
+     *  rule the runtime's table and java.io's opens go by (windows/include/winapk/
+     *  android_paths.h, android_path_text): a drive path is an ASCII letter, ':' and a
+     *  separator, so "/a:b" and "/C:" are Android names here as they are there. */
     public static boolean isAndroid(String p) {
         int n = p.length();
         if (n == 0 || p.charAt(0) != '/') return false;
         if (n > 1 && p.charAt(1) == '/') return false;
-        if (n > 2 && p.charAt(2) == ':' && Character.isLetter(p.charAt(1))) return false;
+        if (n > 3 && p.charAt(2) == ':' && (p.charAt(3) == '/' || p.charAt(3) == '\\')) {
+            char c = p.charAt(1);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return false;
+        }
         return enabled();
     }
 
-    /** The host file an Android path names; anything else as it is. */
+    /** The host file an Android path names; anything else as it is. A path that leads to the
+     *  permission store (the data folder's appops, "/data/../../appops/..."), which an app's
+     *  process may not reach, comes back as one that names nothing: the table's rule
+     *  (paths.cpp, in_permission_store), so java.io and java.nio find no file there. */
     public static String hostPath(String p) {
         if (!isAndroid(p)) return p;
         try {

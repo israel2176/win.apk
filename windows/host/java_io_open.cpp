@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <string>
 
+#include "winapk/android_paths.h"
 #include "winapk/guest_abi.h"
 #include "winapk/mini_bionic.h"
 #include "../src/bionic/bionic_internal.h"  // fd_object
@@ -55,12 +56,16 @@ std::wstring wide(JNIEnv* env, jstring s) {
 
 // The host file a path names: an Android path ("/data/user/0/<package>/x",
 // one leading '/') is the file the guest shim's table maps it to (paths.cpp);
-// anything else is a host path already.
+// anything else is a host path already. Which of the two a path is, is
+// android_paths.h's rule, the table's own.
 winapk::host::AndroidPathMapper g_path_mapper = nullptr;
 
 std::wstring host_of(const std::wstring& p) {
-    if (!g_path_mapper || p.empty() || p[0] != L'/' || (p.size() > 1 && p[1] == L'/')) return p;
-    if (p.size() > 2 && p[2] == L':') return p.substr(1);  // "/C:/x", a file URL's path
+    if (!g_path_mapper) return p;
+    if (!winapk::android_path_text(p.c_str(), p.size())) {
+        // "/C:/x", a file URL's path, is the drive path.
+        return p.size() > 1 && p[0] == L'/' && winapk::drive_path_at(p.c_str() + 1, p.size() - 1) ? p.substr(1) : p;
+    }
     const int n = WideCharToMultiByte(CP_UTF8, 0, p.c_str(), static_cast<int>(p.size()), nullptr, 0, nullptr, nullptr);
     std::string u(static_cast<size_t>(n), '\0');
     WideCharToMultiByte(CP_UTF8, 0, p.c_str(), static_cast<int>(p.size()), &u[0], n, nullptr, nullptr);
@@ -145,7 +150,16 @@ void open_file(JNIEnv* env, jobject self, jfieldID fd_field, jstring path, DWORD
         return;
     }
     const std::wstring p = wide(env, path);
-    const std::wstring file = win32_path(host_of(p));
+    const std::wstring host = host_of(p);
+    // The permission store by its host path: the runtime's own Java reads it in an app's process
+    // (SpecialAccessStore), and only the launcher writes it. A write from here is the app's, and
+    // is refused as a device refuses a file of another uid's (EACCES). By an Android path the
+    // store is not there at all (paths.cpp), for a read as well.
+    if (((access & GENERIC_WRITE) || (flags & FILE_FLAG_DELETE_ON_CLOSE)) && winapk::refused_to_app(host)) {
+        throw_not_found(env, p, ERROR_ACCESS_DENIED);
+        return;
+    }
+    const std::wstring file = win32_path(host);
     HANDLE h = CreateFileW(file.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                            disposition, flags, nullptr);
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_USER_MAPPED_FILE) {
