@@ -360,6 +360,11 @@ void* GuestLinker::find_in(GuestLibrary* lib, const char* name) const {
     return lib->image ? lib->image->dlsym(name) : nullptr;
 }
 
+void* GuestLinker::find_in(GuestLibrary* lib, const SymbolName& name) const {
+    if (lib == system_.get()) return resolve_host(name.text);
+    return lib->image ? lib->image->dlsym(name) : nullptr;
+}
+
 // Java code that builds a library's file name with System.mapLibraryName
 // (Chromium's linker, SoLoader) gets the host's "X.dll" where Android gives
 // "libX.so". No guest library is named *.dll, so the Android name is meant.
@@ -519,11 +524,12 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     const std::vector<GuestLibrary*> group = local_group(root);
     SymbolResolver scope = [&](const char* sym) -> void* {
         if (void* p = resolve_linker_owned(sym)) return p;
+        const SymbolName name(sym);  // hashed once, for every library asked
         for (GuestLibrary* l : globals) {
-            if (void* p = l->image->dlsym(sym)) return p;
+            if (void* p = l->image->dlsym(name)) return p;
         }
         for (GuestLibrary* l : group) {
-            if (void* p = find_in(l, sym)) return p;
+            if (void* p = find_in(l, name)) return p;
         }
         return resolve_host(sym);
     };

@@ -205,6 +205,7 @@ private:
     std::filesystem::path locate(const std::string& name, const std::filesystem::path& needer_dir) const;
     std::vector<GuestLibrary*> local_group(GuestLibrary* root) const;
     void* find_in(GuestLibrary* lib, const char* name) const;
+    void* find_in(GuestLibrary* lib, const SymbolName& name) const;
     void* resolve_linker_owned(const char* name) const;
     void run_constructors(GuestLibrary* lib);
     bool is_handle(const void* handle) const;

@@ -849,6 +849,24 @@ int main(int argc, char** argv) {
     }
     winapk::set_android_root("");
 
+    // A link looks each undefined symbol up once, however many relocations name it: plain's call of strlen
+    // and the two entries of its link_plain_strlen_table.
+    {
+        int asked = 0;
+        const winapk::SymbolResolver counting = [&](const char* sym) -> void* {
+            if (std::strcmp(sym, "strlen") == 0) ++asked;
+            return winapk::mini_bionic_resolve(sym);
+        };
+        error.clear();
+        std::unique_ptr<winapk::ElfImage> image =
+            winapk::ElfImage::map(std::filesystem::u8path(argv[1]) / "libwinapk_link_plain.so", &error);
+        const bool linked = image && image->link(counting, &error);
+        const auto* table = linked ? static_cast<void* const*>(image->dlsym("link_plain_strlen_table")) : nullptr;
+        check("three relocations that name strlen are bound, to the one answer",
+              table && table[0] == libc_strlen && table[1] == libc_strlen && image->relocations_applied() >= 3, error);
+        expect_eq("... which was looked up once", asked, 1);
+    }
+
     test_dlopen_ext(linker, argv[1]);
     test_damaged_files(argv[1]);
 

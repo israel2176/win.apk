@@ -142,6 +142,16 @@ private:
 
 }  // namespace
 
+SymbolName::SymbolName(const char* name) : text(name), gnu_hash(5381), sysv_hash(0) {
+    for (const unsigned char* c = reinterpret_cast<const unsigned char*>(name); c && *c; ++c) {
+        gnu_hash = gnu_hash * 33 + *c;
+        sysv_hash = (sysv_hash << 4) + *c;
+        const uint32_t g = sysv_hash & 0xf0000000u;
+        sysv_hash ^= g;
+        sysv_hash ^= g >> 24;
+    }
+}
+
 std::unique_ptr<ElfImage> ElfImage::load(const std::filesystem::path& path,
                                          const SymbolResolver& resolve,
                                          std::string* error,
@@ -490,7 +500,12 @@ bool ElfImage::apply_relocations(const SymbolResolver& resolve, const TlsSymbolR
         return name;
     };
 
-    auto symbol_value = [&](uint32_t idx, uint64_t* out) -> bool {
+    // What each symbol resolved to, for this link: a library's relocations name the same symbol
+    // many times over (a GOT slot and a PLT slot, every vtable it is in), and each lookup of an
+    // undefined one asks the libraries of the scope in turn.
+    std::vector<uint64_t> resolved;
+    std::vector<bool> known;
+    auto find_symbol_value = [&](uint32_t idx, uint64_t* out) -> bool {
         const Sym* sym = symbol_of(idx);
         if (!sym) return false;
         const Sym& s = *sym;
@@ -534,6 +549,20 @@ bool ElfImage::apply_relocations(const SymbolResolver& resolve, const TlsSymbolR
         if (std::find(missing.begin(), missing.end(), name) == missing.end()) missing.push_back(name);
         *out = 0;
         return true;  // keep going so every missing symbol is reported at once
+    };
+    auto symbol_value = [&](uint32_t idx, uint64_t* out) -> bool {
+        if (idx < known.size() && known[idx]) {
+            *out = resolved[idx];
+            return true;
+        }
+        if (!find_symbol_value(idx, out)) return false;
+        if (idx >= known.size()) {  // an index find_symbol_value took is one of the table's
+            known.resize(idx + size_t{1});
+            resolved.resize(idx + size_t{1});
+        }
+        known[idx] = true;
+        resolved[idx] = *out;
+        return true;
     };
 
     // The (module, offset) pair of a dynamic TLS relocation's symbol. Symbol 0
@@ -972,20 +1001,21 @@ void ElfImage::run_finalizers() {
 // The tables' counts are read at each call like the rest, and nothing is read
 // on their word past the image: they are the file's, or what the library's own
 // code made of them.
-void* ElfImage::dlsym(const char* name) const {
-    if (!name || !symtab_ || !strtab_) return nullptr;
+void* ElfImage::dlsym(const char* name) const { return name ? dlsym(SymbolName(name)) : nullptr; }
+
+void* ElfImage::dlsym(const SymbolName& name) const {
+    if (!name.text || !symtab_ || !strtab_) return nullptr;
     auto exported = [&](uint64_t i) -> void* {
         const Sym* s = symbol(i);
         if (!s || s->st_shndx == kShnUndef || st_type(s->st_info) == kSttTls) return nullptr;
         const uint8_t bind = st_bind(s->st_info);
         if (bind != kStbGlobal && bind != kStbWeak) return nullptr;
         const char* text = string_at(s->st_name);
-        if (!text || std::strcmp(text, name) != 0) return nullptr;
+        if (!text || std::strcmp(text, name.text) != 0) return nullptr;
         return reinterpret_cast<void*>(bias_ + s->st_value);
     };
     if (gnu_hash_) {
-        uint32_t h = 5381;
-        for (const unsigned char* c = reinterpret_cast<const unsigned char*>(name); *c; ++c) h = h * 33 + *c;
+        const uint32_t h = name.gnu_hash;
         const uint32_t* gh = at<const uint32_t>(gnu_hash_);
         const uint32_t nbuckets = gh[0], symoffset = gh[1], bloom_words = gh[2], shift = gh[3];
         if (nbuckets == 0 || bloom_words == 0) return nullptr;
@@ -1009,13 +1039,7 @@ void* ElfImage::dlsym(const char* name) const {
         return nullptr;
     }
     if (hash_) {
-        uint32_t h = 0;
-        for (const unsigned char* c = reinterpret_cast<const unsigned char*>(name); *c; ++c) {
-            h = (h << 4) + *c;
-            const uint32_t g = h & 0xf0000000u;
-            h ^= g;
-            h ^= g >> 24;
-        }
+        const uint32_t h = name.sysv_hash;
         const uint32_t* table = at<const uint32_t>(hash_);
         const uint32_t nbucket = table[0], nchain = table[1];
         if (nbucket == 0 || !in_image(hash_, 8 + (uint64_t{nbucket} + nchain) * 4)) return nullptr;
