@@ -62,9 +62,28 @@ struct AChoreographer {
 
 namespace {
 
-// Sleeps to the next tick of the period on systemTime's clock, then signals the descriptor, while
-// callbacks are waiting. A timer with 1 ms resolution (timeBeginPeriod is the host's).
+// Blocks the vsync thread for ns on its waitable timer, as the host paces an app's swaps (host/gl/guest_gl.cpp,
+// wait_ns).
+void wait_ns(HANDLE timer, int64_t ns) {
+    if (ns <= 0) return;
+    if (!timer) {
+        Sleep(static_cast<DWORD>(ns / 1000000));
+        return;
+    }
+    LARGE_INTEGER due;
+    due.QuadPart = -(ns / 100 > 0 ? ns / 100 : 1);  // relative, in 100 ns
+    SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+    WaitForSingleObject(timer, INFINITE);
+}
+
+// Waits for the next tick of the period on systemTime's clock, then signals the descriptor, while
+// callbacks are waiting. The wait is for the time that remains, on a high-resolution waitable timer
+// (Windows 10 1803 and later; a plain one, at the scheduler's granularity, before): Sleep counts whole
+// milliseconds on the system's timer resolution, 15.6 ms unless some process has raised it, which nothing
+// here does, so a tick came up to a frame late.
 void vsync_loop(AChoreographer* c) {
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+    if (!timer) timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
     int64_t ticked = 0;
     for (;;) {
         {
@@ -77,8 +96,7 @@ void vsync_loop(AChoreographer* c) {
         // The phase is measured again and again and moves a little: the same vsync is not ticked twice.
         if (next < ticked + v.period / 2) next += v.period;
         ticked = next;
-        const int64_t wait_ms = (next - now) / 1000000;
-        if (wait_ms > 0) Sleep(static_cast<DWORD>(wait_ms));
+        wait_ns(timer, next - now);
         {
             std::lock_guard<std::mutex> hold(c->lock);
             c->tick_ns = next;
