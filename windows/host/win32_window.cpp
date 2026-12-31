@@ -869,18 +869,6 @@ void send_text(const std::wstring& chars) {
 
 void window_snapshot(HWND hwnd);  // below, with the PNG writer
 
-// The app's side is told when the window gains or loses the input focus: it is the active
-// window, a child of it (a WebView2) included, and not minimized. It starts as focused, which
-// is what a window shown without activation, an embedded or a headless one stays.
-bool g_active = true, g_focus_told = true;
-
-void tell_focus(HWND hwnd) {
-    const bool focused = g_active && !IsIconic(hwnd);
-    if (focused == g_focus_told) return;
-    g_focus_told = focused;
-    g_input->focus_changed(focused);
-}
-
 void on_key_down(HWND hwnd, WPARAM vk, LPARAM lp) {
     // What the key types: the character messages TranslateMessage queued right
     // behind this key-down.
@@ -938,6 +926,22 @@ void release_keys() {
         // not the user going back.
         if (key.code != 4 && key.code != 111) g_input->key(1, key.code, key.ch, 0, false);
     }
+}
+
+// The app's side is told when the window gains or loses the input focus: it is the active
+// window, a child of it (a WebView2) included, and not minimized. It starts as focused, which
+// is what a window shown without activation, an embedded or a headless one stays.
+bool g_active = true, g_focus_told = true;
+
+void tell_focus(HWND hwnd) {
+    const bool focused = g_active && !IsIconic(hwnd);
+    if (focused == g_focus_told) return;
+    g_focus_told = focused;
+    // The keys that are down are released first, while the app's window still has the focus to
+    // get them in (WM_KILLFOCUS comes after WM_ACTIVATE): a window that loses the focus is sent
+    // the end of its keys on a device too, and a key is not left held in the app.
+    if (!focused) release_keys();
+    g_input->focus_changed(focused);
 }
 
 // ---- input methods --------------------------------------------------------------------
