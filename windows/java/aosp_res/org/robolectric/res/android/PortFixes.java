@@ -12,6 +12,18 @@ import java.util.WeakHashMap;
 public final class PortFixes {
     private PortFixes() {}
 
+    /** ApkAssets' ZipArchivePtrCloser (ApkAssets.h): the C++ closes the archive when the ApkAssets
+     *  is deleted. The port never closes its ZipFile, which on Windows keeps the file from being
+     *  deleted (NativeApkAssets.nativeDestroy: the copy of an APK loaded from a descriptor). */
+    public static void closeArchive(CppApkAssets apk) {
+        if (apk.zip_handle_ == null) return;  // a bare table
+        try {
+            apk.zip_handle_.zipFile.close();
+        } catch (java.io.IOException e) {
+            // closed as far as it can be
+        }
+    }
+
     /** LoadedPackage::CollectConfigurations (LoadedArsc.cpp, Android 14): every configuration of every
      *  type the package has, mipmaps left out when asked. The port walked the type map by the indexes
      *  0..size-1 rather than by its keys (type ids, from 1, with gaps) and dereferenced the missing
