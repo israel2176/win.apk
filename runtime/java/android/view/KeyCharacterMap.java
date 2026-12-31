@@ -38,8 +38,8 @@
 // KNOWN, DELIBERATE GAP: Virtual.kcm's `alt:` layer (10 keys: C E I N S U 6
 // SPACE GRAVE ESCAPE, mostly dead-key accents) is NOT transcribed, and of the
 // `fallback` mechanism only the "### Gamepad buttons ###" block is (see
-// getFallbackAction, 2026-10-02) -- the keyboard fallbacks (numpad keys,
-// Ctrl/Alt+ESCAPE and friends) are not. The alt layer is unreachable on this host: our
+// getFallbackAction, 2026-10-02) and ESCAPE's are -- the other keyboard
+// fallbacks (numpad keys and friends) are not. The alt layer is unreachable on this host: our
 // key bridge already knows the composed character from the NSEvent and stamps
 // it onto the event (KeyEvent.macapkSetUnicodeChar), which short-circuits the
 // lookup. Consequently this map produces no combining accents, which is why
@@ -543,6 +543,31 @@ public class KeyCharacterMap implements android.os.Parcelable {
      *  controller in an app that never reads gamepad keys itself. */
     public FallbackAction getFallbackAction(int keyCode, int metaState) {
         final int fallback;
+        // Win.apk: `key ESCAPE { base: fallback BACK  alt, meta: fallback HOME  ctrl: fallback MENU }`
+        // (Virtual.kcm and Generic.kcm), which is what makes Escape leave a screen in an app that
+        // does not read the key. A behavior matches when the event has its modifier and no other
+        // of Ctrl, Alt and Meta (native matchesMetaState), and the fallback loses that modifier.
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            final int meta = KeyEvent.normalizeMetaState(metaState);
+            final int exact = meta & (KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_META_ON);
+            final int behavior;
+            if (exact == KeyEvent.META_CTRL_ON) {
+                fallback = KeyEvent.KEYCODE_MENU;
+                behavior = KeyEvent.META_CTRL_ON;
+            } else if (exact == KeyEvent.META_ALT_ON || exact == KeyEvent.META_META_ON) {
+                fallback = KeyEvent.KEYCODE_HOME;
+                behavior = exact;
+            } else if (exact == 0) {
+                fallback = KeyEvent.KEYCODE_BACK;
+                behavior = 0;
+            } else {
+                return null;
+            }
+            FallbackAction a = FallbackAction.obtain();
+            a.keyCode = fallback;
+            a.metaState = meta & ~behavior;
+            return a;
+        }
         switch (keyCode) {
             case KeyEvent.KEYCODE_BUTTON_A:
             case KeyEvent.KEYCODE_BUTTON_C:

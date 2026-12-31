@@ -921,9 +921,10 @@ void release_keys() {
     g_dead_key = false;
     g_back_chord = false;
     for (const HeldKeys::Key& key : g_held_keys.take_all()) {
-        // Not Back (Escape): an activity goes back on its release, and losing
-        // the keyboard is not the user going back.
-        if (key.code != 4) g_input->key(1, key.code, key.ch, 0, false);
+        // Not Back, nor Escape, whose release a window that does not take it gets as
+        // Back's: an activity goes back on its release, and losing the keyboard is
+        // not the user going back.
+        if (key.code != 4 && key.code != 111) g_input->key(1, key.code, key.ch, 0, false);
     }
 }
 
@@ -1421,7 +1422,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
             if (msg == WM_SYSKEYDOWN && wp == VK_F4) break;  // Alt+F4 closes, as everywhere
-            // Alt+Left is Back, as in a browser (Escape is Back too).
+            // Alt+Left is Back, as in a browser.
             if (msg == WM_SYSKEYDOWN && wp == VK_LEFT) {
                 g_back_chord = true;
                 g_input->key(0, 4, 0, 0, false);
@@ -2450,7 +2451,9 @@ int android_key_code(unsigned vk, wchar_t ch) {
         case VK_DELETE: return 112;  // FORWARD_DEL
         case VK_SPACE: return 62;
         case VK_TAB: return 61;
-        case VK_ESCAPE: return 4;    // BACK, as upstream maps Escape
+        // ESCAPE: a window that does not take it gets BACK, the key's fallback (InputRouter).
+        case VK_ESCAPE: return 111;
+        case VK_BROWSER_BACK: return 4;  // BACK: a keyboard's Back key (Generic.kl's key 158)
         case VK_LEFT: return 21;
         case VK_RIGHT: return 22;
         case VK_UP: return 19;

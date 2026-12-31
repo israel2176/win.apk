@@ -4,7 +4,8 @@
 // at addToDisplay: each receiver is recorded by its channel, and InputRouter delivers the host's
 // events to the window's receiver on the main looper, as the native side does with an event it
 // read (docs/research/aosp-views.md, step V2), through the receiver's InputConsumer: a move waits
-// for the frame it is drawn in. Finishing an event has nothing to tell a dispatcher.
+// for the frame it is drawn in. A key the window finishes goes back to InputRouter, which sends the
+// key's fallback when it was not handled.
 package com.winapk.aospviews;
 
 import android.os.MessageQueue;
@@ -43,7 +44,9 @@ public final class NativeInputEventReceiver {
 
     public static void nativeDispose(long receiverPtr) { sReceivers.remove(receiverPtr); }
 
-    public static void nativeFinishInputEvent(long receiverPtr, int seq, boolean handled) {}
+    public static void nativeFinishInputEvent(long receiverPtr, int seq, boolean handled) {
+        InputRouter.keyFinished(seq, handled);
+    }
 
     public static void nativeReportTimeline(long receiverPtr, int inputEventId, long gpuCompletedTime,
             long presentTime) {}
@@ -78,7 +81,9 @@ public final class NativeInputEventReceiver {
                 m.setAccessible(true);
                 sDispatch = m;
             }
-            m.invoke(receiver, sSeq.getAndIncrement(), event);
+            int seq = sSeq.getAndIncrement();
+            if (event instanceof android.view.KeyEvent k) InputRouter.keySent(seq, receiver, k);
+            m.invoke(receiver, seq, event);
         } catch (java.lang.reflect.InvocationTargetException e) {
             Throwable t = e.getCause();
             if (t instanceof RuntimeException re) throw re;
