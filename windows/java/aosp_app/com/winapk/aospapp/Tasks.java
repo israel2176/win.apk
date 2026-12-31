@@ -383,6 +383,7 @@ public final class Tasks {
         stopWaiting();
         Record r = top();
         if (r == null || r.state != State.RESUMED) return;
+        if (finishNoHistory(r)) return;
         r.state = State.STOPPING;
         ClientTransaction tx = ClientTransaction.obtain(app, r.token);
         tx.setLifecycleStateRequest(StopActivityItem.obtain(0));
@@ -400,7 +401,12 @@ public final class Tasks {
             if (owner.launch != null) startLaunch(owner.launch);
             return;
         }
-        if (r.state == State.STOPPED || r.state == State.STOPPING || r.state == State.PAUSED) resume(r);
+        // One never launched is the top when the one over it went while the task was behind (a
+        // no-history activity over a record startActivities put under it): made now.
+        if (r.state == State.STOPPED || r.state == State.STOPPING || r.state == State.PAUSED
+                || !r.launched && r != pendingLaunch) {
+            resume(r);
+        }
     }
 
     boolean inBackground() { return inBackground; }
@@ -416,6 +422,7 @@ public final class Tasks {
         if (r == null || r.state != State.RESUMED) return;
         covered = r;
         if (opaque) {
+            if (finishNoHistory(r)) return;
             r.state = State.STOPPING;
             ClientTransaction tx = ClientTransaction.obtain(app, r.token);
             tx.setLifecycleStateRequest(StopActivityItem.obtain(0));
@@ -431,6 +438,11 @@ public final class Tasks {
         if (result != null) result.run();
         Record r = covered;
         covered = null;
+        // A no-history activity went when the window hid it: the one under it comes back.
+        if (r != null && r.finishing) {
+            r = top();
+            if (r != null && r.state == State.RESUMED) r = null;
+        }
         if (r != null && r == top() && !r.finishing && !inBackground) resume(r);
         else if (r == null) {
             Record t = top();
@@ -937,6 +949,43 @@ public final class Tasks {
         schedule(tx);
     }
 
+    /** ActivityRecord.isNoHistory: android:noHistory in the manifest, or FLAG_ACTIVITY_NO_HISTORY on
+     *  the intent that started it. */
+    private static boolean isNoHistory(Record r) {
+        return (r.intent.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0
+                || (r.info.flags & ActivityInfo.FLAG_NO_HISTORY) != 0;
+    }
+
+    /** Whether `r` is on show behind what is over it: every activity above it translucent or floating. */
+    private boolean visibleBehind(Record r) {
+        if (inBackground) return false;
+        for (int i = task.size() - 1; i >= 0; i--) {
+            Record c = task.get(i);
+            if (c == r) return true;
+            if (!c.finishing && c.ownsBox) return false;
+        }
+        return false;
+    }
+
+    /** ActivityRecord.stopIfPossible for `r`, about to be stopped: a no-history activity is finished
+     *  instead ("stop-no-history"), whatever takes it off screen: the next activity resumed and idle,
+     *  the task moved behind, a full-screen page of the host's over it. Its result target gets
+     *  RESULT_CANCELED, as from finishIfPossible, and it is destroyed where it would have been
+     *  stopped (the executor passes through onPause and onStop). Not at the session's end: Android
+     *  does not finish one for the device going to sleep. True when `r` was finished. */
+    private boolean finishNoHistory(Record r) {
+        if (r.finishing || !isNoHistory(r)) return false;
+        System.err.println("[aosp-app] no-history finish of " + r.info.name);
+        r.finishing = true;
+        if (r.resultTo != null && r.requestCode >= 0) {
+            r.resultTo.results.add(new ResultInfo(r.resultWho, r.requestCode, android.app.Activity.RESULT_CANCELED,
+                    null));
+        }
+        destroy(r);
+        persist();
+        return true;
+    }
+
     // ---- The host window's orientation (DisplayContent.updateOrientation, for one window) ----
 
     /** The record whose box the window shows. */
@@ -1083,6 +1132,9 @@ public final class Tasks {
             } else if (s.finishing) {
                 destroy(s);
             } else if (s.state == State.PAUSED) {
+                // Still on show behind a translucent activity, it is not one Android stops, so not
+                // one it finishes either.
+                if (!visibleBehind(s) && finishNoHistory(s)) continue;
                 s.state = State.STOPPING;
                 stopping.remove(s);
                 ClientTransaction tx = ClientTransaction.obtain(app, s.token);
