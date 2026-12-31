@@ -128,6 +128,27 @@ test("what is no report is refused, and opens nothing", async () => {
   for (const bad of ["", "[]", "null", "{}", { ...report, app: "" }, { ...report, log: "" }, { ...report, app: 5 }])
     assert.equal((await send(bad)).status, 400);
   assert.equal((await send({ ...report, log: "x".repeat(100_001) })).status, 413);
+  // The limit is in bytes, and a body that does not say its length is read no further than the limit.
+  assert.equal((await send({ ...report, log: "", what: "x" }, "1.1.1.2", { "content-length": "100001" })).status, 413);
+  assert.equal((await send(JSON.stringify({ ...report, what: "א".repeat(50_000) }))).status, 413);
+  let pieces = 0;
+  const endless = new ReadableStream({
+    pull(c) {
+      ++pieces;
+      c.enqueue(new Uint8Array(10_000).fill(32));
+    },
+  }, { highWaterMark: 0 });
+  const streamed = await worker.fetch(new Request("https://w/report", {
+    method: "POST", headers: { "content-type": "application/json" }, body: endless, duplex: "half",
+  }), env);
+  assert.equal(streamed.status, 413);
+  assert(pieces <= 12, `${pieces} pieces read`);
+  const whole = new Blob([JSON.stringify({ ...report, what: "נסגר" })]).stream();
+  const inPieces = await worker.fetch(new Request("https://w/report", {
+    method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "1.1.1.3" }, body: whole, duplex: "half",
+  }), env);
+  assert.equal(inPieces.status, 201);
+  assert.equal(gh.issues.pop().title, "App 1.2: נסגר");
   assert.equal((await send(report, "1.1.1.1", { "content-type": "text/plain" })).status, 415);
   assert.equal((await worker.fetch(new Request("https://w/report"), env)).status, 405);
   assert.equal((await worker.fetch(new Request("https://w/"), env)).status, 404);

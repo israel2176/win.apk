@@ -10,7 +10,7 @@
 // hour and a day have a limit. The sender's address (an IPv6 address's network) is kept only as a keyed hash, for
 // that day's count, and never in the issue.
 
-const MAX_REQUEST = 100_000;
+const MAX_REQUEST = 100_000; // bytes
 const FIELDS = { app: 100, package: 200, appVersion: 60, winapk: 40, windows: 100, graphics: 150, what: 2000, log: 40_000 };
 const PER_SENDER = 5; // a day
 const PER_DAY = 100; // from everyone
@@ -27,8 +27,8 @@ export default {
       return reply(415, { error: "JSON only" });
     if (!env.GITHUB_APP_ID || !env.GITHUB_APP_KEY) return reply(503, { error: "not set up" });
     if (Number(request.headers.get("content-length") || 0) > MAX_REQUEST) return reply(413, { error: "too long" });
-    const text = await request.text();
-    if (text.length > MAX_REQUEST) return reply(413, { error: "too long" });
+    const text = await bodyText(request, MAX_REQUEST);
+    if (text === null) return reply(413, { error: "too long" });
     const report = parseReport(text);
     if (!report) return reply(400, { error: "not a report" });
 
@@ -65,6 +65,32 @@ export function senderOf(ip) {
     groups.push(...Array(Math.max(0, 8 - groups.length - last.length)).fill("0"), ...last);
   }
   return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
+// The request's text, or null once it is more than `max` bytes. Read piece by piece and given up at the limit: a
+// request need not say its length, or say it truly, and its whole body is not held to find out.
+async function bodyText(request, max) {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const pieces = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    pieces.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const piece of pieces) {
+    all.set(piece, at);
+    at += piece.byteLength;
+  }
+  return new TextDecoder().decode(all);
 }
 
 // The report's fields, cleaned and cut to their lengths; null when it is none.
