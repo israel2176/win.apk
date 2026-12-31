@@ -100,6 +100,12 @@ public final class DexFile {
         return new DexFile(file.getPath(), (URL) null);
     }
 
+    /** The converted jar's URL as text, or null when there is none: what a loader knows the jars it
+     *  holds open by (BaseDexClassLoader.heldJars). */
+    String macapkJarUrl() {
+        return convertedJarUrl == null ? null : convertedJarUrl.toExternalForm();
+    }
+
     /** Whether there is anything here to define a class from. */
     boolean definesClasses() {
         return convertedJarUrl != null || buffers != null;

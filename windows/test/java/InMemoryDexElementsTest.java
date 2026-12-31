@@ -14,6 +14,8 @@
 //     by name, lists the DexFile's classes;
 //   * a loader whose list has no such element still answers
 //     ClassNotFoundException.
+//   * an InMemoryDexClassLoader, and a DexClassLoader whose converted jar was
+//     deleted, load their own classes: from the jar they hold open.
 //
 // The DEX files are made here: one public class each, extending Object.
 // Runs on any JVM:
@@ -215,6 +217,43 @@ public final class InMemoryDexElementsTest {
         listed = dexFile == null ? List.of() : java.util.Collections.list(((DexFile) dexFile).entries());
         check("its DexFile lists the classes", listed.contains("winapk.test.Injected")
               && listed.contains("winapk.test.Restored"), listed);
+
+        // A class asked of the InMemoryDexClassLoader itself. Its converted jar is gone from the disk once
+        // the loader has opened it, so the class is read from the open file, not by the jar's path.
+        InMemoryDexClassLoader inMemory = new InMemoryDexClassLoader(
+                new ByteBuffer[] {direct(first, first.length), direct(second, second.length)}, top);
+        for (String name : new String[] {"winapk.test.Injected", "winapk.test.Restored"}) {
+            Class<?> c = null;
+            try {
+                c = inMemory.loadClass(name);
+            } catch (ClassNotFoundException missing) {
+                // reported below
+            }
+            check("an InMemoryDexClassLoader loads " + name, c != null && c.getClassLoader() == inMemory, c);
+        }
+        try {
+            inMemory.loadClass("winapk.test.Absent");
+            check("a class its buffers do not have is not found", false, null);
+        } catch (ClassNotFoundException expected) {
+            check("a class its buffers do not have is not found", true, null);
+        }
+
+        // A DEX file's loader likewise, and after the app deleted the file's converted jar (its own
+        // code cache, which it may clear): ART has a loader's dex files mapped from its construction.
+        java.io.File dexFilePath = java.io.File.createTempFile("winapk-elements", ".dex");
+        java.nio.file.Files.write(dexFilePath.toPath(), first);
+        dalvik.system.DexClassLoader fromFile = new dalvik.system.DexClassLoader(dexFilePath.getPath(), null, null, top);
+        for (java.net.URL u : fromFile.getURLs()) new java.io.File(u.toURI()).delete();
+        Class<?> ofFile = null;
+        try {
+            ofFile = fromFile.loadClass("winapk.test.Injected");
+        } catch (ClassNotFoundException missing) {
+            // reported below
+        }
+        check("a DexClassLoader loads its class with the converted jar deleted",
+              ofFile != null && ofFile.getClassLoader() == fromFile, ofFile);
+
+        dexFilePath.delete();
 
         // Every element of a file with DEX code has a DexFile with a cookie, which SecNeo's packer reads
         // through JNI with no null check; a file without (a resource-only split) has none.
