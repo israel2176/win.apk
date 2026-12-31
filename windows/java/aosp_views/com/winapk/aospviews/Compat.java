@@ -147,11 +147,7 @@ public final class Compat {
      *  Application, the one context an app process has here. An AIDL Stub's default constructor
      *  hands it to PermissionEnforcer.fromContext; the in-process services use LocalEnforcer. */
     public static Context systemContext(android.app.ActivityThread thread) {
-        try {  // Win.apk's Application.macapk_get (this jar compiles against android-all's Application)
-            return (Context) android.app.Application.class.getMethod("macapk_get").invoke(null);
-        } catch (ReflectiveOperationException e) {
-            return null;
-        }
+        return com.winapk.aospres.Compat.systemContext(thread);  // the one answer, aosp-resources.jar's
     }
 
     // ---- android.content.Context (hidden; ContextImpl's answers for an app's context) ----
