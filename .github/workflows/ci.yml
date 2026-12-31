@@ -230,14 +230,30 @@ jobs:
     needs: changes
     if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - name: Every environment variable read is in windows/README.md's table
         run: python3 windows/scripts/env_table_check.py
       - name: Install nasm, ninja and clang's sanitizer runtime
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ninja-build clang libclang-rt-18-dev zlib1g-dev
+      - name: Build
+        run: |
+          cmake -S windows/test/soft_codecs -B "$RUNNER_TEMP/codecs" -G Ninja -DCMAKE_BUILD_TYPE=Release -DWINAPK_SANITIZE=ON
+          cmake --build "$RUNNER_TEMP/codecs"
+      - name: Run winapk-soft-codecs-test
+        run: '"$RUNNER_TEMP/codecs/winapk-soft-codecs-test" windows/test/video'
+      - name: Build the NDK muxer test (clang, for its System V functions)
+        run: |
+          CC=clang CXX=clang++ cmake -S windows/test/soft_codecs -B "$RUNNER_TEMP/muxer" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DWINAPK_SANITIZE=ON
+          cmake --build "$RUNNER_TEMP/muxer" --target winapk-ndk-muxer-test
+      - name: Run winapk-ndk-muxer-test
+        run: '"$RUNNER_TEMP/muxer/winapk-ndk-muxer-test" windows/test/video "$RUNNER_TEMP"'
       - name: The Windows-free unit tests under ASan and UBSan, and the app file parser's fuzzer
+        # After the codecs' tests, and whether they passed: what the fuzzer finds in a run (a parser's fault,
+        # seldom the change's) must not cost the run those, nor they it.
+        if: ${{ !cancelled() }}
         run: windows/test/sanitize/run.sh "$RUNNER_TEMP/sanitize" 60
       - uses: actions/upload-artifact@v7
         if: failure()
@@ -252,19 +268,6 @@ jobs:
             ${{ runner.temp }}/sanitize/timeout-*
             ${{ runner.temp }}/sanitize/oom-*
           if-no-files-found: ignore
-      - name: Build
-        run: |
-          cmake -S windows/test/soft_codecs -B "$RUNNER_TEMP/codecs" -G Ninja -DCMAKE_BUILD_TYPE=Release -DWINAPK_SANITIZE=ON
-          cmake --build "$RUNNER_TEMP/codecs"
-      - name: Run winapk-soft-codecs-test
-        run: '"$RUNNER_TEMP/codecs/winapk-soft-codecs-test" windows/test/video'
-      - name: Build the NDK muxer test (clang, for its System V functions)
-        run: |
-          CC=clang CXX=clang++ cmake -S windows/test/soft_codecs -B "$RUNNER_TEMP/muxer" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DWINAPK_SANITIZE=ON
-          cmake --build "$RUNNER_TEMP/muxer" --target winapk-ndk-muxer-test
-      - name: Run winapk-ndk-muxer-test
-        run: '"$RUNNER_TEMP/muxer/winapk-ndk-muxer-test" windows/test/video "$RUNNER_TEMP"'
 
   build:
     name: Build (Windows x64)
