@@ -108,13 +108,21 @@ public final class GmsTokens {
             try {
                 d.writeInterfaceToken(GmsTokenService.DESCRIPTOR);
                 if (args != null) args.write(d);
+                boolean known;
                 try {
-                    s.transact(code, d, r, 0);
+                    known = s.transact(code, d, r, 0);
                 } catch (android.os.RemoteException | RuntimeException e) {
                     // The service is gone (it exits when idle): start it and ask again.
                     synchronized (GmsTokens.class) { sService = null; }
                     GoogleAuthClient.setLastError("the Google account's token service failed: " + e);
                     continue;
+                }
+                // A request the service does not know (an older build's, still running)
+                // left no reply: that is no answer, never read as one (an empty reply
+                // would read as a licence check's LICENSED).
+                if (!known) {
+                    GoogleAuthClient.setLastError("the Google account's token service does not know this request");
+                    return none;
                 }
                 // What the service threw is its answer, not asked again (a sign-in's
                 // oauth_token works once).
