@@ -26,11 +26,16 @@
 // reach the published object and find none behind every other number, with no
 // token and with a made-up one. Prints ALL PASSED; exit code 0.
 //
+// Before either, with no JVM, it checks winapk/command_line.h: which command
+// lines are an app's child program (--exec), whose arguments the broker must
+// not read an identity from.
+//
 // jvm.dll is found on PATH or under JAVA_HOME\bin\server. Exit code: what the
 // Java main passes to System.exit (0 = every check passed).
 
 #include "host_natives.h"
 #include "java_io_open.h"
+#include "winapk/command_line.h"
 #include "winapk/guest_abi.h"
 #include "winapk/mini_bionic.h"
 #include "winapk/package_events.h"
@@ -188,6 +193,25 @@ void JNICALL Log_print(JNIEnv* env, jclass, jint, jstring tag, jstring msg) {
     std::fprintf(stderr, "[%s] %s\n", t ? t : "", m ? m : "");
     if (t) env->ReleaseStringUTFChars(tag, t);
     if (m) env->ReleaseStringUTFChars(msg, m);
+}
+
+// winapk/command_line.h: a child program's line is told by its first argument alone, however the
+// app's own arguments after the program read.
+bool command_line_checks() {
+    using winapk::command_line_argument;
+    using winapk::exec_child_command_line;
+    const std::wstring child = L"\"C:\\Win apk\\bin\\winapk-runtime.exe\" --exec --android-root \"C:\\a b\" "
+                               L"/data/local/tool --apk C:\\library\\other.apk";
+    return exec_child_command_line(child) && command_line_argument(child, 3) == L"C:\\a b" &&
+           exec_child_command_line(L"C:\\bin\\winapk-runtime.exe \t \"--exec\" x") &&
+           exec_child_command_line(L"winapk-runtime.exe --ex\"ec\" x") &&
+           !exec_child_command_line(L"\"C:\\bin\\winapk-runtime.exe\" --apk \"C:\\library\\--exec\" --data d") &&
+           !exec_child_command_line(L"\"C:\\bin --exec\\winapk-runtime.exe\" --apk a.apk --exec") &&
+           !exec_child_command_line(L"\"C:\\bin\\winapk-runtime.exe\"") && !exec_child_command_line(L"") &&
+           command_line_argument(L"rt a\\\\\"b c\" d", 1) == L"a\\b c" &&
+           command_line_argument(L"rt a\\\"b c", 1) == L"a\"b" &&
+           command_line_argument(L"rt \"a\"\"b\" c", 1) == L"a\"b" && command_line_argument(L"rt a\\b c", 2) == L"c" &&
+           command_line_argument(L"rt a", 2).empty();
 }
 
 // ---- --capabilities and its --forge ------------------------------------------------------------
@@ -366,6 +390,7 @@ int wmain(int argc, wchar_t** argv) {
     const bool capabilities = argc == 3 && std::wstring(argv[1]) == L"--capabilities";
     if (capabilities) std::swap(argv[1], argv[2]);  // the class path where the Java tests have it
     if (argc < 3) return fail("usage: winapk-binder-test <classpath> <main class> [args...]");
+    if (!command_line_checks()) return fail("winapk/command_line.h: a command line's arguments");
     HMODULE jvm = LoadLibraryW(L"jvm.dll");
     if (!jvm && !env_var(L"JAVA_HOME").empty())
         jvm = LoadLibraryW((env_var(L"JAVA_HOME") + L"\\bin\\server\\jvm.dll").c_str());

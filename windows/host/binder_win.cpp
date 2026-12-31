@@ -68,6 +68,7 @@
 
 #include "host_natives.h"
 #include "winapk/binder_wire.h"
+#include "winapk/command_line.h"
 #include "winapk/fd_transfer.h"
 
 #include <atomic>
@@ -1157,8 +1158,16 @@ std::wstring command_line_from_peb(HANDLE p, NtQueryInformationProcessFn query) 
 }
 
 // The command line Windows recorded for `pid`, when it is this user's Win.apk
-// runtime; else null. ProcessCommandLineInformation (Windows 8.1 and later),
-// else the PEB.
+// runtime started with the runtime's own arguments; else null.
+// ProcessCommandLineInformation (Windows 8.1 and later), else the PEB.
+//
+// The broker reads which app a process is from this line's --apk
+// (WinProcesses.apkArgument). A program an app runs as a child is this
+// executable too, started as --exec ... <program> <arguments>, and those
+// arguments are the app's: one that wrote "--apk <another app's file>" there
+// would be taken for that app. Such a line says nothing of the runtime's, so
+// it is not given out. (On Android the child has its parent's uid; here it has
+// none on record, as before, and its calls arrive as NOBODY's.)
 jstring JNICALL Proc_commandLine(JNIEnv* env, jclass, jint pid) {
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE,
                            static_cast<DWORD>(pid));
@@ -1182,7 +1191,7 @@ jstring JNICALL Proc_commandLine(JNIEnv* env, jclass, jint pid) {
         if (line.empty()) line = command_line_from_peb(p, query);
     }
     CloseHandle(p);
-    if (line.empty()) return nullptr;
+    if (line.empty() || winapk::exec_child_command_line(line)) return nullptr;
     return env->NewString(reinterpret_cast<const jchar*>(line.data()), static_cast<jsize>(line.size()));
 }
 
