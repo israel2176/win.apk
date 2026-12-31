@@ -14,6 +14,8 @@
 // check that dlsym reads the symbol tables as the constructors left them. And an arm64
 // library of an x86_64 app gets the arm64 copy of a dependency whose x86_64
 // copy is loaded (test/guest/mixed_guest.c, in arm64/ under the directory).
+// Damaged copies of the libraries are mapped, not run: refused or read, never
+// a crash.
 //
 // Exit code: the number of failed checks.
 
@@ -26,9 +28,11 @@
 #include "winapk/protector_compat.h"
 #include "winapk/process_image.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 
 #include <fcntl.h>
@@ -435,6 +439,98 @@ void test_dlopen_ext(winapk::GuestLinker& linker, const char* dir) {
     if (apk_fd >= 0) _close(apk_fd);
 }
 
+bool write_whole(const std::string& path, const std::string& bytes) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    return std::fclose(f) == 0 && ok;
+}
+
+// Damaged files: copies of a library cut short, and copies with bytes changed in the ELF header and
+// program headers, in the dynamic section and anywhere, are mapped and their tables read as dlsym, dladdr
+// and a TLS lookup read them. Nothing of them runs: link() is where a library's own code first does. A
+// copy missing part of its headers or segments must be refused with a message; any other must come back,
+// mapped or refused.
+void test_damaged_files(const char* dir) {
+    using namespace winapk::elf;
+    for (const char* name : {"libwinapk_link_plain.so", "libwinapk_link_packed_sysv.so", "libwinapk_link_plugin.so"}) {
+        const std::string good = read_whole(std::string(dir) + "\\" + name);
+        const std::string path = named_copy(dir, name, "libwinapk_damaged.so");
+        Ehdr eh{};
+        if (good.size() >= sizeof eh) std::memcpy(&eh, good.data(), sizeof eh);
+        const size_t headers = static_cast<size_t>(eh.e_phoff) + eh.e_phnum * sizeof(Phdr);
+        if (path.empty() || good.size() < sizeof eh || headers > good.size()) {
+            check((std::string("a copy of ") + name + " to damage").c_str(), false, path);
+            continue;
+        }
+        size_t needed = headers, dynamic = 0, dynamic_size = 0;
+        for (size_t i = 0; i < eh.e_phnum; ++i) {
+            Phdr ph;
+            std::memcpy(&ph, good.data() + eh.e_phoff + i * sizeof ph, sizeof ph);
+            if (ph.p_type == kPtLoad) needed = std::max(needed, static_cast<size_t>(ph.p_offset + ph.p_filesz));
+            if (ph.p_type != kPtDynamic) continue;
+            dynamic = static_cast<size_t>(ph.p_offset);
+            dynamic_size = static_cast<size_t>(ph.p_filesz);
+        }
+        // Maps `bytes` as the library; whether it was mapped, `why` the refusal's message.
+        auto map = [&](const std::string& bytes, std::string* why) {
+            if (!write_whole(path, bytes)) return *why = "cannot write " + path, false;
+            std::unique_ptr<winapk::ElfImage> image = winapk::ElfImage::map(std::filesystem::u8path(path), why);
+            if (!image) return false;
+            const char* symbol = nullptr;
+            void* start = nullptr;
+            uint64_t offset = 0;
+            for (const char* export_name : {"link_plain_strlen", "link_packed_secret", "link_plugin_square", "", "x"}) {
+                image->dlsym(export_name);
+                image->tls_symbol(export_name, &offset);
+            }
+            image->symbol_at(static_cast<const char*>(image->base()) + image->mapped_size() / 2, &symbol, &start);
+            return true;
+        };
+        std::string why;
+        check((std::string(name) + " maps as it is").c_str(), map(good, &why), why);
+
+        bool refused = true;
+        std::string detail;
+        for (size_t cut = 0; cut < good.size(); cut += good.size() / 300 + 1) {
+            why.clear();
+            const bool mapped = map(good.substr(0, cut), &why);
+            if (cut < needed && (mapped || why.empty())) {
+                refused = false;
+                detail = "cut at " + std::to_string(cut) + (mapped ? ": mapped" : ": no message");
+            }
+        }
+        check("... cut short of its headers or segments it is refused, and read without a crash at any length",
+              refused, detail);
+
+        const struct {
+            const char* what;
+            size_t at, size;
+        } regions[] = {{"header and program headers", 0, headers},
+                       {"dynamic section", dynamic, dynamic_size},
+                       {"whole file", 0, good.size()}};
+        uint32_t seed = 12345;
+        for (const auto& region : regions) {
+            if (region.size == 0 || region.at + region.size > good.size()) {
+                check((std::string("... its ") + region.what + " is in the file").c_str(), false);
+                continue;
+            }
+            int mapped = 0;
+            for (int round = 0; round < 500; ++round) {
+                std::string bytes = good;
+                for (int k = 0; k < 3; ++k) {
+                    seed = seed * 1103515245u + 12345u;
+                    bytes[region.at + (seed >> 8) % region.size] ^= static_cast<char>(seed >> 24);
+                }
+                if (map(bytes, &why)) ++mapped;  // must return, whatever it finds
+            }
+            check((std::string("... 500 copies with bytes changed in its ") + region.what + ": no crash").c_str(), true,
+                  std::to_string(mapped) + " mapped");
+        }
+        DeleteFileW(std::filesystem::u8path(path).wstring().c_str());
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc >= 3 && std::strcmp(argv[1], "--exit-child") == 0) return exit_child(std::strcmp(argv[2], "crt") == 0);
     if (argc < 2) {
@@ -754,6 +850,7 @@ int main(int argc, char** argv) {
     winapk::set_android_root("");
 
     test_dlopen_ext(linker, argv[1]);
+    test_damaged_files(argv[1]);
 
     std::printf("\n%s: %d failure(s)\n", g_failures ? "FAILED" : "OK", g_failures);
     return g_failures;

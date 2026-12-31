@@ -171,6 +171,12 @@ private:
     void run_finalizers();
 
     bool in_image(uint64_t vaddr, size_t len) const;
+    // The dynamic symbol `index`, or nullptr when the table does not reach that far inside the
+    // image; the string at `offset` of DT_STRTAB, or nullptr when none ends inside the table.
+    // What a relocation or a hash table names comes from the file, or from what the library's
+    // own code wrote over it.
+    const elf::Sym* symbol(uint64_t index) const;
+    const char* string_at(uint64_t offset) const;
     template <typename T> T* at(uint64_t vaddr) const {
         return reinterpret_cast<T*>(bias_ + vaddr);
     }
