@@ -1824,13 +1824,15 @@ int signal_send_process(int sig, const SignalInfo* info, uint32_t first) {
         return 0;
     }
     if (tid != GetCurrentThreadId() && tid != waiting) {
-        // Ignored, or the end of the process: no thread has to take it for that.
+        // Ignored, or the end of the process: no thread has to take it for that. A timer's signal is
+        // taken all the same: left outstanding, the timer would send none again, not even to a handler
+        // set later (default_action returns for the signals whose default is to ignore: SIGWINCH, SIGURG).
         const auto h = reinterpret_cast<uintptr_t>(read_action(sig).handler);
-        if (h == kSigIgn) {
+        if (h == kSigIgn || h == kSigDfl) {
+            if (h == kSigDfl) default_action(sig);
             if (info && info->code == kSiTimer) timer_signal_taken(info->timer);
             return 0;
         }
-        if (h == kSigDfl) return default_action(sig), 0;
     }
     return signal_send(tid, sig, info);
 }

@@ -2404,6 +2404,21 @@ static void test_timers(void) {
     check("expiries of a blocked signal are its overrun", first >= 5 && count >= 0, b);
     check("timer_delete, and the id is gone", timer_delete(timer) == 0 && timer_gettime(timer, &left) == -1 && *__errno() == 22, 0);
 
+    // A timer whose signal nobody handles and the default ignores goes on expiring: a handler set later gets it.
+    ev.signo = 28;  // SIGWINCH
+    g_timer_hits = 0;
+    ts.interval_nsec = ts.value_nsec = 10000000;
+    check("timer_create with a signal that is ignored by default",
+          timer_create(1, &ev, &timer) == 0 && timer_settime(timer, 0, &ts, 0) == 0, 0);
+    spin_until(&g_timer_hits, 1, 60);
+    sigaction(28, &act, 0);
+    spin_until(&g_timer_hits, 1, 2000);
+    snprintf(b, sizeof b, "hits %d, si_code %d", g_timer_hits, g_timer_code);
+    check("its expiries reach a handler set after the first ones were ignored", g_timer_hits >= 1 && g_timer_code == -2, b);
+    timer_delete(timer);
+    sigaction(28, &dfl, 0);
+    ev.signo = 10;
+
     ev.notify = 2;  // SIGEV_THREAD
     ev.u.thread.function = on_timer_call;
     ev.u.thread.attributes = 0;
