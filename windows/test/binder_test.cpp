@@ -11,12 +11,20 @@
 //
 //   winapk-binder-test <classpath> <main class> [args...]
 //   winapk-binder-test --notify <name> <op> <package> <apk> <data removed 0|1> <server image>
+//   winapk-binder-test --capabilities <classpath>
 //
 // --notify is the launcher's call to the system broker at an install's commit
 // (winapk/package_events.h, the very code Win.apk.exe runs), with no JVM: the
 // Java test runs a copy of this program named Win.apk.exe above a bin\ folder
 // to be the launcher, and this program from elsewhere to be anyone else. Exit
 // code 0 told, 1 refused, 2 no broker, 3 failed.
+//
+// --capabilities checks that a binder's number is no reference to it
+// (host/binder_win.cpp, CAPABILITIES): it publishes one Binder by name, exports
+// a second one no other process is ever sent, and starts this program again as
+// --forge, a trusted peer with no JVM that writes its own frames. That one must
+// reach the published object and find none behind every other number, with no
+// token and with a made-up one. Prints ALL PASSED; exit code 0.
 //
 // jvm.dll is found on PATH or under JAVA_HOME\bin\server. Exit code: what the
 // Java main passes to System.exit (0 = every check passed).
@@ -27,8 +35,11 @@
 #include "winapk/mini_bionic.h"
 #include "winapk/package_events.h"
 
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -179,6 +190,133 @@ void JNICALL Log_print(JNIEnv* env, jclass, jint, jstring tag, jstring msg) {
     if (m) env->ReleaseStringUTFChars(msg, m);
 }
 
+// ---- --capabilities and its --forge ------------------------------------------------------------
+
+constexpr uint32_t kInterfaceTransaction = 0x5f4e5446;  // IBinder.INTERFACE_TRANSACTION: every Binder answers it
+constexpr int32_t kDeadObject = -32;                    // AOSP's DEAD_OBJECT
+
+// One transaction on `target` over `pipe` in a frame of our own, with `token` when it is not 0
+// (winapk/binder_wire.h); the reply's status in *status. False when the pipe gave no reply.
+bool forged_call(HANDLE pipe, uint32_t target, uint64_t token, int32_t* status) {
+    namespace wb = winapk::binder;
+    wb::Head req{};
+    req.magic = wb::kMagic;
+    req.type = wb::kTransact;
+    req.code = kInterfaceTransaction;
+    req.target = target;
+    std::vector<uint8_t> frame(sizeof(uint32_t) + sizeof req + (token ? sizeof token : 0));
+    const uint32_t len = static_cast<uint32_t>(frame.size() - sizeof(uint32_t));
+    std::memcpy(frame.data(), &len, sizeof len);
+    std::memcpy(frame.data() + sizeof len, &req, sizeof req);
+    if (token) std::memcpy(frame.data() + sizeof len + sizeof req, &token, sizeof token);
+    const ULONGLONG deadline = GetTickCount64() + 20000;
+    uint32_t got = 0;
+    if (!winapk::package_events::detail::io(pipe, true, frame.data(), frame.size(), deadline) ||
+        !winapk::package_events::detail::io(pipe, false, &got, sizeof got, deadline) || got < sizeof(wb::Head) ||
+        got > wb::kMaxFrame)
+        return false;
+    std::vector<uint8_t> in(got);
+    if (!winapk::package_events::detail::io(pipe, false, in.data(), in.size(), deadline)) return false;
+    wb::Head head{};
+    std::memcpy(&head, in.data(), sizeof head);
+    if (head.magic != wb::kMagic || head.type != wb::kReply) return false;
+    *status = head.status;
+    return true;
+}
+
+// --forge <published name> <hidden number>: what a runtime of this user that was handed nothing can
+// reach of the process that published `name`. Exit code 0 when that is the published object alone.
+int forge_main(const std::wstring& name, uint32_t hidden) {
+    namespace pe = winapk::package_events;
+    const std::wstring self = winapk::binder::process_image(GetCurrentProcess());
+    const ULONGLONG deadline = GetTickCount64() + 20000;
+    DWORD server = 0;
+    bool missing = false;
+    HANDLE pub = pe::detail::open_pipe(winapk::binder::pipe_prefix() + name, self, &server, &missing);
+    if (pub == INVALID_HANDLE_VALUE) return fail("forge: the published name is not served");
+    winapk::binder::Head head{};
+    std::vector<uint8_t> data;
+    std::wstring endpoint;
+    uint32_t root = 0;
+    const bool rooted = pe::detail::exchange(pub, winapk::binder::kGetRoot, 0, 0, {}, deadline, &head, &data,
+                                             &endpoint, &root) && head.type == winapk::binder::kRoot;
+    CloseHandle(pub);
+    if (!rooted || endpoint.empty()) return fail("forge: no published object");
+    HANDLE ep = pe::detail::open_pipe(endpoint, self, &server, &missing);
+    if (ep == INVALID_HANDLE_VALUE) return fail("forge: the endpoint refused a trusted peer");
+    int failures = 0;
+    auto check = [&](const char* what, bool ok) {
+        std::printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
+        if (!ok) ++failures;
+    };
+    int32_t status = 1;
+    check("the published object answers a caller that only looked its name up",
+          forged_call(ep, root, 0, &status) && status == 0);
+    status = 1;
+    check("a binder never sent out is no object by its number alone",
+          forged_call(ep, hidden, 0, &status) && status == kDeadObject);
+    status = 1;
+    check("nor with a made-up token",
+          forged_call(ep, hidden, 0x0123456789abcdefull, &status) && status == kDeadObject);
+    // Every number near the ones in use, as a process that guesses would try them.
+    bool none = true;
+    for (uint32_t n = 0; n < hidden + 16; ++n) {
+        if (n == root) continue;
+        status = 1;
+        none = none && forged_call(ep, n, 0, &status) && status == kDeadObject;
+    }
+    check("no number but the published one reaches anything", none);
+    status = 1;
+    check("and the connection still serves the published object", forged_call(ep, root, 0, &status) && status == 0);
+    CloseHandle(ep);
+    std::fflush(stdout);
+    return failures == 0 ? 0 : 1;
+}
+
+// --capabilities, in the JVM: the two Binders, then --forge against them.
+int capabilities_main(JNIEnv* env, const std::wstring& exe) {
+    jclass transport = env->FindClass("android/os/MacApkBinderTransport");
+    jclass binder = env->FindClass("android/os/Binder");
+    jmethodID make = binder ? env->GetMethodID(binder, "<init>", "()V") : nullptr;
+    jmethodID publish = transport ? env->GetStaticMethodID(transport, "publish",
+                                                           "(Ljava/lang/String;Landroid/os/IBinder;)V") : nullptr;
+    // What writing a Binder into a parcel for another process does (private; JNI may call it).
+    jmethodID export_local = transport ? env->GetStaticMethodID(transport, "exportLocal", "(Landroid/os/Binder;)I")
+                                       : nullptr;
+    if (!make || !publish || !export_local) {
+        env->ExceptionDescribe();
+        return fail("capabilities: the transport's methods");
+    }
+    const std::wstring name = L"winapk-test-capabilities-" + std::to_wstring(GetCurrentProcessId());
+    jobject published = env->NewObject(binder, make);
+    env->CallStaticVoidMethod(transport, publish,
+                              env->NewString(reinterpret_cast<const jchar*>(name.data()),
+                                             static_cast<jsize>(name.size())), published);
+    jobject hidden = env->ExceptionCheck() ? nullptr : env->NewObject(binder, make);
+    const jint number = hidden ? env->CallStaticIntMethod(transport, export_local, hidden) : 0;
+    if (env->ExceptionCheck() || number <= 0) {
+        env->ExceptionDescribe();
+        return fail("capabilities: publishing and exporting the Binders");
+    }
+    std::printf("Binder references are capabilities (winapk-binder-test --forge)\n");
+    std::fflush(stdout);
+    std::wstring cmd = L"\"" + exe + L"\" --forge " + name + L" " + std::to_wstring(number);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+        return fail("capabilities: starting --forge");
+    DWORD code = 1;
+    if (WaitForSingleObject(pi.hProcess, 120000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    std::printf(code == 0 ? "ALL PASSED\n" : "FAILED\n");
+    std::fflush(stdout);
+    // The endpoint's threads serve for the life of the process: leave as System.exit does.
+    ExitProcess(code == 0 ? 0 : 1);
+}
+
 const winapk::host::HostMethod kOs[] = {
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeOs", "fdForHandle", "(J)I", Os_fdForHandle),
     WINAPK_HOST_NATIVE("com.macapk.loader.NativeOs", "handleForFd", "(I)J", Os_handleForFd),
@@ -223,6 +361,10 @@ int wmain(int argc, wchar_t** argv) {
                                               _wtoi(argv[6]) != 0, argv[7], argv[2]);
         return told == pe::Told::kDone ? 0 : told == pe::Told::kRefused ? 1 : told == pe::Told::kNoBroker ? 2 : 3;
     }
+    if (argc == 4 && std::wstring(argv[1]) == L"--forge")
+        return forge_main(argv[2], static_cast<uint32_t>(_wtoi(argv[3])));
+    const bool capabilities = argc == 3 && std::wstring(argv[1]) == L"--capabilities";
+    if (capabilities) std::swap(argv[1], argv[2]);  // the class path where the Java tests have it
     if (argc < 3) return fail("usage: winapk-binder-test <classpath> <main class> [args...]");
     HMODULE jvm = LoadLibraryW(L"jvm.dll");
     if (!jvm && !env_var(L"JAVA_HOME").empty())
@@ -267,6 +409,8 @@ int wmain(int argc, wchar_t** argv) {
         return fail("binding the natives");
     // java.io's opens as winapk-runtime binds them (FileShareDeleteTest).
     if (!winapk::host::java_io_open_init(env)) return fail("binding java.io's opens");
+
+    if (capabilities) return capabilities_main(env, winapk::binder::process_image(GetCurrentProcess()));
 
     std::string main_class = utf8(argv[2]);
     for (char& c : main_class)
