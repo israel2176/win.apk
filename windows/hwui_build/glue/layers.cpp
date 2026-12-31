@@ -406,14 +406,25 @@ struct HostLayer {
     std::vector<uint32_t> px;
     int w = 0, h = 0;
     bool dirty = false;
-    GLuint tex = 0;  // render thread
+    GLuint tex = 0;  // made and drawn by the render thread
     int shared = 0;  // a Shared's id: its frame, of w x h px, in place of px
 };
 std::mutex g_host_lock;
 HostLayer g_host_below, g_host_above;
 std::map<int, HostLayer> g_surfaces;  // the SurfaceViews' frames, by key
 std::vector<WinApkHwuiPlace> g_surface_places;
-std::vector<GLuint> g_surface_textures;  // of dropped surfaces, for the render thread to delete
+std::vector<GLuint> g_surface_textures;  // of dropped surfaces and frames, for the render thread to delete
+
+// A host layer that shows no pixels of its own any more (cleared, or its frames now come shared from the GPU)
+// keeps none: a full frame in memory and another in a texture, for as long as the app ran, was what a
+// game that went on to shared frames or a closed overlay left behind. While frames keep arriving the
+// buffer and the texture stay, to be filled again. g_host_lock held.
+void drop_pixels(HostLayer& l) {
+    std::vector<uint32_t>().swap(l.px);  // clear() keeps the storage
+    l.dirty = false;
+    if (l.tex) g_surface_textures.push_back(l.tex);
+    l.tex = 0;
+}
 
 // g_host_lock held.
 bool surface_shown() {
@@ -1373,7 +1384,7 @@ static void set_host_layer(HostLayer& l, const uint32_t* argb, int w, int h) {
         l.shared = 0;
         if (!argb || w <= 0 || h <= 0) {
             l.w = l.h = 0;
-            l.px.clear();
+            drop_pixels(l);
         } else {
             l.px.assign(argb, argb + static_cast<size_t>(w) * h);
             l.w = w;
@@ -1482,8 +1493,7 @@ void winapk_hwui_shared_queue(int id, int index, int w, int h, int above) {
         l.shared = id;
         l.w = s.ready_w;
         l.h = s.ready_h;
-        l.px.clear();
-        l.dirty = false;
+        drop_pixels(l);
     }
     if (RenderThread::hasInstance()) request_compose();
 }
