@@ -7,6 +7,8 @@
 //
 //   a local Binder        a HANDLE number this process exports (g_locals);
 //                         remote processes name it as (our endpoint, number)
+//                         and call it with the token it was sent out with
+//                         (CAPABILITIES, below)
 //   a BinderProxy         a HANDLE number for (another endpoint, its number),
 //                         one per remote object (g_proxy_by_ref), reference
 //                         counted as a Mach send right is (nativeReleaseSend)
@@ -36,6 +38,19 @@
 // question: which (endpoint, number) is the published object, so a looked-up
 // object is the same proxy as the one a parcel later brings.
 //
+// CAPABILITIES. On Android a process can call only a binder it was handed: the
+// kernel driver keeps each process's references, and a number means nothing
+// outside the process that holds it. Here every runtime of the user can open
+// every endpoint, and object numbers come from one counter, so the number alone
+// would let an app call an object no one gave it (another app's callback, a
+// bound service that is not exported). Each exported object therefore has a
+// random 64-bit token (g_locals), which travels with every reference to it and
+// must come back with a transaction on it and with the reference itself when a
+// parcel brings our own object home; without it the object is, to that caller,
+// one that does not exist (DEAD_OBJECT, a null binder). A process that was
+// handed a reference can pass it on, as on Android. The object published by
+// name has no token: whoever may look the name up may call it.
+//
 // SECURITY. Every pipe has a DACL for the current user and SYSTEM only, rejects
 // remote clients, and its first instance is created with
 // FILE_FLAG_FIRST_PIPE_INSTANCE, so a second process cannot take over a name
@@ -53,6 +68,7 @@
 
 #include "host_natives.h"
 #include "winapk/binder_wire.h"
+#include "winapk/command_line.h"
 #include "winapk/fd_transfer.h"
 
 #include <atomic>
@@ -62,8 +78,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -161,12 +177,14 @@ struct WireObject {
     int32_t kind = kKindNull;
     std::wstring endpoint;
     uint32_t id = 0;
+    uint64_t token = 0;  // a binder's (CAPABILITIES); 0 for the one published by name
     uint64_t handle = 0;
     std::string fd;  // a descriptor's kind and state (write_fd_transfer), next to its handle
 };
 
 struct Message {
     Head head{};
+    uint64_t target_token = 0;  // a kTransact: the token of head.target
     std::vector<uint8_t> data;
     std::vector<int32_t> offsets;
     std::vector<WireObject> objects;
@@ -200,6 +218,14 @@ std::vector<uint8_t> encode(const Message& m) {
             put(b, o.handle);
             b.insert(b.end(), o.fd.begin(), o.fd.end());
         }
+    }
+    // The tokens, only when there is one: a frame without them is the frame the launcher writes and
+    // reads (package_events.h), which names nothing but the published object.
+    bool tokens = m.target_token != 0;
+    for (const WireObject& o : m.objects) tokens = tokens || o.token != 0;
+    if (tokens) {
+        put(b, m.target_token);
+        for (const WireObject& o : m.objects) put(b, o.token);
     }
     const uint32_t len = static_cast<uint32_t>(b.size() - sizeof(uint32_t));
     std::memcpy(b.data(), &len, sizeof len);
@@ -249,6 +275,10 @@ bool decode(const std::vector<uint8_t>& frame, Message* m) {
             return false;
         }
     }
+    if (r.left == 0) return true;  // no tokens (encode)
+    if (!r.get(&m->target_token)) return false;
+    for (WireObject& o : m->objects)
+        if (!r.get(&o.token)) return false;
     return r.left == 0;
 }
 
@@ -336,6 +366,7 @@ struct Endpoint {
 struct Proxy {
     std::shared_ptr<Endpoint> ep;
     uint32_t id = 0;
+    uint64_t token = 0;
     int refs = 0;
     bool want_death = false;
 };
@@ -343,8 +374,10 @@ struct Proxy {
 std::mutex g_lock;
 std::map<std::wstring, std::shared_ptr<Endpoint>> g_endpoints;
 std::map<int32_t, Proxy> g_proxies;
-std::map<std::pair<std::wstring, uint32_t>, int32_t> g_proxy_by_ref;
-std::set<int32_t> g_locals;
+// By (endpoint, number, token): a reference with another token is another proxy, one that reaches
+// nothing, so a process that sends us a made-up reference cannot spoil the proxy we hold of the object.
+std::map<std::tuple<std::wstring, uint32_t, uint64_t>, int32_t> g_proxy_by_ref;
+std::map<int32_t, uint64_t> g_locals;  // our objects' numbers, each with its token (CAPABILITIES)
 std::atomic<int32_t> g_next{1};
 std::wstring g_self;  // this process's endpoint, once serving
 std::atomic<int> g_thread_number{0};
@@ -383,12 +416,17 @@ std::vector<int32_t> from_java(JNIEnv* env, jintArray a) {
 // An incoming binder reference, as the int MacApkBinderTransport knows it:
 // our own number for one of our objects, else the proxy handle for (endpoint,
 // id), created or given one more reference (the Java side releases a
-// duplicate it already has, as with a Mach send right).
+// duplicate it already has, as with a Mach send right). One of our objects
+// named without its token is a reference the sender was never given: no
+// binder (0), or a caller could hand us our own object as if it held it.
 int32_t incoming_binder(const WireObject& o) {
     if (o.endpoint.empty()) return 0;
     std::lock_guard<std::mutex> hold(g_lock);
-    if (o.endpoint == g_self) return static_cast<int32_t>(o.id);
-    auto key = std::make_pair(o.endpoint, o.id);
+    if (o.endpoint == g_self) {
+        auto local = g_locals.find(static_cast<int32_t>(o.id));
+        return local != g_locals.end() && local->second == o.token ? local->first : 0;
+    }
+    auto key = std::make_tuple(o.endpoint, o.id, o.token);
     auto it = g_proxy_by_ref.find(key);
     if (it != g_proxy_by_ref.end()) {
         ++g_proxies[it->second].refs;
@@ -403,6 +441,7 @@ int32_t incoming_binder(const WireObject& o) {
     Proxy p;
     p.ep = e;
     p.id = o.id;
+    p.token = o.token;
     p.refs = 1;
     g_proxies[h] = p;
     g_proxy_by_ref[key] = h;
@@ -442,14 +481,17 @@ bool outgoing_objects(const std::vector<int32_t>& ports, const std::vector<int32
                 o.kind = kKindNull;
             } else {
                 std::lock_guard<std::mutex> hold(g_lock);
-                if (g_locals.count(ports[i])) {
+                auto local = g_locals.find(ports[i]);
+                if (local != g_locals.end()) {
                     o.endpoint = g_self;
                     o.id = static_cast<uint32_t>(ports[i]);
+                    o.token = local->second;
                 } else {
                     auto it = g_proxies.find(ports[i]);
                     if (it == g_proxies.end()) return false;
                     o.endpoint = it->second.ep->name;
                     o.id = it->second.id;
+                    o.token = it->second.token;
                 }
             }
         } else if (o.kind == kKindPfd || o.kind == kKindFd) {
@@ -477,6 +519,13 @@ bool outgoing_objects(const std::vector<int32_t>& ports, const std::vector<int32
 // Closes, in `target`, handles we duplicated into it for a message it never got.
 void recall(HANDLE target, const std::vector<HANDLE>& sent) {
     for (HANDLE h : sent) DuplicateHandle(target, h, nullptr, nullptr, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
+}
+
+// Whether a transaction on our object `target` came with its token (CAPABILITIES).
+bool holds_reference(uint32_t target, uint64_t token) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    auto it = g_locals.find(static_cast<int32_t>(target));
+    return it != g_locals.end() && it->second == token;
 }
 
 DWORD WINAPI serve_connection(void* param) {
@@ -519,6 +568,20 @@ DWORD WINAPI serve_connection(void* param) {
             continue;
         }
         if (in.head.type != kTransact || args->root > 0) break;
+        if (!holds_reference(in.head.target, in.target_token)) {
+            // An object this caller was never handed: to it there is none, as a handle the binder
+            // driver does not know is none. Nothing of the message reaches Java; the descriptors it
+            // brought are already ours, and are closed.
+            for (const WireObject& o : in.objects)
+                if ((o.kind == kKindPfd || o.kind == kKindFd) && o.handle)
+                    CloseHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(o.handle)));
+            if (in.head.flags & kFlagOneway) continue;
+            Message none;
+            none.head.type = kReply;
+            none.head.status = kDeadObject;
+            if (!write_sync(pipe, encode(none))) break;
+            continue;
+        }
         if (!uid_known && g_uid_for) {
             // Kept for the connection (one client process) once known; a
             // process that has not registered yet (its first call to the
@@ -787,11 +850,12 @@ void CALLBACK on_process_exit(void* param, BOOLEAN) {
     }
 }
 
-std::shared_ptr<Endpoint> proxy_endpoint(int32_t handle, uint32_t* id) {
+std::shared_ptr<Endpoint> proxy_endpoint(int32_t handle, uint32_t* id, uint64_t* token = nullptr) {
     std::lock_guard<std::mutex> hold(g_lock);
     auto it = g_proxies.find(handle);
     if (it == g_proxies.end()) return nullptr;
     if (id) *id = it->second.id;
+    if (token) *token = it->second.token;
     return it->second.ep;
 }
 
@@ -920,9 +984,21 @@ jboolean JNICALL Binder_init(JNIEnv* env, jclass cls) {
 
 jint JNICALL Binder_createPort(JNIEnv*, jclass) {
     if (!ensure_server()) return 0;
+    // The object's token (CAPABILITIES). No weaker source when the system's fails: a token that can
+    // be guessed is no token, and 0 is the published object's.
+    uint64_t token = 0;
+    for (int attempt = 0; attempt < 4 && token == 0; ++attempt) {
+        if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&token), sizeof token,
+                            BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+            token = 0;
+    }
+    if (token == 0) {
+        std::fprintf(stderr, "[binder] no random token for a new binder: it is not exported\n");
+        return 0;
+    }
     const int32_t h = g_next.fetch_add(1);
     std::lock_guard<std::mutex> hold(g_lock);
-    g_locals.insert(h);
+    g_locals[h] = token;
     return h;
 }
 
@@ -936,8 +1012,9 @@ jint JNICALL Binder_checkIn(JNIEnv* env, jclass, jstring jname) {
     if (first == INVALID_HANDLE_VALUE) return -static_cast<jint>(GetLastError());
     const int32_t h = g_next.fetch_add(1);
     {
+        // No token: the name is how it is reached, by whoever may connect to it (CAPABILITIES).
         std::lock_guard<std::mutex> hold(g_lock);
-        g_locals.insert(h);
+        g_locals[h] = 0;
     }
     if (!start_listening(pipe, first, h)) return -1;
     return h;
@@ -976,13 +1053,15 @@ void JNICALL Binder_startThreads(JNIEnv*, jclass, jint) {
 jobjectArray JNICALL Binder_transact(JNIEnv* env, jclass, jint dest, jint code, jint flags, jint,
                                      jbyteArray jdata, jintArray joffs, jintArray jports, jintArray jkinds) {
     uint32_t id = 0;
-    std::shared_ptr<Endpoint> ep = proxy_endpoint(dest, &id);
+    uint64_t token = 0;
+    std::shared_ptr<Endpoint> ep = proxy_endpoint(dest, &id, &token);
     if (!ep || ep->dead) return result(env, kDeadObject, nullptr);
     Message m;
     m.head.type = kTransact;
     m.head.code = static_cast<uint32_t>(code);
     m.head.flags = static_cast<uint32_t>(flags);
     m.head.target = id;
+    m.target_token = token;
     if (jdata) {
         m.data.resize(static_cast<size_t>(env->GetArrayLength(jdata)));
         if (!m.data.empty())
@@ -1048,7 +1127,7 @@ void JNICALL Binder_releaseSend(JNIEnv*, jclass, jint port) {
     auto it = g_proxies.find(port);
     if (it == g_proxies.end()) return;  // one of our own objects: nothing to release
     if (--it->second.refs > 0) return;
-    g_proxy_by_ref.erase(std::make_pair(it->second.ep->name, it->second.id));
+    g_proxy_by_ref.erase(std::make_tuple(it->second.ep->name, it->second.id, it->second.token));
     g_proxies.erase(it);
 }
 
@@ -1079,8 +1158,16 @@ std::wstring command_line_from_peb(HANDLE p, NtQueryInformationProcessFn query) 
 }
 
 // The command line Windows recorded for `pid`, when it is this user's Win.apk
-// runtime; else null. ProcessCommandLineInformation (Windows 8.1 and later),
-// else the PEB.
+// runtime started with the runtime's own arguments; else null.
+// ProcessCommandLineInformation (Windows 8.1 and later), else the PEB.
+//
+// The broker reads which app a process is from this line's --apk
+// (WinProcesses.apkArgument). A program an app runs as a child is this
+// executable too, started as --exec ... <program> <arguments>, and those
+// arguments are the app's: one that wrote "--apk <another app's file>" there
+// would be taken for that app. Such a line says nothing of the runtime's, so
+// it is not given out. (On Android the child has its parent's uid; here it has
+// none on record, as before, and its calls arrive as NOBODY's.)
 jstring JNICALL Proc_commandLine(JNIEnv* env, jclass, jint pid) {
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE,
                            static_cast<DWORD>(pid));
@@ -1104,7 +1191,7 @@ jstring JNICALL Proc_commandLine(JNIEnv* env, jclass, jint pid) {
         if (line.empty()) line = command_line_from_peb(p, query);
     }
     CloseHandle(p);
-    if (line.empty()) return nullptr;
+    if (line.empty() || winapk::exec_child_command_line(line)) return nullptr;
     return env->NewString(reinterpret_cast<const jchar*>(line.data()), static_cast<jsize>(line.size()));
 }
 

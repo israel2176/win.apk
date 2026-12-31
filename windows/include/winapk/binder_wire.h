@@ -5,7 +5,12 @@
 // A frame is its length (uint32, not counting itself), a Head, data_len bytes of parcel data, n_off int32
 // offsets, then n_obj objects: an int32 kind and, for a binder, its number (uint32) and the endpoint's pipe
 // name (uint32 length in UTF-16 units, then the units); for a file descriptor, the handle (uint64) already
-// duplicated into the receiver, then its kind and state (winapk/fd_transfer.h, write_fd_transfer). A process serves \\.\pipe\winapk-<user SID>-s<session>-b-<pid>-<random>; a published
+// duplicated into the receiver, then its kind and state (winapk/fd_transfer.h, write_fd_transfer). Then, only
+// when one of them is not 0, the tokens (uint64 each): the target's, for a kTransact, and one per object, 0 for
+// what is not a binder. A token is what makes a binder's number a reference: the random number its process
+// gave it when it first sent it out, which a transaction on it must bring back (binder_win.cpp, CAPABILITIES).
+// The object published by name has none, so a frame that names only that one has no tokens at all: the
+// launcher's (package_events.h). A process serves \\.\pipe\winapk-<user SID>-s<session>-b-<pid>-<random>; a published
 // name (the broker's) is \\.\pipe\winapk-<user SID>-s<session>-<name> and answers kGetRoot only.
 
 #pragma once
