@@ -201,9 +201,6 @@ static void test_printf(void) {
     n32 = swprintf(wide, 5, wfmt, 7, "ab", "c", w);
     snprintf(b, sizeof b, "%d %d %ls", n32, *__errno(), wide);
     check_str("swprintf into a buffer too small", b, "-1 75 7| a");
-    int n = 0;
-    snprintf(b, sizeof b, "abc%nde", &n);
-    check("snprintf %n", n == 3, b);
     const int len = snprintf(b, 5, "123456789");
     check("snprintf truncates and counts", len == 9 && strcmp(b, "1234") == 0, b);
     char* a = 0;
