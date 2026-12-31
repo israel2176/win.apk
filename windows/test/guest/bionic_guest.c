@@ -3161,6 +3161,12 @@ static void test_inotify(const char* dir) {
     rmdir(sub);
     e = next_event(fd, 0x200);
     check("inotify: a deleted one too", e && (e->mask & 0x40000000) && !strcmp(e->name, "sub"), 0);
+    mkdir(sub, 0700);
+    const int own = inotify_add_watch(fd, sub, 0x400);
+    rmdir(sub);
+    e = next_event(fd, 0x400);
+    check("inotify: a watched directory deleted is IN_DELETE_SELF, and its watch ends",
+          own > wd && e && e->wd == own && (e = next_event(fd, 0x8000)) && e->wd == own, 0);
     check("inotify: inotify_rm_watch", inotify_rm_watch(fd, wd) == 0 && (e = next_event(fd, 0x8000)) && e->wd == wd, 0);
     inotify_add_watch(fd, folder, 0x100);
     check("inotify: close with a watch on", close(fd) == 0, 0);
