@@ -307,6 +307,24 @@ final class ActiveServices {
         if (type == ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST) type = r.info.getForegroundServiceType();
         r.foregroundId = id;
         r.foregroundType = id != 0 ? type : 0;
+        foregroundChanged();
+    }
+
+    /** Whether a service of the process is in the foreground, which keeps the process at
+     *  PROCESS_STATE_FOREGROUND_SERVICE with no activity on show. Read by the task's thread with no
+     *  lock (a bind waits for the app under this one). */
+    boolean hasForeground() { return foreground; }
+
+    private volatile boolean foreground;
+
+    /** The last foreground service ended: the process's state falls, and Tasks.trimUiHidden is
+     *  due what a hidden UI was owed (OomAdjuster's update after ServiceRecord.isForeground changes). */
+    private void foregroundChanged() {
+        boolean any = false;
+        for (ServiceRecord s : byToken.values()) if (s.foregroundId != 0) any = true;
+        boolean was = foreground;
+        foreground = any;
+        if (was && !any) app.tasks.handler.post(app.tasks::trimUiHidden);
     }
 
     synchronized int getForegroundServiceType(IBinder token) {
@@ -502,6 +520,10 @@ final class ActiveServices {
         for (IntentBinding b : r.bindings.values()) if (!b.connections.isEmpty()) keep = true;
         r.created = false;
         r.lastStartId = 0;
+        // bringDownServiceLocked: a service that goes is no longer in the foreground.
+        r.foregroundId = 0;
+        r.foregroundType = 0;
+        foregroundChanged();
         for (IntentBinding b : r.bindings.values()) {
             b.requested = false;
             b.received = false;
