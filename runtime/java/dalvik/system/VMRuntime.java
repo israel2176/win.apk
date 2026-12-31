@@ -204,7 +204,8 @@ public final class VMRuntime {
 
     // Native memory that Java objects keep alive (a Bitmap's pixels), as ART's heap counts
     // it (Heap::RegisterNativeAllocation, Heap::CheckGCForNative): the bytes registered and
-    // not yet freed, and what they were at the last collection asked for on their account.
+    // not yet freed, and the fewest they have been since the last collection asked for on
+    // their account.
     // HotSpot collects by the Java heap alone, where a dropped Bitmap is a few dozen bytes
     // however large its pixels, so without this they were freed only when the Java heap
     // happened to fill.
@@ -230,20 +231,32 @@ public final class VMRuntime {
     public void registerNativeAllocation(long bytes) {
         if (bytes <= 0) return;
         long now = nativeBytes.addAndGet(bytes);
-        if (now - nativeBytesAtLastGc > nativeAllocationGcWatermark()
-                && nativeGcRequested.compareAndSet(false, true)) {
-            Thread t = new Thread(() -> {
-                try {
-                    System.gc();
-                } finally {
-                    // What the collection found unreachable is freed by the cleaners after
-                    // it, and counts against the next watermark as it goes.
-                    nativeBytesAtLastGc = nativeBytes.get();
-                    nativeGcRequested.set(false);
-                }
-            }, "HeapTaskDaemon");
-            t.setDaemon(true);
-            t.start();
+        long old = nativeBytesAtLastGc;
+        if (now < old) {
+            // What the last collection found unreachable is freed by the cleaners after it:
+            // the count to grow from is the smallest seen since, as ART's
+            // old_native_bytes_allocated_ (Heap::NativeMemoryOverTarget; a lost update between
+            // two threads is as harmless here as there). Left at the count the collection
+            // ended with, each collection would wait for one more watermark than the last.
+            nativeBytesAtLastGc = now;
+            return;
+        }
+        if (now - old > nativeAllocationGcWatermark() && nativeGcRequested.compareAndSet(false, true)) {
+            try {
+                Thread t = new Thread(() -> {
+                    try {
+                        System.gc();
+                    } finally {
+                        nativeBytesAtLastGc = nativeBytes.get();
+                        nativeGcRequested.set(false);
+                    }
+                }, "HeapTaskDaemon");
+                t.setDaemon(true);
+                t.start();
+            } catch (Throwable e) {
+                // No thread to be had: the allocation is not the one to fail, and the next asks again.
+                nativeGcRequested.set(false);
+            }
         }
     }
 

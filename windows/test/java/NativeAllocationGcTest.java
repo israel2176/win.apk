@@ -56,6 +56,19 @@ public class NativeAllocationGcTest {
         long asked = collections() - before;
         check("one request at a time, not one per allocation", asked < 16, asked + " collections");
 
+        // The same for as long as it goes on: each collection counts from what the one before
+        // left, so what is held unfreed stays near one watermark (6 of these at a 128 MB heap)
+        // however many came before.
+        final int freedBefore = freed.get();
+        int peak = 0;
+        for (int i = 0; i < 600; i++) {
+            large.registerNativeAllocation(new Object(), i + 1);
+            peak = Math.max(peak, i + 1 - (freed.get() - freedBefore));
+            Thread.sleep(2);
+        }
+        check("what dropped allocations hold does not grow from one collection to the next", peak < 40,
+            peak + " allocations of 8 MB unfreed at once");
+
         // An allocation freed by hand is counted back once, and its free function runs once.
         freed.set(0);
         Object held = new Object();
