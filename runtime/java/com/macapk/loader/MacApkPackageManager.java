@@ -4844,6 +4844,19 @@ public final class MacApkPackageManager extends PackageManager {
         // apart relies on it: Play services' Chimera writes its module config in
         // device-protected storage and then deletes the credential-protected
         // copy, which was the file just written while both were one directory.
+        //
+        // No migration from the one-directory days (up to v1.1.0, where this was
+        // `deviceProtectedDataDir = ddir`): what an app wrote there through a
+        // device-protected context lies in shared_prefs/, databases/ and files/
+        // beside what it wrote through its default one, under the names it
+        // chose, and nothing on disk says which context a file came from. Moving
+        // by guess would take credential-protected files away from the context
+        // that reads them, so nothing is moved: after the update an app's
+        // device-protected storage starts empty, as after "Clear storage" of
+        // that half alone, and the old files stay where the default context
+        // finds them. An app that moves its files itself, Android's way
+        // (moveSharedPreferencesFrom / moveDatabaseFrom from its
+        // credential-protected context), gets them: the source is that directory.
         info.credentialProtectedDataDir = ddir;
         info.deviceProtectedDataDir     = ddir != null && ddir.startsWith("/data/user/0/")
             ? "/data/user_de/0/" + ddir.substring("/data/user/0/".length()) : ddir;

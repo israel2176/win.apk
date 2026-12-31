@@ -31,8 +31,8 @@ public final class NativeApkAssets {
 
     // The port's tables are Java objects that take a second to build for the framework's 16 MB
     // table, so each file is loaded once per process and kept, as the zygote keeps the
-    // framework's: ApkAssets.nativeDestroy frees nothing (Robolectric's ApkAssetsCache does the
-    // same).
+    // framework's: ApkAssets.nativeDestroy frees none of these (Robolectric's ApkAssetsCache does
+    // the same).
     private static final Map<String, Long> LOADED = new HashMap<>();
 
     public static long nativeLoad(int format, String path, int flags, AssetsProvider provider) throws IOException {
@@ -74,45 +74,108 @@ public final class NativeApkAssets {
         return loadFd(format, fd, name, offset, length, flags);
     }
 
+    // The tables loaded from a descriptor, each with the copy of its APK (null for a bare table):
+    // they are one caller's own, so unlike LOADED's they end with their ApkAssets (nativeDestroy).
+    private static final Map<Long, java.io.File> FD_LOADED = new HashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong FD_COPY_SEQ =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static java.io.File fdCopyDir;  // under FD_LOADED's lock
+
+    /** Where the copies of descriptors' APKs are kept while loaded: the runtime's own cache
+     *  (<data>\cache\apk-assets), not the app's cache directory, where a device has no such file.
+     *  Each is named after its process; at a process's first use the copies of processes that no
+     *  longer run are deleted (one that ended without closing its ApkAssets: Windows deletes no
+     *  file a ZipFile still has open, so File.deleteOnExit never removed them). */
+    static java.io.File fdCopyDir() throws IOException {
+        synchronized (FD_LOADED) {
+            if (fdCopyDir != null) return fdCopyDir;
+            // No android root: a test's JVM, which has no data folder.
+            java.io.File dir = System.getProperty("macapk.android.root") != null
+                    ? com.macapk.loader.HostAppSupport.file("cache/apk-assets")
+                    : new java.io.File(System.getProperty("java.io.tmpdir"), "winapk-apk-assets");
+            dir.mkdirs();
+            if (!dir.isDirectory()) throw new IOException("No directory " + dir);
+            java.io.File[] left = dir.listFiles();
+            for (int i = 0; left != null && i < left.length; i++) {
+                String n = left[i].getName();
+                int dash = n.indexOf('-');
+                if (dash <= 0) continue;
+                long pid;
+                try {
+                    pid = Long.parseLong(n.substring(0, dash));
+                } catch (NumberFormatException notOurs) {
+                    continue;
+                }
+                // This process has made none yet: one with its id is an ended process's too.
+                if (pid == ProcessHandle.current().pid() || !ProcessHandle.of(pid).isPresent()) left[i].delete();
+            }
+            return fdCopyDir = dir;
+        }
+    }
+
     // ResourcesProvider.loadFromApk/loadFromTable hand libandroidfw a descriptor, which it reads
     // from the given offset (or the whole file) without moving or closing it. The port opens an
-    // APK only by path (ZipFileRO), so the descriptor's bytes are copied to a temporary file first:
-    // Play services' modules (Dynamite, Chimera) add their own APK's resources this way.
+    // APK only by path (ZipFileRO), so the descriptor's bytes are copied to a file first, kept
+    // until nativeDestroy: Play services' modules (Dynamite, Chimera) add their own APK's resources
+    // this way.
     private static long loadFd(int format, FileDescriptor fd, String name, long offset, long length, int flags)
             throws IOException {
         if (format != FORMAT_APK && format != FORMAT_ARSC) {
             throw new IOException("ApkAssets format " + format + " from a file descriptor: not supported (" + name
                     + ")");
         }
-        java.io.File copy = java.io.File.createTempFile("apkassets", format == FORMAT_APK ? ".apk" : ".arsc");
-        copy.deleteOnExit();
-        // Not closed: the descriptor stays the caller's (closing the stream would close it).
-        java.nio.channels.FileChannel in = new java.io.FileInputStream(fd).getChannel();
-        long size = length >= 0 ? length : in.size() - offset;
-        try (java.nio.channels.FileChannel out = java.nio.channels.FileChannel.open(copy.toPath(),
-                java.nio.file.StandardOpenOption.WRITE)) {
-            for (long done = 0; done < size; ) {
-                long n = in.transferTo(offset + done, size - done, out);
-                if (n <= 0) throw new IOException("Short read from the file descriptor of " + name);
-                done += n;
+        java.io.File copy = new java.io.File(fdCopyDir(), ProcessHandle.current().pid() + "-"
+                + FD_COPY_SEQ.incrementAndGet() + (format == FORMAT_APK ? ".apk" : ".arsc"));
+        CppApkAssets a = null;
+        long size;
+        try {
+            // Not closed: the descriptor stays the caller's (closing the stream would close it).
+            java.nio.channels.FileChannel in = new java.io.FileInputStream(fd).getChannel();
+            size = length >= 0 ? length : in.size() - offset;
+            try (java.nio.channels.FileChannel out = java.nio.channels.FileChannel.open(copy.toPath(),
+                    java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)) {
+                for (long done = 0; done < size; ) {
+                    long n = in.transferTo(offset + done, size - done, out);
+                    if (n <= 0) throw new IOException("Short read from the file descriptor of " + name);
+                    done += n;
+                }
             }
-        }
-        CppApkAssets a;
-        if (format == FORMAT_APK) {
-            boolean system = (flags & ApkAssets.PROPERTY_SYSTEM) != 0;
-            a = (flags & ApkAssets.PROPERTY_DYNAMIC) != 0 ? CppApkAssets.LoadAsSharedLibrary(copy.getPath(), system)
-                    : CppApkAssets.Load(copy.getPath(), system);
-        } else {
-            try (java.io.FileInputStream table = new java.io.FileInputStream(copy)) {
-                a = CppApkAssets.loadArscFromFd(table.getFD());
+            if (format == FORMAT_APK) {
+                boolean system = (flags & ApkAssets.PROPERTY_SYSTEM) != 0;
+                a = (flags & ApkAssets.PROPERTY_DYNAMIC) != 0
+                        ? CppApkAssets.LoadAsSharedLibrary(copy.getPath(), system)
+                        : CppApkAssets.Load(copy.getPath(), system);
+            } else {
+                try (java.io.FileInputStream table = new java.io.FileInputStream(copy)) {
+                    a = CppApkAssets.loadArscFromFd(table.getFD());
+                }
             }
+            if (a == null) throw new IOException("Failed to load from the file descriptor of " + name);
+        } finally {
+            // A bare table is all in memory once loaded; an APK's entries are read from the copy.
+            if (a == null || format != FORMAT_APK) copy.delete();
         }
-        if (a == null) throw new IOException("Failed to load from the file descriptor of " + name);
         AospRes.log(String.format("resource table %s (%d bytes) loaded from a file descriptor", name, size));
-        return Registries.NATIVE_APK_ASSETS_REGISTRY.register(a);
+        synchronized (FD_LOADED) {
+            long ptr = Registries.NATIVE_APK_ASSETS_REGISTRY.register(a);
+            FD_LOADED.put(ptr, format == FORMAT_APK ? copy : null);
+            return ptr;
+        }
     }
 
-    public static void nativeDestroy(long ptr) {}
+    /** ApkAssets.close and its finalizer. android_content_res_ApkAssets.cpp's NativeDestroy deletes
+     *  the ApkAssets: one loaded from a descriptor lets go of its table, closes its archive and
+     *  deletes the copy. One loaded by path is LOADED's, shared and kept (above). */
+    public static void nativeDestroy(long ptr) {
+        java.io.File copy;
+        synchronized (FD_LOADED) {
+            if (!FD_LOADED.containsKey(ptr)) return;
+            copy = FD_LOADED.remove(ptr);
+        }
+        org.robolectric.res.android.PortFixes.closeArchive(
+                Registries.NATIVE_APK_ASSETS_REGISTRY.unregister(ptr));
+        if (copy != null && !copy.delete()) AospRes.log("resource table copy " + copy + " not deleted");
+    }
 
     public static String nativeGetAssetPath(long ptr) {
         return Registries.NATIVE_APK_ASSETS_REGISTRY.getNativeObject(ptr).GetPath();
