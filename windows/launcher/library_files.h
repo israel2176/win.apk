@@ -278,15 +278,6 @@ inline std::vector<lib_fs::path> data_folders(const lib_fs::path& android, const
     return out;
 }
 
-// Whether `folder`, the name of a folder in data\data, is one an older build made for the package `pkg`. Those
-// builds named an app after the file it came in, so the folder is "<package>_<version>..."
-// (com.waze_5.26.0.1_apkmirror.com): the package, an underscore, then a digit. The package and an underscore alone
-// are no test: com.example_pro is another app, whose data is not this one's to delete.
-inline bool old_data_folder_of(const std::wstring& folder, const std::wstring& pkg) {
-    return !pkg.empty() && folder.size() > pkg.size() + 1 && folder.compare(0, pkg.size(), pkg) == 0 &&
-           folder[pkg.size()] == L'_' && folder[pkg.size() + 1] >= L'0' && folder[pkg.size() + 1] <= L'9';
-}
-
 // The caches in them, which "Clear cache" empties (PackageManagerService.deleteApplicationCacheFilesAsUser:
 // cache and code_cache of both data folders, cache in shared storage).
 inline std::vector<lib_fs::path> cache_folders(const lib_fs::path& android, const lib_fs::path& name,

@@ -5709,28 +5709,17 @@ void remove_app_files(const std::wstring& name) {
     }
 }
 
-// What the app saved, as Android's uninstall takes it (library_files.h, data_folders), and the
-// <package> and <package>_<version> data folders older runs made.
+// What the app saved, as Android's uninstall takes it (library_files.h, data_folders), and the <package> data
+// folder older runs made. Those folders by name, and no other: a folder whose name only starts with the package
+// ("<package>_...") may be another app's (com.example_pro, com.example_2), whose data is not this one's to delete.
+// A "<package>_<version>" folder an older build made for an app it named after its file goes with that app, whose
+// name it is.
 void remove_app_data(const std::wstring& name, const std::string& pkg) {
     const fs::path android = data_dir() / L"android";
     const std::vector<fs::path> dirs = winapk::launcher::data_folders(android, name, pkg, true);
     if (dirs.empty()) return;
     for (const fs::path& d : dirs) remove_tree(d);
     remove_tree(android / L"data" / L"data" / utf8_to_wide(pkg));
-    // Never by the package as a prefix alone: that took the data of com.example_pro with com.example's. Nor a
-    // folder an app of the library keeps its data in now, which is named after that app (a package may end in
-    // "_<digit>" too).
-    std::set<std::wstring> kept;
-    for (const App& a : library()) kept.insert(a.name);
-    std::error_code ec;
-    std::vector<fs::path> old;
-    for (const auto& e : fs::directory_iterator(android / L"data" / L"data", ec)) {
-        const std::wstring folder = e.path().filename().wstring();
-        if (winapk::launcher::old_data_folder_of(folder, utf8_to_wide(pkg)) && !kept.count(folder)) {
-            old.push_back(e.path());
-        }
-    }
-    for (const fs::path& d : old) remove_tree(d);
 }
 
 // Whether `dir` is a folder of the Android filesystem that is really there: it, and every folder leading to it
