@@ -508,13 +508,13 @@ public final class Boot {
     }
 
     /** The same for what ShortcutStore keeps in the code dir, which was missing from CODE_DIR_OURS too.
-     *  The published shortcuts a link leads to are not stale as a saved task is: a phone keeps them
-     *  until the app removes them or its data is cleared, so that file comes back to the code dir,
-     *  where the launcher's "clear data" deletes it. A copy no link leads to was left by an install
-     *  since replaced, and one beside a real file is the older (every save replaces the link with a
-     *  file): both are dropped. The icons' folder shares its name with what an app may keep in its
-     *  own data dir, so only its link goes: the icons are written again when the shortcuts are next
-     *  published. Never throws. */
+     *  The published shortcuts that were moved are not stale as a saved task is: a phone keeps them
+     *  until the app removes them or its data is cleared, an update included, so that file comes
+     *  back to the code dir, where the launcher's "clear data" deletes it, whether a link leads to
+     *  it or none could be made (Windows lets only some users make one). A copy beside a real file
+     *  is the older (every save replaces the link with a file) and is dropped. The icons' folder
+     *  shares its name with what an app may keep in its own data dir, so only its link goes: the
+     *  icons are written again when the shortcuts are next published. Never throws. */
     static void repairShortcutsMovedToDataDir(File codeDir, File dataDir) {
         if (codeDir == null || dataDir == null || codeDir.equals(dataDir)) return;
         for (String name : new String[] {"shortcuts.parcel", "shortcuts.parcel.part", "shortcuts"}) {
@@ -527,7 +527,8 @@ public final class Boot {
                         || !java.nio.file.Files.isRegularFile(moved, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                     continue;
                 }
-                if (linked && name.equals("shortcuts.parcel")) {
+                if (name.equals("shortcuts.parcel")
+                        && !java.nio.file.Files.exists(at, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                     java.nio.file.Files.move(moved, at);
                     NativeLog.i(TAG, "run files: the published shortcuts are back in " + codeDir.getName()
                         + " (an older build took them for the app's)");

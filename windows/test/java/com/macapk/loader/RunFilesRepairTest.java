@@ -145,14 +145,20 @@ public final class RunFilesRepairTest {
             java.nio.file.LinkOption.NOFOLLOW_LINKS));
         check("a folder of that name in the data dir is left alone", new File(data, "shortcuts/a.ico").isFile());
 
-        // 8. Moved shortcuts no link leads to (the code dir was replaced since): not brought back.
+        // 8. Moved shortcuts no link leads to (none could be made, or the code dir was replaced by an
+        // update, which keeps an app's shortcuts): they come back too.
         clean(root);
-        write(new File(data, "shortcuts.parcel"), "of an install since replaced");
+        write(new File(data, "shortcuts.parcel"), "moved, no link");
+        write(new File(data, "shortcuts.parcel.part"), "half");
         code.mkdirs();
         start(code, data);
-        check("stale shortcuts are deleted", !new File(data, "shortcuts.parcel").exists());
-        check("and no link to them is made", !Files.exists(new File(code, "shortcuts.parcel").toPath(),
-            java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        parcel = new File(code, "shortcuts.parcel").toPath();
+        check("shortcuts moved with no link left are a file of the code dir again", Files.isRegularFile(parcel,
+            java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            && "moved, no link".equals(new String(Files.readAllBytes(parcel), StandardCharsets.UTF_8)));
+        check("and gone from the data dir", !new File(data, "shortcuts.parcel").exists());
+        check("a half-written copy is dropped", !new File(data, "shortcuts.parcel.part").exists()
+            && !Files.exists(new File(code, "shortcuts.parcel.part").toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS));
 
         // 9. Shortcuts published since the move (a save replaced the link with a file) win over the moved copy.
         clean(root);
