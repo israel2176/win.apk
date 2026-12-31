@@ -140,12 +140,23 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// The audio mimes (AOSP's names: "audio/mp4a-latm", "audio/mpeg", ...)
+// AudioDecoder::open has a decoder for on this machine, probed once. The one
+// list of them: MediaCodecList, MediaCodec.createDecoderByType and AMediaCodec
+// answer from it, so that none names a decoder start() cannot open.
+const std::vector<std::string>& supported_audio_mimes();
+// AudioDecoder::open's format_id for one of those mimes, 0 for any other.
+int audio_format_of(const std::string& mime);
+
 class AudioDecoder {
 public:
     // format_id as MediaCodec.java numbers them: 1 AAC (csd0 = the
     // AudioSpecificConfig), 2 MP3, 3 Opus (csd0 = the OpusHead, or Android's
     // marked form with csd-1 and csd-2 in it: soft_codecs.h; the output is
-    // 48 kHz). Null for the others.
+    // 48 kHz), 10 G.711 A-law, 11 G.711 mu-law, 12 raw PCM (its bytes pass
+    // through, whatever their encoding), 13 Vorbis (csd0 = csd-0 and csd-1 as
+    // soft_audio.h's pack_vorbis_csd packs them; an access unit is a packet
+    // followed by Android's 32-bit count). Null for the others.
     static std::unique_ptr<AudioDecoder> open(int format_id, int sample_rate, int channels,
                                               const std::vector<uint8_t>& csd0);
     ~AudioDecoder();
@@ -228,7 +239,9 @@ public:
         int track = -1;
         int64_t pts_us = 0;
         bool key = false;
-        std::vector<uint8_t> data;  // H.264 and HEVC as Annex-B, AAC raw (no ADTS)
+        // H.264 and HEVC as Annex-B, AAC raw (no ADTS), a Vorbis packet followed by the 32-bit
+        // -1 Android's extractor adds
+        std::vector<uint8_t> data;
     };
     enum SeekMode { kPreviousSync = 0, kNextSync = 1, kClosestSync = 2 };  // MediaExtractor's numbers
 

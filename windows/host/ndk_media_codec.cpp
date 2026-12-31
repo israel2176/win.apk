@@ -61,6 +61,7 @@
 
 #include "media_encode.h"
 #include "native_window.h"
+#include "soft_audio.h"
 #include "video_decode.h"
 #include "winapk/arm64_guest.h"
 #include "winapk/guest_abi.h"
@@ -106,19 +107,14 @@ F guest_fn(F fn) {
     return reinterpret_cast<F>(fn ? arm64::host_callable(reinterpret_cast<void*>(fn)) : nullptr);
 }
 
-// The audio decoders video_decode.h's AudioDecoder opens, by its format numbers.
-int audio_format_of(const std::string& mime) {
-    if (mime == "audio/mp4a-latm") return 1;
-    if (mime == "audio/mpeg") return 2;
-    if (mime == "audio/opus") return 3;
-    return 0;
-}
 bool video_decodes(const std::string& mime) {
     const auto& mimes = vd::supported_mimes();
     return std::find(mimes.begin(), mimes.end(), mime) != mimes.end();
 }
 constexpr const char kNamePrefix[] = "OMX.macapk.dec.";  // MediaCodecList.java's
 constexpr const char kEncoderPrefix[] = "OMX.macapk.enc.";
+
+constexpr int kPcm16Bit = 2;  // AudioFormat.ENCODING_PCM_16BIT
 
 // Android's marked Opus csd (its OpusHeader.cpp), as Java's MediaCodec packs it for the decoder:
 // "AOPUSHDR", "AOPUSDLY", "AOPUSPRL", each with an 8-byte little-endian length and its body.
@@ -151,6 +147,7 @@ struct Codec {
     const void* surface = nullptr;
     std::vector<uint8_t> csd0, csd1;  // the format's, or the CODEC_CONFIG buffers'
     bool csd_from_format = false;
+    int pcm_encoding = kPcm16Bit;  // of the PCM a decoder gives
     MediaFormat input_format;
 
     std::unique_ptr<vd::Decoder> vdec;
@@ -302,12 +299,12 @@ std::shared_ptr<MediaFormat> video_format(Codec* c, const vd::Frame& f) {
     if (!color.hdr_static_info.empty()) fmt->set_buffer("hdr-static-info", color.hdr_static_info);
     return fmt;
 }
-std::shared_ptr<MediaFormat> audio_format(int rate, int channels) {
+std::shared_ptr<MediaFormat> audio_format(int rate, int channels, int pcm_encoding) {
     auto fmt = std::make_shared<MediaFormat>();
     fmt->set_string("mime", "audio/raw");
     fmt->set_int32("sample-rate", rate);
     fmt->set_int32("channel-count", channels);
-    fmt->set_int32("pcm-encoding", 2);  // AudioFormat.ENCODING_PCM_16BIT
+    fmt->set_int32("pcm-encoding", pcm_encoding);
     return fmt;
 }
 
@@ -395,7 +392,7 @@ void pump(Codec* c) {
             const int channels = c->adec ? c->adec->channels() : c->channels;
             if (rate != c->out_a || channels != c->out_b) {
                 c->out_a = rate, c->out_b = channels;
-                auto fmt = audio_format(rate, channels);
+                auto fmt = audio_format(rate, channels, c->pcm_encoding);
                 c->ready.push_back({kFormatChanged, fmt});
                 post(c, {Codec::Event::kFormat, 0, {}, fmt});
             }
@@ -425,13 +422,16 @@ bool open_decoder(Codec* c) {
         c->vdec = vd::Decoder::open(c->mime, c->width, c->height, c->csd0, c->csd1);
         return c->vdec != nullptr;
     }
-    c->adec = vd::AudioDecoder::open(c->audio_format, c->sample_rate, c->channels, c->csd0);
+    // Vorbis' two headers go in the one buffer, as Java's MediaCodec packs them.
+    c->adec = vd::AudioDecoder::open(c->audio_format, c->sample_rate, c->channels,
+                                     c->audio_format == 13 ? vd::soft::pack_vorbis_csd(c->csd0, c->csd1) : c->csd0);
     return c->adec != nullptr;
 }
 
 // Whether the decoder for `mime` needs codec-specific data before its first access unit.
 bool needs_csd(const std::string& mime) {
-    return mime == "video/avc" || mime == "video/hevc" || mime == "audio/mp4a-latm" || mime == "audio/opus";
+    return mime == "video/avc" || mime == "video/hevc" || mime == "audio/mp4a-latm" || mime == "audio/opus" ||
+           mime == "audio/vorbis";
 }
 
 void reset_buffers(Codec* c) {
@@ -446,7 +446,7 @@ void reset_buffers(Codec* c) {
 }
 
 Codec* create_decoder(const std::string& mime) {
-    const int audio = audio_format_of(mime);
+    const int audio = vd::audio_format_of(mime);  // the host's one list, MediaCodecList's too
     if (!audio && !(mime.rfind("video/", 0) == 0 && video_decodes(mime))) {
         log_once("AMediaCodec: no decoder for", mime);
         return nullptr;
@@ -672,7 +672,9 @@ WINAPK_GUEST_ABI int AMediaCodec_configure(Codec* c, MediaFormat* format, const 
         c->output_format->set_int32("height", c->height);
         c->output_format->set_int32("color-format", c->yuv == vd::YuvLayout::kP010 ? kColorP010 : kColorI420);
     } else {
-        c->output_format = audio_format(c->audio_format == 3 ? 48000 : c->sample_rate, c->channels);
+        // A raw PCM decoder passes its input through: the output's encoding is the input's.
+        c->pcm_encoding = c->audio_format == 12 && format->int32("pcm-encoding", &v) ? v : kPcm16Bit;
+        c->output_format = audio_format(c->audio_format == 3 ? 48000 : c->sample_rate, c->channels, c->pcm_encoding);
     }
     // A decoder that has what it needs opens now, so that configure refuses a stream it cannot
     // take, as a device's does; one waiting for its CODEC_CONFIG buffers opens at the first
