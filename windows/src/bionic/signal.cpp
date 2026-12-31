@@ -426,6 +426,9 @@ struct ThreadPost {
         std::atomic<uint64_t> value{0};
     };
     Info info[kSigRtMin];
+    // The looks the thread that looks again (late_main) took at this one since a signal was last posted
+    // to it; -1: it is not looking, and whoever posts has it look (look_later).
+    std::atomic<int> late{-1};
     struct RealTime {
         std::mutex lock;
         std::deque<std::pair<int, SignalInfo>> all;  // in the order sent
@@ -1388,8 +1391,8 @@ bool look_at(HANDLE h, ThreadPost& post, int sig, int looks) {
 struct Late {
     HANDLE thread;
     std::shared_ptr<ThreadPost> post;
-    int looks;
     DWORD wait() const {  // ms until the next look: 1 for the first 200, then more, up to 500
+        const int looks = post->late.load();
         return looks < 200 ? 1 : std::min<DWORD>((looks - 200) * 10, 500);
     }
 };
@@ -1412,13 +1415,21 @@ DWORD WINAPI late_main(void*) {
         }
         for (size_t i = 0; i < mine.size();) {
             Late& l = mine[i];
-            ++l.looks;
+            l.post->late.fetch_add(1);
             bool left = false;
             const uint64_t posted = l.post->posted.load();
             for (int sig = 1; sig <= kSigCount; ++sig) {
                 if ((posted & bit(sig)) && !look_at(l.thread, *l.post, sig, 1)) left = true;
             }
-            if (left && WaitForSingleObject(l.thread, 0) == WAIT_TIMEOUT) {
+            const bool runs = WaitForSingleObject(l.thread, 0) == WAIT_TIMEOUT;
+            if (left && runs) {
+                ++i;
+                continue;
+            }
+            // Done with it, unless a signal was posted since the look: its sender saw this entry and made
+            // none (look_later). One who posts after the -1 makes a new one, and this one goes.
+            l.post->late.store(-1);
+            if (int none = -1; runs && l.post->posted.load() && l.post->late.compare_exchange_strong(none, 0)) {
                 ++i;
                 continue;
             }
@@ -1429,10 +1440,17 @@ DWORD WINAPI late_main(void*) {
     }
 }
 
-// Has the thread above look at `thread` (whose handle it closes) from now on.
+// Has the thread above look at `thread` (whose handle it closes) from now on. One entry for a thread,
+// however many signals are posted to it: a timer that expires again and again while its thread is in
+// Windows' code would otherwise add an entry, with a handle and a suspension at every look, each time.
 void look_later(HANDLE thread, const std::shared_ptr<ThreadPost>& post) {
     std::lock_guard<std::mutex> hold(g_late_lock);
-    late().push_back({thread, post, 0});
+    if (post->late.exchange(0) >= 0) {  // it looks at this thread already: often again, for the new signal
+        CloseHandle(thread);
+        SetEvent(g_late_event);
+        return;
+    }
+    late().push_back({thread, post});
     if (!g_late_event) {
         g_late_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         HANDLE h = CreateThread(nullptr, 256 * 1024, late_main, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
@@ -1450,8 +1468,15 @@ int inject(uint32_t tid, int sig, const SignalInfo* info) {
     const std::shared_ptr<ThreadPost> post = post_for(tid, creation_time(h));
     // Sent before and not taken yet: the two are one, as a pending signal is on Linux.
     put_info(post->info, post->real_time, sig, info, post->posted.load() & bit(sig));
-    post->posted.fetch_or(bit(sig));
-    if (look_at(h, *post, sig, kInjectLooks)) CloseHandle(h);
+    if (post->posted.fetch_or(bit(sig)) & bit(sig)) {
+        // Whoever posted it first looks for the thread, or has late_main look: nothing more to do here.
+        CloseHandle(h);
+        return 0;
+    }
+    // A timer's signal comes from the kernel, which waits for nobody: timers.cpp's one thread sends
+    // them all, and a wait here for a thread that is not in guest code would make every other timer late.
+    const bool from_kernel = info && (info->code == kSiTimer || info->code == kSiKernel);
+    if (look_at(h, *post, sig, from_kernel ? 1 : kInjectLooks)) CloseHandle(h);
     else look_later(h, post);
     return 0;
 }
