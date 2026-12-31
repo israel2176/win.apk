@@ -43,6 +43,7 @@
 #include "winapk/guest_abi.h"
 #include "winapk/mini_bionic.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -154,9 +155,13 @@ int capture_frames(AStream* s, void* buffer, int frames, bool blocking, std::vec
     const size_t channels = static_cast<size_t>(s->channels);
     scratch->resize(static_cast<size_t>(frames) * channels);
     size_t got = 0;
+    // The capture keeps a second of sound: a longer read is taken a second at a time, or the wait
+    // for all of it would only end at its bound, with the sound in between dropped.
+    const size_t second = static_cast<size_t>(s->sample_rate) * channels;
     while (got < scratch->size()) {
         const bool wait = blocking && s->state.load(std::memory_order_acquire) == kStateStarted;
-        const size_t n = audio::capture_read(s->in.get(), scratch->data() + got, scratch->size() - got, wait);
+        const size_t n = audio::capture_read(s->in.get(), scratch->data() + got,
+                                             std::min(scratch->size() - got, second), wait);
         got += n;
         if (!wait || !n) break;
     }
@@ -188,7 +193,13 @@ void feed_input(AStream* s) {
         s->in_cb.store(true, std::memory_order_release);
         const int res = s->data_cb(s, s->user_data, buf.get(), frames);
         s->in_cb.store(false, std::memory_order_release);
-        if (res == kCallbackStop) break;
+        if (res == kCallbackStop) {
+            // AAUDIO_CALLBACK_RESULT_STOP stops the stream: the microphone is let go.
+            s->state.store(kStateStopped, std::memory_order_release);
+            audio::capture_stop(s->in.get());
+            s->running.store(false, std::memory_order_release);  // the next requestStart starts a feeder again
+            break;
+        }
     }
 }
 
@@ -269,6 +280,9 @@ WINAPK_GUEST_ABI int AAudioStreamBuilder_openStream(void* b, void** stream) {
     s->sample_rate = bld->sample_rate > 0 ? bld->sample_rate : 48000;
     s->channels = bld->channels > 0 ? (bld->channels > 2 ? 2 : bld->channels) : 2;
     s->format = bld->format == kFormatFloat ? kFormatFloat : kFormatI16;
+    // AudioStreamRecord::open: an input stream of no stated format is float ("preserve behavior of
+    // API 26").
+    if (s->direction == kDirectionInput && bld->format == 0) s->format = kFormatFloat;
     s->frames_per_burst = bld->frames_per_cb > 0 ? bld->frames_per_cb : 256;
     s->buffer_capacity = bld->buffer_capacity > 0 ? bld->buffer_capacity : 2048;
     s->frames_per_data_callback = bld->frames_per_cb > 0 ? bld->frames_per_cb : 0;
@@ -325,18 +339,18 @@ WINAPK_GUEST_ABI int AAudioStreamBuilder_delete(void* b) {
 WINAPK_GUEST_ABI int AAudioStream_close(void* st) {
     AStream* s = S(st);
     if (!s) return kOk;
+    if (s->in) audio::capture_stop(s->in.get());  // first: it wakes a feeder waiting for the microphone
     join_feeder(s);
-    if (s->in) audio::capture_stop(s->in.get());
-    else audio::stream_release(s->out);
+    if (!s->in) audio::stream_release(s->out);
     delete s;
     return kOk;
 }
 WINAPK_GUEST_ABI int AAudioStream_release(void* st) {
     AStream* s = S(st);
     if (!s) return kOk;
-    join_feeder(s);
     if (s->in) audio::capture_stop(s->in.get());
-    else audio::stream_stop(s->out.get());
+    join_feeder(s);
+    if (!s->in) audio::stream_stop(s->out.get());
     return kOk;
 }
 
@@ -346,12 +360,23 @@ WINAPK_GUEST_ABI int AAudioStream_requestStart(void* st) {
     if (s->input()) {
         // The microphone went away since the stream opened: the start fails, as AudioRecord's.
         if (!audio::capture_start(s->in.get())) return kErrorInternal;
+        // AudioRecord::start discards what its buffer held: the sound from before the last stop
+        // (and from the open's trial start) is not this start's.
+        if (s->state.load(std::memory_order_acquire) != kStateStarted) {
+            float old[256];
+            while (audio::capture_read(s->in.get(), old, 256 - 256 % static_cast<size_t>(s->channels), false)) {}
+        }
     } else {
         audio::stream_play(s->out.get());
     }
     // Release-store: the feeder acquire-loads STARTED before touching the
     // callback, so what the guest set up before requestStart is visible to it.
     s->state.store(kStateStarted, std::memory_order_release);
+    // A feeder its callback's STOP ended is done: this start gets a new one.
+    if (s->feeder.joinable() && !s->running.load(std::memory_order_acquire) &&
+        s->feeder.get_id() != std::this_thread::get_id()) {
+        s->feeder.join();
+    }
     if (s->data_cb && !s->feeder.joinable()) {
         s->running.store(true, std::memory_order_relaxed);
         s->feeder = std::thread(s->input() ? feed_input : feed, s);
