@@ -419,6 +419,8 @@ const wchar_t* tr(const wchar_t* en) {
          L"החתימה של הקובץ הזה לא מאומתת, ולכן לא ידוע מי יצר אותו. הוא יקבל את הנתונים של {0} המותקנת, כולל "
          L"ההתחברויות. טלפון לא מתקין אותו. כדאי להחליף רק אם הקובץ הגיע ממקור שסומכים עליו."},
         {L"{0} was not replaced: the file is from another developer.", L"{0} לא הוחלפה: הקובץ הוא של מפתח אחר."},
+        {L"{0} was not installed: {1} is not signed by the same developer as the app's other files.",
+         L"{0} לא הותקן: {1} לא חתום על ידי אותו מפתח כמו שאר הקבצים של האפליקציה."},
         {L"The library was cleared, except {0}. Close it, then try again.",
          L"הספרייה נוקתה, מלבד {0}. יש לסגור את האפליקציה ולנסות שוב."},
         {L"The library was cleared, except {0} apps: {1}. Close them, then try again.",
@@ -6573,6 +6575,8 @@ struct InstallProbe {
     std::vector<std::pair<std::wstring, fs::path>> installed;
     std::string signer, past, installed_signer, installed_past;
     bool verified = false;  // the file's signature verifies (ApkCheck's VERIFIED)
+    // The first of `splits` that is not signed as the file is (same_signers), or whose signature does not verify.
+    fs::path odd_split;
 };
 
 std::deque<std::unique_ptr<InstallProbe>> g_probe_queue;
@@ -6598,6 +6602,18 @@ DWORD WINAPI install_probe_thread(void* param) {
     p->signer = get(facts, "SIGNER");
     p->past = get(facts, "PAST");
     p->verified = get(facts, "VERIFIED") == "1";
+    // Every APK of one install has the same signers, on a phone (PackageInstallerSession: INSTALL_FAILED_INVALID_APK,
+    // "signatures are inconsistent"): a split is code and resources loaded into the app, so one from somebody else
+    // would run as the app, with its data. Each split is read as the base was; a base that does not verify is
+    // asked about or installs as before, and its own install says what is wrong with it.
+    if (p->verified) {
+        for (const SplitFile& split : p->splits) {
+            const auto s = apk_facts(split.first, logs_dir() / L"install-check.log");
+            if (get(s, "VERIFIED") == "1" && winapk::launcher::same_signers(p->signer, get(s, "SIGNER"))) continue;
+            p->odd_split = split.first;
+            break;
+        }
+    }
     for (const auto& [pkg, apk] : p->installed) {
         if (p->id.package.empty() || pkg != p->id.package) continue;
         const auto have = apk_facts(apk, logs_dir() / L"install-check.log");
@@ -6689,6 +6705,12 @@ void install_probed(InstallProbe& p) {
     }
     for (const auto& [name, pkg] : g_queued_packages) {
         if (!find_app(name)) library.push_back({name, pkg, -1});
+    }
+    if (!p.odd_split.empty()) {  // refused whole, as a phone refuses the session
+        info(fmt(L"{0} was not installed: {1} is not signed by the same developer as the app's other files.",
+                 {p.file.filename().wstring(), p.odd_split.filename().wstring()}),
+             kError);
+        return;
     }
     const winapk::launcher::PlaceResult r = winapk::launcher::place_install(install_name(p.file), p.id, library,
                                                                             pending_names());

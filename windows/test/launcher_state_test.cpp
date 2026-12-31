@@ -1073,6 +1073,11 @@ void test_update_signer() {
     check("the installed app's old key (a rollback): an update", signer_continues("bb", "aa,bb", "aa", ""));
     check("unknown on either side is left to the caller",
           signer_continues("", "", "bb", "") && signer_continues("aa", "", "", ""));
+    check("a split of the base's signer: one install", same_signers("aa", "aa"));
+    check("a split of another signer: inconsistent", !same_signers("aa", "bb"));
+    check("the same signers in another order: one install", same_signers("aa,bb", "bb,aa"));
+    check("a split with one of the base's two signers only: inconsistent", !same_signers("aa,bb", "aa"));
+    check("a split whose signature does not verify: inconsistent", !same_signers("aa", "") && !same_signers("", ""));
 }
 
 // third_party_stores.h: which store an app is, an update's signer, and when a store's install asks first.
