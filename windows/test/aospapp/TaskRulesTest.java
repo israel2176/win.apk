@@ -11,7 +11,9 @@
 //     FLAG_ACTIVITY_CLEAR_TASK) replaces the task: the activities that were in it are destroyed, only
 //     the last of the new ones is made, and the one under it when the last finishes;
 //   * the application gets TRIM_MEMORY_UI_HIDDEN once when the task goes behind and its activity has
-//     stopped, none while activities only change places, and again the next time it goes behind.
+//     stopped, none while activities only change places, and again the next time it goes behind;
+//   * a no-history activity (FLAG_ACTIVITY_NO_HISTORY) that a full-screen page of the host's hides is
+//     finished; when it was the task's last, the task ends only once the page has gone.
 //
 //   windows/test/aospapp/run.sh <stage> <deps>   (AOSPAPP_TESTS=tasks for this one alone)
 //
@@ -76,6 +78,8 @@ public class TaskRulesTest {
             super.onTrimMemory(level);
             note("App.onTrimMemory " + level);
             if (level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return;
+            // The one for the host's page over Solo: checked there.
+            if (count("Solo.onCreate") > 0) return;
             int n = count("App.onTrimMemory " + level);
             if (n == 1) {
                 check(before("Detail.onStop", "App.onTrimMemory " + level),
@@ -142,7 +146,9 @@ public class TaskRulesTest {
             } else {
                 check(count("App.onTrimMemory " + ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) == 2,
                         "TRIM_MEMORY_UI_HIDDEN came for each time the task went behind");
-                finish();
+                // The task's only activity, no-history by its intent's flag.
+                startActivity(new Intent(this, Solo.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY));
             }
         }
     }
@@ -206,6 +212,26 @@ public class TaskRulesTest {
         }
     }
 
+    /** Started with FLAG_ACTIVITY_NO_HISTORY as the task's only activity; a full-screen page of the
+     *  host's (a picker, the camera, a settings page) then hides it. */
+    public static class Solo extends Base {
+        @Override protected void onResume() {
+            super.onResume();
+            main().postDelayed(() -> {
+                com.macapk.loader.SpecialAccessHandler.Cover page = AospAppHost.INSTANCE.hostCover(true);
+                page.cover();
+                main().postDelayed(() -> {
+                    check(count("Solo.onDestroy finishing") == 1,
+                            "a no-history activity the host's page hides is finished");
+                    check(count("task empty") == 0, "the task does not end while the page is in its place");
+                    check(count("App.onTrimMemory " + ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) == 3,
+                            "TRIM_MEMORY_UI_HIDDEN came for the app hidden by the page");
+                    page.uncover();
+                }, 1000);
+            }, 500);
+        }
+    }
+
     /** android:exported="false", with a filter for ACTION_HIDDEN. */
     public static class Hidden extends Base {
         @Override protected void onResume() {
@@ -236,6 +262,7 @@ public class TaskRulesTest {
                 Gate.class.getName(), gate,
                 Next.class.getName(), AospAppLifecycleTest.activity(ai, Next.class),
                 Detail.class.getName(), AospAppLifecycleTest.activity(ai, Detail.class),
+                Solo.class.getName(), AospAppLifecycleTest.activity(ai, Solo.class),
                 Hidden.class.getName(), hidden,
                 Web.class.getName(), web);
         Configuration config = new Configuration();
@@ -258,7 +285,9 @@ public class TaskRulesTest {
                 () -> {
                     note("task empty");
                     check(count("Root.onCreate") == 2 && count("Root.onDestroy finishing") == 2,
-                            "the task emptied by Back out of the second Root");
+                            "both Roots were finished, each by a start that replaced its task");
+                    check(count("Solo.onCreate") == 1 && count("Solo.onDestroy finishing") == 1,
+                            "the task ended once the host's page over its last activity had gone");
                     check(count("Gate.onCreate") == 1 && count("Hidden.onCreate") == 1 && count("Web.onCreate") == 0,
                             "each activity was made as often as Android makes it");
                     System.out.println("ALL PASSED");

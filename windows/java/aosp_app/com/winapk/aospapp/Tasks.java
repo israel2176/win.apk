@@ -414,6 +414,10 @@ public final class Tasks {
     // ---- The host's windows over the task (com.macapk.loader.SpecialAccessHandler.Cover) ----
 
     private Record covered;
+    /** The task's last activity went under the host's window (a no-history one the window hid, or
+     *  one that finished meanwhile): the window is in the task's place, as the activity of the
+     *  system's it stands for would be in the task, which ends when the window goes (uncover). */
+    private boolean emptyCovered;
 
     /** A window of the host's over the app (as an activity of the system's would be): the resumed
      *  top paused, and stopped too when the window hides it. */
@@ -447,6 +451,12 @@ public final class Tasks {
         else if (r == null) {
             Record t = top();
             if (t != null && t.state == State.RESUMED && !t.results.isEmpty()) resumeWithResults(t);
+        }
+        boolean ended = emptyCovered && task.isEmpty() && !terminating;
+        emptyCovered = false;
+        if (ended) {
+            inBackground = true;
+            owner.taskEmpty();
         }
     }
 
@@ -1200,6 +1210,8 @@ public final class Tasks {
         if (!task.isEmpty()) return;
         if (terminating) {
             if (terminated != null) terminated.countDown();
+        } else if (covered != null) {
+            emptyCovered = true;
         } else {
             inBackground = true;
             owner.taskEmpty();
