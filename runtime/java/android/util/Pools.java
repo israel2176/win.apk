@@ -52,8 +52,11 @@ public final class Pools {
     }
 
     public static class SynchronizedPool<T> extends SimplePool<T> {
-        private final Object mLock = new Object();
-        public SynchronizedPool(int maxPoolSize) { super(maxPoolSize); }
+        private final Object mLock;
+        /** AOSP's hidden constructor, with the lock given: PooledLambdaImpl's pool is made with it
+         *  (ApplicationThread.scheduleTrimMemory and AOSP's other PooledLambda callers). */
+        public SynchronizedPool(int maxPoolSize, Object lock) { super(maxPoolSize); mLock = lock; }
+        public SynchronizedPool(int maxPoolSize) { this(maxPoolSize, new Object()); }
         @Override public T acquire() { synchronized (mLock) { return super.acquire(); } }
         @Override public boolean release(T element) { synchronized (mLock) { return super.release(element); } }
     }
