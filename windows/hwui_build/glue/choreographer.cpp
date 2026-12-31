@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../host/vsync_clock.h"  // the clock's arithmetic alone: the host's clock comes through g_host_vsync
 #include "fd_emul.h"
 
 namespace winapk::hwui {
@@ -29,15 +30,24 @@ std::atomic<void (*)(int64_t*, int64_t*)> g_host_vsync{nullptr};
 
 namespace {
 
+using winapk::host::VsyncClock;
+
 // The display's vsync: 60 Hz before the host is attached.
-struct Vsync {
-    int64_t period = 16666666, phase = 0;
-};
-Vsync vsync() {
-    Vsync v;
-    if (auto host = winapk::hwui::g_host_vsync.load()) host(&v.period, &v.phase);
+VsyncClock vsync() {
+    VsyncClock v;
+    if (auto host = winapk::hwui::g_host_vsync.load()) host(&v.period_ns, &v.phase_ns);
     return v;
 }
+
+// A refresh rate callback and the period it heard last: it hears a period once, when it registers and then
+// when the rate is another, as AOSP's Choreographer keeps firstCallbackFired per callback. One period told for
+// them all let a callback registered after a change of rate stand for the others, which then never heard it,
+// and a tick taken before it tell it the rate it had just heard again.
+struct RateCallback {
+    AChoreographer_refreshRateCallback callback;
+    void* data;
+    VsyncClock told;
+};
 
 }  // namespace
 
@@ -52,10 +62,9 @@ struct AChoreographer {
     std::mutex lock;
     std::condition_variable wake;
     std::vector<std::pair<AChoreographer_vsyncCallback, void*>> pending;
-    std::vector<std::pair<AChoreographer_refreshRateCallback, void*>> rate;
+    std::vector<RateCallback> rate;
     int64_t tick_ns = 0;  // the newest tick handlePendingEvents has not run yet
     int64_t period_ns = 0;  // that tick's
-    int64_t told_ns = 0;    // the period the refresh rate callbacks heard
     AVsyncId vsync_id = 0;
     std::thread clock;
 };
@@ -90,17 +99,16 @@ void vsync_loop(AChoreographer* c) {
             std::unique_lock<std::mutex> hold(c->lock);
             c->wake.wait(hold, [c] { return !c->pending.empty(); });
         }
-        const Vsync v = vsync();
+        const VsyncClock v = vsync();
         const int64_t now = systemTime(SYSTEM_TIME_MONOTONIC);
-        int64_t next = now - (now - v.phase) % v.period + v.period;
-        // The phase is measured again and again and moves a little: the same vsync is not ticked twice.
-        if (next < ticked + v.period / 2) next += v.period;
+        // The rule Java's Choreographer ticks by (vsync_clock.h): the two are one display's.
+        const int64_t next = v.after(ticked, now);
         ticked = next;
         wait_ns(timer, next - now);
         {
             std::lock_guard<std::mutex> hold(c->lock);
             c->tick_ns = next;
-            c->period_ns = v.period;
+            c->period_ns = v.period_ns;
             c->vsync_id++;
         }
         winapk::hwui::emulated_signal(c->fd);
@@ -135,9 +143,11 @@ void AChoreographer_handlePendingEvents(AChoreographer* c, void*) {
         data.vsyncId = c->vsync_id;
         // Another rate (the window on another monitor), not the same one measured again.
         period = c->period_ns;
-        if (std::abs(period - c->told_ns) > c->told_ns / 50) {
-            c->told_ns = period;
-            rate = c->rate;
+        const VsyncClock now_rate{period, 0};
+        for (RateCallback& r : c->rate) {
+            if (now_rate.same_rate(r.told)) continue;
+            r.told = now_rate;
+            rate.emplace_back(r.callback, r.data);
         }
     }
     for (auto& [cb, d] : rate) cb(period, d);
@@ -154,11 +164,11 @@ void AChoreographer_postVsyncCallback(AChoreographer* c, AChoreographer_vsyncCal
 
 void AChoreographer_registerRefreshRateCallback(AChoreographer* c, AChoreographer_refreshRateCallback cb,
                                                 void* data) {
-    const int64_t period = vsync().period;
+    const VsyncClock v = vsync();
+    const int64_t period = v.period_ns;
     {
         std::lock_guard<std::mutex> hold(c->lock);
-        c->rate.emplace_back(cb, data);
-        c->told_ns = period;
+        c->rate.push_back(RateCallback{cb, data, v});
     }
     cb(period, data);
 }
@@ -181,7 +191,7 @@ int64_t AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos(const ACho
 
 namespace android {
 
-int64_t AChoreographer_getFrameInterval(const AChoreographer*) { return vsync().period; }
+int64_t AChoreographer_getFrameInterval(const AChoreographer*) { return vsync().period_ns; }
 
 // One internal display, sRGB 8888: what DeviceInfo takes as the wide-gamut format too (no
 // wide-colour surfaces are made).
