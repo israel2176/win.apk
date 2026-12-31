@@ -88,9 +88,10 @@ public final class ActivityTaskService {
     }
 
     /** ActivityTaskManagerService.startActivities (TaskStackBuilder, Context.startActivities): each
-     *  intent resolved first (one that resolves to nothing fails them all), then the whole stack
-     *  started in order, the last on top: only it is launched, the ones under it are made when the
-     *  user comes back to them, as ActivityStarter does with each record but the top. */
+     *  intent resolved first (one that resolves to nothing fails them all), then each started in
+     *  order as a single start is, by its flags and launch mode (Tasks.startAll), the last on top:
+     *  only it is launched, the ones under it are made when the user comes back to them, as
+     *  ActivityStarter does with each record but the top. */
     public int startActivities(IApplicationThread caller, String callingPackage, String callingFeatureId,
             Intent[] intents, String[] resolvedTypes, IBinder resultTo, Bundle options, int userId) {
         if (intents == null || intents.length == 0) return ActivityManager.START_SUCCESS;
@@ -103,7 +104,7 @@ public final class ActivityTaskService {
             copies[i] = new Intent(intents[i]);
             copies[i].setComponent(new android.content.ComponentName(infos[i].packageName, infos[i].name));
         }
-        app.tasks.handler.post(() -> app.tasks.startAll(infos, copies, callingPackage));
+        app.tasks.handler.post(() -> app.tasks.startAll(infos, copies, callingPackage, options));
         return ActivityManager.START_SUCCESS;
     }
 

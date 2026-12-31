@@ -627,14 +627,16 @@ public final class Tasks {
      *  on top; the resumed activity is paused first. */
     void start(ActivityInfo info, Intent intent, String from, Record resultTo, String resultWho, int requestCode) {
         try {
-            startInner(info, intent, from, resultTo, resultWho, requestCode);
+            startInner(info, intent, from, resultTo, resultWho, requestCode, true);
         } finally {
             persist();
         }
     }
 
+    /** `launch` is false for the starts of startActivities under its last: the same rules, but what
+     *  such a start ends at is not resumed or made, the next start going on top of it at once. */
     private void startInner(ActivityInfo info, Intent intent, String from, Record resultTo, String resultWho,
-                            int requestCode) {
+                            int requestCode, boolean launch) {
         int flags = intent.getFlags();
         int mode = info.launchMode;
         // ActivityStarter.computeLaunchingTaskFlags / startActivityInner, for the one task: what is
@@ -665,7 +667,7 @@ public final class Tasks {
                 task.remove(existing);
                 task.add(existing);
                 existing.newIntents.add(new com.android.internal.content.ReferrerIntent(intent, from));
-                bringToTop(existing);
+                if (launch || existing.state == State.RESUMED) bringToTop(existing);
                 return;
             }
             if (existing != null) {
@@ -681,7 +683,7 @@ public final class Tasks {
                         || (flags & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0;
                 if (reuse) {
                     existing.newIntents.add(new com.android.internal.content.ReferrerIntent(intent, from));
-                    bringToTop(existing);
+                    if (launch || existing.state == State.RESUMED) bringToTop(existing);
                     return;
                 }
                 finish(existing, android.app.Activity.RESULT_CANCELED, null);
@@ -691,20 +693,38 @@ public final class Tasks {
                         || (flags & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0)) {
                     // singleTop: the top instance gets the intent instead.
                     t.newIntents.add(new com.android.internal.content.ReferrerIntent(intent, from));
-                    bringToTop(t);
+                    if (launch || t.state == State.RESUMED) bringToTop(t);
                     return;
                 }
             }
         }
         Record r = new Record(info, intent, from, resultTo, resultWho, requestCode);
-        r.options = mStartOptions;
         Record prev = top();
+        if (!launch) {
+            // Under the top of startActivities: in the task, made when it is revealed. Its box is
+            // the window's then (windowOnRevealed).
+            r.ownsBox = prev == null || occludesParent(info);
+            task.add(r);
+            return;
+        }
+        r.options = mStartOptions;
         windowOnStart(r, prev == null);
         task.add(r);
-        if (prev != null) toTop(r);
-        if (prev != null && prev.state == State.RESUMED) {
+        // TaskFragment.resumeTopActivity: the resumed activity is paused first, and one already
+        // pausing (finished by this start: FLAG_ACTIVITY_CLEAR_TASK, a clear-top that makes its
+        // target again) is waited for; `r` is launched when it reports paused. The resumed one is
+        // the top, but for startActivities' last start, whose records under it are over it.
+        Record resumed = null, pausing = null;
+        for (Record c : task) {
+            if (c.state == State.RESUMED) resumed = c;
+            else if (c.state == State.PAUSING) pausing = c;
+        }
+        if (prev != null || pausing != null) toTop(r);
+        if (resumed != null) {
             pendingLaunch = r;
-            pause(prev, true);
+            pause(resumed, true);
+        } else if (pausing != null) {
+            pendingLaunch = r;
         } else {
             realStart(r);
         }
@@ -735,21 +755,22 @@ public final class Tasks {
         return null;
     }
 
-    /** startActivities: every record on the task in order, the last one started as a start is (the
-     *  resumed activity paused first); the others wait, not launched, until revealed. */
-    void startAll(ActivityInfo[] infos, Intent[] intents, String from) {
-        Record prev = top();
-        int last = infos.length - 1;
-        for (int i = 0; i < last; i++) task.add(new Record(infos[i], intents[i], from, null, null, -1));
-        Record r = new Record(infos[last], intents[last], from, null, null, -1);
-        task.add(r);
-        if (prev != null && prev.state == State.RESUMED) {
-            pendingLaunch = r;
-            pause(prev, true);
-        } else {
-            realStart(r);
+    /** ActivityStartController.startActivities: each intent started in order by the rules of a single
+     *  start, its flags and launch mode deciding (TaskStackBuilder's first intent clears the task:
+     *  FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK), none for a result. Only the last is
+     *  launched (the resumed activity paused first) and takes the options; the others wait in the
+     *  task, not made, until revealed. */
+    void startAll(ActivityInfo[] infos, Intent[] intents, String from, Bundle options) {
+        try {
+            int last = infos.length - 1;
+            for (int i = 0; i <= last; i++) {
+                mStartOptions = i == last && options != null ? android.app.ActivityOptions.fromBundle(options) : null;
+                startInner(infos[i], intents[i], from, null, null, -1, i == last);
+            }
+        } finally {
+            mStartOptions = null;
+            persist();
         }
-        persist();
     }
 
     /** The transition to `r` is prepared (AppTransition.prepareAppTransition, with the start's options): its
@@ -926,7 +947,10 @@ public final class Tasks {
         }
         if (r.state == State.RESUMED) {
             pause(r, false);
-        } else if (r.state == State.PAUSED || r.state == State.STOPPED || !r.launched && r != pendingLaunch) {
+        } else if (r.state == State.PAUSED || r.state == State.STOPPING || r.state == State.STOPPED
+                || !r.launched && r != pendingLaunch) {
+            // One whose stop is still on its way is destroyed after it (the client takes them in
+            // order): left for its stop's report, nothing destroyed it then.
             destroy(r);
         }
         persist();
