@@ -45,6 +45,7 @@ public final class RunFilesRepairTest {
     /** What a start does to the two directories (Boot.run, in this order). */
     static void start(File code, File data) {
         Boot.repairRunFilesMovedToDataDir(code, data);
+        Boot.repairShortcutsMovedToDataDir(code, data);
         Boot.migrateAppDataOutOfCodeDir(code, data);
         Boot.ensureCodeDirLinks(code, data);
     }
@@ -112,6 +113,55 @@ public final class RunFilesRepairTest {
         code.mkdirs();
         start(code, data);
         check("an app file of another name is kept", new File(data, "applinks.json").isFile());
+
+        // 6. The published shortcuts and their icons (ShortcutStore) are Win.apk's too.
+        clean(root);
+        write(new File(code, "shortcuts.parcel"), "shortcuts");
+        write(new File(code, "shortcuts/a.ico"), "icon");
+        write(new File(data, "files/app.db"), "app");
+        start(code, data);
+        for (String n : new String[] {"shortcuts.parcel", "shortcuts"}) {
+            Path p = new File(code, n).toPath();
+            check(n + " stays in the code dir, not a link", Files.exists(p) && !Files.isSymbolicLink(p));
+            check(n + " is not copied to the data dir", !new File(data, n).exists());
+        }
+
+        // 7. An older build's state: the shortcuts moved, links left. They come back; a phone keeps them.
+        clean(root);
+        write(new File(data, "shortcuts.parcel"), "published");
+        write(new File(data, "shortcuts/a.ico"), "icon");
+        code.mkdirs();
+        Files.createSymbolicLink(new File(code, "shortcuts.parcel").toPath(),
+            code.toPath().relativize(new File(data, "shortcuts.parcel").toPath()));
+        Files.createSymbolicLink(new File(code, "shortcuts").toPath(),
+            code.toPath().relativize(new File(data, "shortcuts").toPath()));
+        start(code, data);
+        Path parcel = new File(code, "shortcuts.parcel").toPath();
+        check("the moved shortcuts are a file of the code dir again", Files.isRegularFile(parcel,
+            java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            && "published".equals(new String(Files.readAllBytes(parcel), StandardCharsets.UTF_8)));
+        check("and gone from the data dir", !new File(data, "shortcuts.parcel").exists());
+        check("the icons' link is gone, and none is made again", !Files.exists(new File(code, "shortcuts").toPath(),
+            java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        check("a folder of that name in the data dir is left alone", new File(data, "shortcuts/a.ico").isFile());
+
+        // 8. Moved shortcuts no link leads to (the code dir was replaced since): not brought back.
+        clean(root);
+        write(new File(data, "shortcuts.parcel"), "of an install since replaced");
+        code.mkdirs();
+        start(code, data);
+        check("stale shortcuts are deleted", !new File(data, "shortcuts.parcel").exists());
+        check("and no link to them is made", !Files.exists(new File(code, "shortcuts.parcel").toPath(),
+            java.nio.file.LinkOption.NOFOLLOW_LINKS));
+
+        // 9. Shortcuts published since the move (a save replaced the link with a file) win over the moved copy.
+        clean(root);
+        write(new File(code, "shortcuts.parcel"), "new");
+        write(new File(data, "shortcuts.parcel"), "old");
+        start(code, data);
+        check("the code dir's shortcuts are kept", "new".equals(new String(
+            Files.readAllBytes(new File(code, "shortcuts.parcel").toPath()), StandardCharsets.UTF_8)));
+        check("the older moved copy is deleted", !new File(data, "shortcuts.parcel").exists());
 
         clean(root);
         if (failed == 0) {

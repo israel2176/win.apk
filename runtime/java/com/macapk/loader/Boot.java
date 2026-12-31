@@ -463,7 +463,9 @@ public final class Boot {
         "AndroidManifest.txt", "aot-guard.txt", "notifications",
         // The app's run files the system keeps for it (RUN_FILES below).
         "task-state.parcel", "task-state.parcel.part", "applinks.txt", "applinks.txt.tmp",
-        "host-urls", "last-crash");
+        "host-urls", "last-crash",
+        // The shortcuts the app published and their icons for the jump list (ShortcutStore).
+        "shortcuts.parcel", "shortcuts.parcel.part", "shortcuts");
 
     /** Run files Win.apk keeps in the code dir, which older builds took for the app's: the
      *  migration below moved them to the data dir and left a link, and ensureCodeDirLinks made
@@ -502,6 +504,39 @@ public final class Boot {
         if (fixed > 0) {
             NativeLog.i(TAG, "run files: removed " + fixed + " link(s) and moved copies of Win.apk's "
                 + "run files (an older build took them for the app's)");
+        }
+    }
+
+    /** The same for what ShortcutStore keeps in the code dir, which was missing from CODE_DIR_OURS too.
+     *  The published shortcuts a link leads to are not stale as a saved task is: a phone keeps them
+     *  until the app removes them or its data is cleared, so that file comes back to the code dir,
+     *  where the launcher's "clear data" deletes it. A copy no link leads to was left by an install
+     *  since replaced, and one beside a real file is the older (every save replaces the link with a
+     *  file): both are dropped. The icons' folder shares its name with what an app may keep in its
+     *  own data dir, so only its link goes: the icons are written again when the shortcuts are next
+     *  published. Never throws. */
+    static void repairShortcutsMovedToDataDir(File codeDir, File dataDir) {
+        if (codeDir == null || dataDir == null || codeDir.equals(dataDir)) return;
+        for (String name : new String[] {"shortcuts.parcel", "shortcuts.parcel.part", "shortcuts"}) {
+            java.nio.file.Path at = new File(codeDir, name).toPath();
+            java.nio.file.Path moved = new File(dataDir, name).toPath();
+            try {
+                boolean linked = java.nio.file.Files.isSymbolicLink(at);
+                if (linked) java.nio.file.Files.delete(at);
+                if (name.equals("shortcuts")
+                        || !java.nio.file.Files.isRegularFile(moved, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                if (linked && name.equals("shortcuts.parcel")) {
+                    java.nio.file.Files.move(moved, at);
+                    NativeLog.i(TAG, "run files: the published shortcuts are back in " + codeDir.getName()
+                        + " (an older build took them for the app's)");
+                } else {
+                    java.nio.file.Files.delete(moved);
+                }
+            } catch (Throwable t) {
+                NativeLog.w(TAG, "run files: could not repair " + name + ": " + t);
+            }
         }
     }
 
@@ -1639,6 +1674,7 @@ public final class Boot {
         // or reinstall replaces. Move what apps already wrote there home, once,
         // before any app code (or SoLoader lookup below) runs.
         repairRunFilesMovedToDataDir(new File(appDir), persistentDataDir);
+        repairShortcutsMovedToDataDir(new File(appDir), persistentDataDir);
         migrateAppDataOutOfCodeDir(new File(appDir), persistentDataDir);
         ensureCodeDirLinks(new File(appDir), persistentDataDir);
         if (appCl instanceof AppClassLoader aclData) aclData.macapkSetDataDir(persistentDataDir);
