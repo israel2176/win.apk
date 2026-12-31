@@ -366,7 +366,7 @@ public final class GmsTokensTest {
             }
         }
         // Who owns the account is the host's to say, from how the process was started: no Java
-        // source declares it, and only the runtime's main and the Binder test's set it.
+        // source declares it, and only the runtime's main and the tests of the host's side set it.
         List<String> declares = new ArrayList<>(), sets = new ArrayList<>();
         for (String root : new String[] { "runtime/java", "windows/java", "windows/host", "windows/src",
                 "windows/launcher", "windows/test" }) {
@@ -389,7 +389,8 @@ public final class GmsTokensTest {
         check("no source declares its process the account's owner", declares.isEmpty(), declares.toString());
         Collections.sort(sets);
         check("the host alone says who owns the account",
-                sets.equals(List.of("windows/host/runtime_main.cpp", "windows/test/binder_test.cpp")), sets.toString());
+                sets.equals(List.of("windows/host/runtime_main.cpp", "windows/test/binder_test.cpp",
+                        "windows/test/data_protection_test.cpp")), sets.toString());
         check("no other code reads the master token or the token files", found.isEmpty(), found.toString());
         String auth = new String(Files.readAllBytes(new File(repo, "runtime/java/com/macapk/gms/GoogleAuthClient.java")
                 .toPath()), StandardCharsets.UTF_8);
