@@ -800,7 +800,19 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Win.apk is up to date (version {0}).", L"Win.apk מעודכנת (גרסה {0})."},
         {L"Version {0} is available.", L"גרסה {0} זמינה."},
         {L"A new version of Win.apk is available: {0}.", L"יש גרסה חדשה של Win.apk: {0}."},
-        {L"Couldn't check for updates. Check the internet connection.", L"לא ניתן היה לבדוק אם יש עדכונים. יש לבדוק את החיבור לאינטרנט."},
+        {L"Couldn't check for updates: GitHub could not be reached. Check the internet connection.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: לא הייתה אפשרות להגיע אל GitHub. יש לבדוק את החיבור לאינטרנט."},
+        {L"Couldn't check for updates: GitHub could not be reached (error {0}). Check the internet connection.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: לא הייתה אפשרות להגיע אל GitHub (שגיאה {0}). יש לבדוק את החיבור "
+         L"לאינטרנט."},
+        {L"Couldn't check for updates: GitHub answered {0}, which usually means too many requests from this network. "
+         L"Try again in an hour.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: GitHub ענה {0}, ובדרך כלל פירוש הדבר שנשלחו יותר מדי בקשות מהרשת הזו. "
+         L"אפשר לנסות שוב בעוד שעה."},
+        {L"Couldn't check for updates: GitHub answered {0}. Try again later.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: GitHub ענה {0}. אפשר לנסות שוב מאוחר יותר."},
+        {L"Couldn't check for updates: GitHub's answer could not be read. Try again later.",
+         L"לא ניתן היה לבדוק אם יש עדכונים: לא הייתה אפשרות לקרוא את התשובה של GitHub. אפשר לנסות שוב מאוחר יותר."},
         {L"What's new", L"מה חדש"},
         {L"What's new in {0}", L"מה חדש בגרסה {0}"},
         {L"Released {0}", L"תאריך פרסום: {0}"},
@@ -2458,10 +2470,11 @@ HINTERNET http_session() {
 // gets the bytes so far and the total (0 when unknown); `headers` are more
 // request headers ("Name: value", CRLF between); `session` defaults to
 // http_session(). Returns the HTTP status, 0 when the server could not be reached or
-// the body broke off.
+// the body broke off; `error`, when given, then gets WinHTTP's error for a server not reached (0 otherwise).
 int http_get(const std::wstring& url, const fs::path& out, const std::wstring& etag, std::wstring* new_etag,
              const std::function<void(uint64_t, uint64_t)>& progress, const std::wstring& headers = L"",
-             HINTERNET session = nullptr) {
+             HINTERNET session = nullptr, DWORD* error = nullptr) {
+    if (error) *error = 0;
     URL_COMPONENTS uc{};
     uc.dwStructSize = sizeof(uc);
     uc.dwHostNameLength = uc.dwUrlPathLength = uc.dwExtraInfoLength = static_cast<DWORD>(-1);
@@ -2545,6 +2558,8 @@ int http_get(const std::wstring& url, const fs::path& out, const std::wstring& e
                 status = 0;
             }
         }
+    } else if (error) {
+        *error = GetLastError();  // of the connect, the request or the answer: whichever did not come about
     }
     if (request) WinHttpCloseHandle(request);
     if (connection) WinHttpCloseHandle(connection);
@@ -2939,13 +2954,18 @@ DWORD WINAPI update_check_thread(void* param) {
             std::getline(f, s);
             etag = utf8_to_wide(s);
         }
+        DWORD error = 0;
         const int status = http_get(kReleasesUrl, releases_file(), etag, &new_etag, {},
                                     L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28",
-                                    updater_session());
+                                    updater_session(), &error);
         if (status == 200) {
             std::ofstream(releases_etag_file(), std::ios::binary | std::ios::trunc) << wide_to_utf8(new_etag);
         }
         c->reached = status == 200 || (status == 304 && have);
+        // What GitHub said instead of the list (its rate limit answers 403 or 429), or why it was not reached:
+        // the two are different things to tell the user.
+        c->status = c->reached ? 0 : status;
+        c->error = error;
         read = c->reached || have;  // unreached, the answer kept still shows a newer version found before
     }
     if (read) {
@@ -8477,6 +8497,32 @@ void show_update() {
     g_page.reveal = static_cast<int>(g_updates_section);
 }
 
+// Why the last check got no list of releases (UpdateTracker::failure): GitHub not reached is the connection's
+// matter; GitHub answering with a status is not, and its rate limit (403 or 429 for a network that asked too often
+// within the hour) passes by itself.
+std::wstring update_failure_text() {
+    using Failure = UpdateTracker::Failure;
+    switch (g_update.failure()) {
+        case Failure::kAnswered: {
+            const int status = g_update.failed_status();
+            return fmt(status == 403 || status == 429
+                           ? L"Couldn't check for updates: GitHub answered {0}, which usually means too many "
+                             L"requests from this network. Try again in an hour."
+                           : L"Couldn't check for updates: GitHub answered {0}. Try again later.",
+                       {std::to_wstring(status)});
+        }
+        case Failure::kUnreadable:
+            return tr(L"Couldn't check for updates: GitHub's answer could not be read. Try again later.");
+        default:
+            return g_update.failed_error() != 0
+                       ? fmt(L"Couldn't check for updates: GitHub could not be reached (error {0}). Check the "
+                             L"internet connection.",
+                             {std::to_wstring(g_update.failed_error())})
+                       : std::wstring(tr(L"Couldn't check for updates: GitHub could not be reached. Check the "
+                                         L"internet connection."));
+    }
+}
+
 void update_checked(UpdateCheck& c) {
     const bool newer = c.found && compare_versions(c.latest.version, version()) > 0;
     const UpdateTracker::Say say = g_update.checked(c, std::move(c.latest), newer, setting(L"AutoUpdate", 1) != 0);
@@ -8485,7 +8531,7 @@ void update_checked(UpdateCheck& c) {
     switch (say) {
         case UpdateTracker::Say::kNothing: break;
         case UpdateTracker::Say::kCouldNotCheck:
-            info(tr(L"Couldn't check for updates. Check the internet connection."), kError);
+            info(update_failure_text(), kError);
             break;
         case UpdateTracker::Say::kUpToDate:
             info(fmt(L"Win.apk is up to date (version {0}).", {version()}), kSuccess);
@@ -8612,7 +8658,7 @@ std::vector<Section> update_sections() {
     std::wstring status;
     if (g_update.asking()) status = tr(L"Checking for updates…");
     else if (newer) status = fmt(L"Version {0} is available.", {r.version});
-    else if (g_update.fetch_failed()) status = tr(L"Couldn't check for updates. Check the internet connection.");
+    else if (g_update.fetch_failed()) status = update_failure_text();
     else if (const DWORD last = setting(L"LastUpdateCheck", 0)) {
         status = g_update.known() != UpdateTracker::Known::kNothing ? fmt(L"Win.apk is up to date. Last checked {0}.", {long_date(unix_filetime(last))})
                                : fmt(L"Last checked {0}.", {long_date(unix_filetime(last))});

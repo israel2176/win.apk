@@ -524,6 +524,7 @@ void test_updates() {
         check("GitHub not reached, by hand: could not check",
               t.checked(result(true, true, false, true, true), v2, true, true) == Say::kCouldNotCheck &&
                   t.fetch_failed());
+        check("with no status: GitHub was not reached", t.failure() == Tracker::Failure::kUnreached);
         check("the newer version found before is still known", t.available() && t.latest().version == L"2.0");
         t.begin_check(true);
         check("GitHub not reached and nothing kept: failed, what was known stays",
@@ -538,6 +539,26 @@ void test_updates() {
         t.begin_check(true);
         check("an answer that cannot be read is a failure too",
               t.checked(result(true, true, true, false, false), {}, false, true) == Say::kCouldNotCheck);
+        check("which is: unreadable", t.failure() == Tracker::Failure::kUnreadable && t.failed_status() == 0);
+        {
+            auto limited = result(true, true, false, false, false);
+            limited.status = 403;
+            t.begin_check(true);
+            check("GitHub answers 403 (its rate limit): could not check, answered, with the status",
+                  t.checked(limited, {}, false, true) == Say::kCouldNotCheck &&
+                      t.failure() == Tracker::Failure::kAnswered && t.failed_status() == 403);
+            auto offline = result(true, true, false, false, false);
+            offline.error = 12007;
+            t.begin_check(true);
+            check("no connection: unreached, with Windows' error and no status",
+                  t.checked(offline, {}, false, true) == Say::kCouldNotCheck &&
+                      t.failure() == Tracker::Failure::kUnreached && t.failed_error() == 12007 &&
+                      t.failed_status() == 0);
+            t.begin_check(true);
+            t.checked(result(true, false, true, true, true), v2, true, true);
+            check("GitHub answers again: no failure left",
+                  t.failure() == Tracker::Failure::kNone && t.failed_error() == 0);
+        }
         t.begin_check(true);
         check("a list without a release: none known, by hand 'up to date'",
               t.checked(result(true, true, true, true, false), {}, false, true) == Say::kUpToDate &&
