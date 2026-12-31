@@ -378,7 +378,11 @@ public class BaseDexClassLoader extends URLClassLoader {
         if (known != null) return known;
         boolean itf = false;
         java.net.URL u = getResource(owner + ".class");
-        byte[] held = u == null ? null : heldClassBytes(u, owner);
+        // getResource asks the parents first: the owner's jar may be one a loader above holds open.
+        byte[] held = null;
+        for (ClassLoader l = this; u != null && held == null && l != null; l = l.getParent()) {
+            if (l instanceof BaseDexClassLoader) held = ((BaseDexClassLoader) l).heldClassBytes(u, owner);
+        }
         if (held != null) {
             itf = (classAccessFlags(held) & 0x0200) != 0;
         } else if (u != null) {

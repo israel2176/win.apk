@@ -16,6 +16,8 @@
 //     ClassNotFoundException.
 //   * an InMemoryDexClassLoader, and a DexClassLoader whose converted jar was
 //     deleted, load their own classes: from the jar they hold open;
+//   * a class of a loader below an InMemoryDexClassLoader calls a static method
+//     of an interface that loader has: the call's constant is put right;
 //   * a DexFile's cookie goes with the DexFile: a loader nothing refers to is
 //     collected with it.
 //
@@ -53,6 +55,11 @@ public final class InMemoryDexElementsTest {
 
     /** A DEX 035 file defining one public class {@code descriptor} ("La/b/C;") that extends Object. */
     static byte[] dex(String descriptor) throws Exception {
+        return dex(descriptor, 0x0001);
+    }
+
+    /** The same with the class's access flags given. */
+    static byte[] dex(String descriptor, int accessFlags) throws Exception {
         String[] strings = {"Ljava/lang/Object;", descriptor};
         Arrays.sort(strings);  // string_ids are sorted; both are ASCII
         int objectIdx = strings[0].equals("Ljava/lang/Object;") ? 0 : 1;
@@ -90,7 +97,7 @@ public final class InMemoryDexElementsTest {
         body.putInt(stringOff[0]).putInt(stringOff[1]);
         body.putInt(0).putInt(1);  // type_ids: descriptor string indices, in string order
         body.position(classDefs);
-        body.putInt(classIdx).putInt(0x0001).putInt(objectIdx).putInt(0).putInt(-1).putInt(0).putInt(0).putInt(0);
+        body.putInt(classIdx).putInt(accessFlags).putInt(objectIdx).putInt(0).putInt(-1).putInt(0).putInt(0).putInt(0);
 
         body.position(0);
         body.put("dex\n035\0".getBytes(StandardCharsets.US_ASCII));
@@ -254,6 +261,57 @@ public final class InMemoryDexElementsTest {
         }
         check("a DexClassLoader loads its class with the converted jar deleted",
               ofFile != null && ofFile.getClassLoader() == fromFile, ofFile);
+
+        // A class of a child loader calls a static method of an interface an InMemoryDexClassLoader above
+        // it has. Converted apart from the interface, the call carries a Methodref, which HotSpot refuses
+        // for an interface; the child reads what the owner is from the jar the parent holds open and
+        // puts the tag right. The interface here has no such method, so the call then ends as it does
+        // on ART, NoSuchMethodError.
+        InMemoryDexClassLoader holder = new InMemoryDexClassLoader(
+                direct(dex("Lwinapk/test/Batch;", 0x0601), 512), top);  // public abstract interface
+        check("the parent's class is an interface", holder.loadClass("winapk.test.Batch").isInterface(), null);
+        java.nio.file.Path work = java.nio.file.Files.createTempDirectory("winapk-elements-call");
+        java.nio.file.Files.createDirectories(work.resolve("src"));
+        java.nio.file.Files.writeString(work.resolve("src/Batch.java"),
+                "package winapk.test; public interface Batch { static String scoped() { return \"scoped\"; } }");
+        java.nio.file.Files.writeString(work.resolve("src/Caller.java"),
+                "package winapk.test; public class Caller { public static String run() { return Batch.scoped(); } }");
+        int rc = javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-d", work.resolve("out").toString(),
+                work.resolve("src/Batch.java").toString(), work.resolve("src/Caller.java").toString());
+        check("the caller compiles", rc == 0, null);
+        byte[] caller = java.nio.file.Files.readAllBytes(work.resolve("out/winapk/test/Caller.class"));
+        for (int i = 1, at = 10, count = (caller[8] & 0xff) << 8 | (caller[9] & 0xff); i < count; i++) {
+            int tag = caller[at] & 0xff;
+            if (tag == 11) caller[at] = 10;  // InterfaceMethodref -> Methodref, as the converter writes it
+            switch (tag) {
+                case 1 -> at += 3 + ((caller[at + 1] & 0xff) << 8 | (caller[at + 2] & 0xff));
+                case 7, 8, 16, 19, 20 -> at += 3;
+                case 15 -> at += 4;
+                case 5, 6 -> { at += 9; i++; }
+                default -> at += 5;
+            }
+        }
+        java.io.File callerJar = work.resolve("caller.jar").toFile();
+        try (java.util.zip.ZipOutputStream z =
+                     new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(callerJar))) {
+            z.putNextEntry(new java.util.zip.ZipEntry("winapk/test/Caller.class"));
+            z.write(caller);
+            z.closeEntry();
+        }
+        try (PathClassLoader child = new PathClassLoader(callerJar.getPath(), holder)) {
+            Throwable thrown = null;
+            try {
+                child.loadClass("winapk.test.Caller").getMethod("run").invoke(null);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                thrown = e.getCause();
+            }
+            check("a call to an interface of an InMemoryDexClassLoader above is linked as an interface's",
+                  thrown instanceof NoSuchMethodError, thrown);
+        }
+        try (var w = java.nio.file.Files.walk(work)) {
+            w.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+        }
 
         // ART frees a DexFile's cookie with the DexFile: a loader nothing refers to goes, with its
         // DexFile and the jar that holds open. One still referred to keeps its cookie.
