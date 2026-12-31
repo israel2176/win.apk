@@ -6,13 +6,15 @@
 //   4xx / 5xx {"error"}                       nothing was opened
 //
 // The address is in a public program, so anyone can post here. Therefore: the sender chooses no part of the issue's
-// structure; every text they send is in a code block, where it makes no link, picture or mention; and a sender and a
-// day have a limit. The sender's address is kept only as a keyed hash, for that day's count, and never in the issue.
+// structure; every text they send is in a code block, where it makes no link, picture or mention; and a sender, an
+// hour and a day have a limit. The sender's address (an IPv6 address's network) is kept only as a keyed hash, for
+// that day's count, and never in the issue.
 
 const MAX_REQUEST = 100_000;
 const FIELDS = { app: 100, package: 200, appVersion: 60, winapk: 40, windows: 100, graphics: 150, what: 2000, log: 40_000 };
 const PER_SENDER = 5; // a day
 const PER_DAY = 100; // from everyone
+const PER_HOUR = 20; // from everyone: one burst does not use the day up
 const REMEMBER_DAYS = 60; // which issue a failure has
 
 export default {
@@ -30,8 +32,13 @@ export default {
     const report = parseReport(text);
     if (!report) return reply(400, { error: "not a report" });
 
-    const sender = await keyedHash(env.GITHUB_APP_KEY, request.headers.get("cf-connecting-ip") || "");
-    if (!(await limits(env, { op: "take", sender })).ok) return reply(429, { error: "too many reports today" });
+    const sender = await keyedHash(env.GITHUB_APP_KEY, senderOf(request.headers.get("cf-connecting-ip") || ""));
+    const taken = await limits(env, { op: "take", sender });
+    if (!taken.ok) {
+      return taken.retry
+        ? reply(429, { error: "too many reports this hour" }, { "retry-after": String(taken.retry) })
+        : reply(429, { error: "too many reports today" });
+    }
     try {
       return await openIssue(env, report);
     } catch (e) {
@@ -41,8 +48,23 @@ export default {
   },
 };
 
-function reply(status, body) {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+function reply(status, body, headers = {}) {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+// Who a sender's limit counts: an IPv4 address, or the /64 of an IPv6 one, since a network that gives IPv6 gives each
+// customer at least that many addresses to choose from.
+export function senderOf(ip) {
+  const v4 = /^(?:::ffff:)?(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.split("%")[0].toLowerCase().split("::");
+  const groups = head ? head.split(":") : [];
+  if (tail !== undefined) {
+    const last = tail ? tail.split(":") : [];
+    groups.push(...Array(Math.max(0, 8 - groups.length - last.length)).fill("0"), ...last);
+  }
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
 }
 
 // The report's fields, cleaned and cut to their lengths; null when it is none.
@@ -202,6 +224,7 @@ export class Limits {
   constructor(ctx) {
     this.sql = ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS sent (day INTEGER, sender TEXT, n INTEGER, PRIMARY KEY (day, sender))");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS hours (hour INTEGER PRIMARY KEY, n INTEGER)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS failures (key TEXT PRIMARY KEY, number INTEGER, day INTEGER)");
   }
 
@@ -209,15 +232,18 @@ export class Limits {
     const { op, sender, key, number } = await request.json();
     const day = Math.floor(Date.now() / 86_400_000);
     if (op === "take") {
+      const hour = Math.floor(Date.now() / 3_600_000);
       this.sql.exec("DELETE FROM sent WHERE day < ?", day);
+      this.sql.exec("DELETE FROM hours WHERE hour < ?", hour);
       const all = this.sql.exec("SELECT COALESCE(SUM(n), 0) AS n FROM sent WHERE day = ?", day).toArray()[0].n;
       const own = this.sql.exec("SELECT n FROM sent WHERE day = ? AND sender = ?", day, sender).toArray()[0]?.n ?? 0;
-      const ok = all < PER_DAY && own < PER_SENDER;
-      if (ok) {
-        this.sql.exec(
-          "INSERT INTO sent VALUES (?, ?, 1) ON CONFLICT (day, sender) DO UPDATE SET n = n + 1", day, sender);
-      }
-      return Response.json({ ok });
+      if (all >= PER_DAY || own >= PER_SENDER) return Response.json({ ok: false });
+      const now = this.sql.exec("SELECT n FROM hours WHERE hour = ?", hour).toArray()[0]?.n ?? 0;
+      // The seconds until the next hour, when a report is taken again.
+      if (now >= PER_HOUR) return Response.json({ ok: false, retry: (hour + 1) * 3600 - Math.floor(Date.now() / 1000) });
+      this.sql.exec("INSERT INTO sent VALUES (?, ?, 1) ON CONFLICT (day, sender) DO UPDATE SET n = n + 1", day, sender);
+      this.sql.exec("INSERT INTO hours VALUES (?, 1) ON CONFLICT (hour) DO UPDATE SET n = n + 1", hour);
+      return Response.json({ ok: true });
     }
     if (op === "find") {
       this.sql.exec("DELETE FROM failures WHERE day < ?", day - REMEMBER_DAYS);

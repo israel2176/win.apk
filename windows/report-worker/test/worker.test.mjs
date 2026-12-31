@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import worker, { Limits, failure, fenced, issueOf, parseReport } from "../src/index.js";
+import worker, { Limits, failure, fenced, issueOf, parseReport, senderOf } from "../src/index.js";
 
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pem = keys.privateKey.export({ type: "pkcs1", format: "pem" }); // as GitHub's download is
@@ -78,13 +78,49 @@ test("the same failure is one issue while it is open", async () => {
   assert.equal((await send({ ...report, winapk: "1.2.0" })).status, 201);
 });
 
-test("a sender's and the day's limits", async () => {
+test("a sender's, the hour's and the day's limits", async (t) => {
   const { gh, send } = setup();
-  for (let i = 0; i < 5; ++i) assert.equal((await send({ ...report, log: "", what: "x" })).status, 201);
-  assert.equal((await send({ ...report, log: "", what: "x" })).status, 429);
-  for (let i = 0; i < 95; ++i) assert.equal((await send({ ...report, log: "", what: "x" }, `5.5.5.${i}`)).status, 201);
-  assert.equal((await send({ ...report, log: "", what: "x" }, "9.9.9.9")).status, 429);
+  const x = { ...report, log: "", what: "x" };
+  let now = 20_000 * 86_400_000; // a day's first moment
+  t.mock.method(Date, "now", () => now);
+  for (let i = 0; i < 5; ++i) assert.equal((await send(x)).status, 201);
+  assert.equal((await send(x)).status, 429);
+  // One sender is an IPv6 /64, however its address is written, and an IPv4 address.
+  for (let i = 0; i < 5; ++i) assert.equal((await send(x, `2001:db8:0:1:${i}::${i}`)).status, 201);
+  assert.equal((await send(x, "2001:0DB8::1:aaaa:bbbb:cccc:dddd")).status, 429);
+  assert.equal((await send(x, "2001:db8:0:2::1")).status, 201);
+  assert.equal((await send(x, "::ffff:1.2.3.4")).status, 429);
+  // An hour takes twenty from everyone, and says when the next one starts.
+  now += 60_000;
+  for (let i = 0; i < 9; ++i) assert.equal((await send(x, `5.5.5.${i}`)).status, 201);
+  const burst = await send(x, "9.9.9.9");
+  assert.equal(burst.status, 429);
+  assert.equal(burst.headers.get("retry-after"), "3540");
+  assert.equal(gh.issues.length, 20);
+  for (let h = 1; h < 5; ++h) {
+    now += 3_600_000;
+    for (let i = 0; i < 20; ++i) assert.equal((await send(x, `6.${h}.5.${i}`)).status, 201);
+    assert.equal((await send(x, "9.9.9.9")).status, 429);
+  }
+  now += 3_600_000;
+  const spent = await send(x, "9.9.9.9");
+  assert.equal(spent.status, 429);
+  assert.equal(spent.headers.get("retry-after"), null);
   assert.equal(gh.issues.length, 100);
+  now += 19 * 3_600_000; // the next day
+  assert.equal((await send(x, "9.9.9.9")).status, 201);
+});
+
+test("who a sender is", () => {
+  assert.equal(senderOf("1.2.3.4"), "1.2.3.4");
+  assert.equal(senderOf("::ffff:1.2.3.4"), "1.2.3.4");
+  assert.equal(senderOf("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
+  assert.equal(senderOf("2001:0db8:0001:0002::6"), "2001:db8:1:2::/64");
+  assert.equal(senderOf("2001:DB8::6"), "2001:db8:0:0::/64");
+  assert.equal(senderOf("::1"), "0:0:0:0::/64");
+  assert.equal(senderOf("fe80::1%eth0"), "fe80:0:0:0::/64");
+  assert.notEqual(senderOf("2001:db8:1:2::1"), senderOf("2001:db8:1:3::1"));
+  assert.equal(senderOf(""), "");
 });
 
 test("what is no report is refused, and opens nothing", async () => {
