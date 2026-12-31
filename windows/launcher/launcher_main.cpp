@@ -157,7 +157,7 @@ constexpr UINT kStoreAppProgress = WM_APP + 6;    // wParam: percent of apk-stor
 constexpr UINT kStoreAppDownloaded = WM_APP + 7;  // wParam: a StoreAppDownload
 constexpr UINT kGmsDone = WM_APP + 10;       // the Google sign-in window closed; wParam: exit code, lParam: new std::wstring (stdout)
 constexpr UINT kRunReady = WM_APP + 11;       // the app's window is up; lParam: new std::wstring (the app's name)
-constexpr UINT kGmsAccount = WM_APP + 12;     // wParam: which asking; lParam: new std::vector<std::wstring> (the accounts)
+constexpr UINT kGmsAccount = WM_APP + 12;     // wParam: which asking; lParam: new std::vector<std::wstring>
 constexpr UINT kUpdateChecked = WM_APP + 13;  // lParam: new UpdateCheck (the check, with its result)
 constexpr UINT kUpdateProgress = WM_APP + 14; // wParam: percent of Win.apk-Setup.exe downloaded
 constexpr UINT kUpdateDownloaded = WM_APP + 15;  // wParam: 0 broke off, else updates.h SetupVerdict + 1
@@ -171,6 +171,7 @@ constexpr UINT kInstallProbed = WM_APP + 25;  // lParam: new InstallProbe (a fil
 constexpr UINT kRunForwarded = WM_APP + 26;   // a shortcut's start (--run) handed over; lParam: new std::wstring (apk)
 constexpr UINT kReportSent = WM_APP + 28;     // lParam: new Report (what the report server answered)
 constexpr UINT kLinkChecked = WM_APP + 27;    // Settings' "Open a link": lParam new LinkCheck (open_link_thread)
+constexpr UINT kAppSizes = WM_APP + 29;       // lParam: new AppSizesJob (an app's sizes, for its details page)
 constexpr UINT_PTR kInfoBarTimer = 2;  // the InfoBar closes itself
 constexpr UINT_PTR kUpdateTimer = 3;   // hourly: is the daily update check due?
 constexpr UINT_PTR kSetupScanTimer = 4;  // the Downloads folder settled: look for new files in it
@@ -446,6 +447,7 @@ const wchar_t* tr(const wchar_t* en) {
         {L"Temporary files. The app makes them again when it needs them.",
          L"קבצים זמניים. האפליקציה יוצרת אותם מחדש כשהיא צריכה."},
         {L"Clear cache", L"ניקוי מטמון"},
+        {L"Calculating…", L"מחשב…"},
         {L"The cache of {0} was cleared.", L"המטמון של {0} נוקה."},
         {L"Clear the storage of {0}?", L"לנקות את הנתונים של {0}?"},
         {L"Everything the app saved, including accounts, files and settings, is deleted for good.",
@@ -9004,17 +9006,71 @@ AotState aot_state(const std::wstring& name) {
 }
 
 // An app's details: how it opens, its permissions, its shortcut and files, and Stop, Update, Remove.
-void show_info(const App& app) {
-    const App a = app;
+// What App details says an app takes on disk. Measuring walks the app's whole trees (what it saved can be
+// gigabytes in many thousands of files), so it is done on a thread (app_sizes_thread), which posts kAppSizes; the
+// page opens at once and says "Calculating…" until then.
+struct AppSizes {
+    uintmax_t apk = 0, files = 0;  // its file with its splits; what Win.apk prepared to run it
+    SavedSizes saved;
+    bool known = false;        // apk and files were measured
+    bool saved_known = false;  // and saved, since it last changed here (Clear storage, Clear cache)
+};
+
+// One measuring, from the library's thread to its own and back.
+struct AppSizesJob {
+    std::wstring name;
+    fs::path apk;
+    std::string pkg;  // empty: the app's package is not known, and what it saved is not measured
+    unsigned asked = 0;
+    AppSizes sizes;
+};
+
+// The sizes the open details page shows, and the number of the last measuring asked for: an answer to an earlier
+// one (another app's page, or the same app's before it changed) is dropped.
+std::shared_ptr<AppSizes> g_app_sizes;
+unsigned g_app_sizes_asked = 0;
+
+void measure_app(AppSizesJob& job) {
     std::error_code ec;
     // A bundle's app is its .apk and the splits beside it (library_files.h): hard links to the installed APKs,
     // so this is what the app takes on disk, once.
-    const fs::path splits = library_dir() / (a.name + L".splits");
-    const bool has_splits = fs::is_directory(splits, ec);
-    const std::wstring apk_size = format_bytes(fs::file_size(a.apk, ec) + (has_splits ? folder_size(splits) : 0));
-    const std::wstring files_size = format_bytes(folder_size(app_dir(a.name)));
+    const fs::path splits = library_dir() / (job.name + L".splits");
+    job.sizes.apk = fs::file_size(job.apk, ec);
+    if (ec) job.sizes.apk = 0;
+    if (fs::is_directory(splits, ec)) job.sizes.apk += folder_size(splits);
+    job.sizes.files = folder_size(app_dir(job.name));
+    if (!job.pkg.empty()) job.sizes.saved = saved_sizes(job.name, job.pkg);
+    job.sizes.known = job.sizes.saved_known = true;
+}
+
+DWORD WINAPI app_sizes_thread(void* param) {
+    auto* job = static_cast<AppSizesJob*>(param);
+    measure_app(*job);
+    if (!PostMessageW(g_main, kAppSizes, 0, reinterpret_cast<LPARAM>(job))) delete job;
+    return 0;
+}
+
+// Asks for the sizes of `a` again, for the page showing `sizes`. What it shows stays until the answer.
+void measure_app_sizes(const App& a, const std::string& pkg, const std::shared_ptr<AppSizes>& sizes) {
+    g_app_sizes = sizes;
+    sizes->saved.running = app_is_running(a.name);  // as of this asking: the page asks again when it changes
+    auto* job = new AppSizesJob{a.name, a.apk, pkg, ++g_app_sizes_asked, {}};
+    if (HANDLE t = CreateThread(nullptr, 0, app_sizes_thread, job, 0, nullptr)) {
+        CloseHandle(t);
+    } else {  // no thread: measured here, as it was
+        measure_app(*job);
+        *sizes = job->sizes;
+        delete job;
+    }
+}
+
+void show_info(const App& app) {
+    const App a = app;
+    std::error_code ec;
+    const bool has_splits = fs::is_directory(library_dir() / (a.name + L".splits"), ec);
     const std::vector<std::string> pkg = package_of(a.name);
-    const auto saved = std::make_shared<SavedSizes>(pkg.empty() ? SavedSizes{} : saved_sizes(a.name, pkg[0]));
+    const auto sizes = std::make_shared<AppSizes>();
+    measure_app_sizes(a, pkg.empty() ? std::string() : pkg[0], sizes);
     Page p;
     p.app = a.name;
     p.title = a.label;
@@ -9022,7 +9078,7 @@ void show_info(const App& app) {
     p.sub += pkg.empty() ? a.name : utf8_to_wide(pkg[0]);
     p.back = true;
     p.from = kLibraryView;
-    p.build = [a, apk_size, has_splits, files_size, pkg, saved] {
+    p.build = [a, has_splits, pkg, sizes] {
         std::vector<Section> out;
         // The orientation the app opens in: what its manifest fixes, or the user's choice for it over the settings'.
         std::vector<Row> window;
@@ -9145,34 +9201,39 @@ void show_info(const App& app) {
         }
         std::vector<Row> storage = {
                         button_row(fmt(has_splits ? L"The app's files  ·  {0}" : L"The app's file  ·  {0}",
-                                       {apk_size}),
+                                       {sizes->known ? format_bytes(sizes->apk) : tr(L"Calculating…")}),
                                    a.apk.wstring(), tr(L"Show"),
                                    [a] { show_in_explorer(a.apk); }),
-                        button_row(fmt(L"Run files  ·  {0}", {files_size}),
+                        button_row(fmt(L"Run files  ·  {0}",
+                                       {sizes->known ? format_bytes(sizes->files) : tr(L"Calculating…")}),
                                    fmt(L"What Win.apk prepared to run the app: {0}",  // a path reads left to right
                                        {g_rtl ? L"\x200E" + app_dir(a.name).wstring() + L"\x200E"
                                               : app_dir(a.name).wstring()}),
                                    tr(L"Open"), [a] { open_path(app_dir(a.name)); })};
         if (!pkg.empty()) {
             // The page is built again when the app starts or stops (refresh_running): what it saved has changed.
-            if (app_is_running(a.name) != saved->running) *saved = saved_sizes(a.name, pkg[0]);
-            Row data = button_row(fmt(L"User data  ·  {0}", {format_bytes(saved->data)}),
+            if (app_is_running(a.name) != sizes->saved.running) measure_app_sizes(a, pkg[0], sizes);
+            const SavedSizes& saved = sizes->saved;
+            const bool known = sizes->saved_known;
+            Row data = button_row(fmt(L"User data  ·  {0}", {known ? format_bytes(saved.data) : tr(L"Calculating…")}),
                                   tr(L"What the app saved: accounts, files and settings."), tr(L"Clear storage…"),
-                                  [a, pkg, saved] {
+                                  [a, pkg, sizes] {
                                       if (!clear_storage(a, pkg[0])) return;
-                                      *saved = saved_sizes(a.name, pkg[0]);
+                                      sizes->saved_known = false;  // "Calculating…" until it is measured again
+                                      measure_app_sizes(a, pkg[0], sizes);
                                       rebuild_page();
                                   }, true);
-            Row cache = button_row(fmt(L"Cache  ·  {0}", {format_bytes(saved->cache)}),
+            Row cache = button_row(fmt(L"Cache  ·  {0}", {known ? format_bytes(saved.cache) : tr(L"Calculating…")}),
                                    tr(L"Temporary files. The app makes them again when it needs them."),
-                                   tr(L"Clear cache"), [a, pkg, saved] {
+                                   tr(L"Clear cache"), [a, pkg, sizes] {
                                        clear_cache(a, pkg[0]);
-                                       *saved = saved_sizes(a.name, pkg[0]);
+                                       sizes->saved_known = false;
+                                       measure_app_sizes(a, pkg[0], sizes);
                                        rebuild_page();
                                    });
-            // Nothing to clear; a running app may have saved something since.
-            data.disabled = !saved->running && saved->data + saved->cache == 0;
-            cache.disabled = !saved->running && saved->cache == 0;
+            // Nothing to clear; a running app may have saved something since. Not measured yet, there may be.
+            data.disabled = known && !saved.running && saved.data + saved.cache == 0;
+            cache.disabled = known && !saved.running && saved.cache == 0;
             storage.push_back(data);
             storage.push_back(cache);
         }
@@ -12364,6 +12425,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             install_files(files);
             if (!text.empty() && text[0] == L'L') show_library(SW_SHOWDEFAULT);
             return TRUE;
+        }
+        case kAppSizes: {  // app_sizes_thread: an app's sizes, for its details page if that is still the one
+            std::unique_ptr<AppSizesJob> job(reinterpret_cast<AppSizesJob*>(lp));
+            if (!g_app_sizes || job->asked != g_app_sizes_asked) return 0;
+            *g_app_sizes = job->sizes;
+            if (g_view == kAppView && g_page.app == job->name) rebuild_page();
+            return 0;
         }
         case kLinkChecked: {
             std::unique_ptr<LinkCheck> c(reinterpret_cast<LinkCheck*>(lp));
