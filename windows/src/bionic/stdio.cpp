@@ -59,6 +59,23 @@ int fail_crt() {
 constexpr int kOWrOnly = 01, kORdWr = 02, kOCreat = 0100, kOExcl = 0200, kOTrunc = 01000, kOAppend = 02000,
               kODirectory = 0200000, kOCloexec = 02000000;
 
+// The descriptors open with O_APPEND, each with the handle it was opened on: the C runtime knows which they are
+// and does not say, and pwrite has to (below). A number used again for another file has another handle, or
+// went through g_close first.
+std::atomic<HANDLE> g_append_handle[32768];
+void note_append(int fd, HANDLE h) {
+    if (fd >= 0 && fd < static_cast<int>(std::size(g_append_handle))) g_append_handle[fd].store(h);
+}
+bool opened_to_append(int fd, HANDLE h) {
+    return fd >= 0 && fd < static_cast<int>(std::size(g_append_handle)) && h && g_append_handle[fd].load() == h;
+}
+// dup's new descriptor shares the open file, O_APPEND with it.
+void note_append_dup(int from, int to) {
+    if (to < 0) return;
+    const HANDLE source = reinterpret_cast<HANDLE>(_get_osfhandle(from));
+    note_append(to, opened_to_append(from, source) ? reinterpret_cast<HANDLE>(_get_osfhandle(to)) : nullptr);
+}
+
 // open(2) of a file: as Linux has it, others may delete or rename it while it is open, which the CRT's own open
 // does not let them.
 int open_shared(const std::wstring& file, int f, unsigned mode) {
@@ -75,7 +92,10 @@ int open_shared(const std::wstring& file, int f, unsigned mode) {
     }
     const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h),
                                    (f & (kOWrOnly | kORdWr) ? 0 : _O_RDONLY) | (f & kOAppend ? _O_APPEND : 0));
-    if (fd >= 0) return fd;
+    if (fd >= 0) {
+        note_append(fd, (f & kOAppend) ? h : nullptr);
+        return fd;
+    }
     CloseHandle(h);
     return fail_crt();
 }
@@ -568,6 +588,7 @@ WINAPK_GUEST_ABI int g_close(int fd) {
     if (fd_close(fd)) return 0;
     if (fd_is_host_std(fd)) return 0;  // the runtime's log stays open
     const FileClosing closing(fd);
+    note_append(fd, nullptr);
     return _close(fd) < 0 ? fail_crt() : 0;
 }
 // The owner tags, one a descriptor, as Bionic's (libc/bionic/fdsan.cpp); what breaks one is reported
@@ -646,29 +667,68 @@ WINAPK_GUEST_ABI int64_t g_lseek(int fd, int64_t off, int whence) {
     const int64_t r = _lseeki64(fd, off, whence);
     return r < 0 ? fail_crt() : r;
 }
-// pread/pwrite at an offset without moving the file position.
+// pread/pwrite: the bytes at an offset, the file position left where it was. The offset goes with the read or
+// write itself (OVERLAPPED), so two threads on one descriptor each get their own bytes: a seek, a read and a seek
+// back were three calls another thread's came between. Windows still moves a synchronous handle's position
+// after such a call; it is put back, one such call on a descriptor at a time (a read() or lseek() on the same
+// descriptor in another thread meanwhile may still see it moved).
+std::mutex g_positioned_io[64];
+// 0 at the end of the file, -1 with errno set, else `ok`'s bytes.
+int64_t positioned_result(bool ok, DWORD bytes, bool reading) {
+    if (ok) return bytes;
+    const DWORD error = GetLastError();
+    if (reading && (error == ERROR_HANDLE_EOF || error == ERROR_BROKEN_PIPE)) return 0;
+    // A handle not open for it: EBADF, as the C runtime's read and write say it.
+    if (error == ERROR_ACCESS_DENIED) return *guest_errno() = kEBADF, -1;
+    set_errno_from_win32(error);
+    return -1;
+}
+// The position is not a pipe's or a socket's to give (ESPIPE); a character device has none and reads or
+// writes as ever. True when `fd` is an object, with the call's answer in `*result`.
+bool positioned_object(int fd, void* buf, const void* from, size_t n, int64_t* result) {
+    const auto o = fd_object(fd);
+    if (!o) return false;
+    if ((o->mode() & 0170000) == 0020000) *result = buf ? o->read(buf, n) : o->write(from, n);
+    else *result = (*guest_errno() = kESPIPE, -1);
+    return true;
+}
 WINAPK_GUEST_ABI int64_t g_pread(int fd, void* buf, size_t n, int64_t off) {
-    const int64_t at = _lseeki64(fd, 0, SEEK_CUR);
-    if (at < 0 || _lseeki64(fd, off, SEEK_SET) < 0) return fail_crt();
-    const int r = _read(fd, buf, static_cast<unsigned>(n));
-    const int e = errno;
-    _lseeki64(fd, at, SEEK_SET);
-    if (r < 0) {
-        set_errno_from_crt(e);
-        return -1;
-    }
+    int64_t result;
+    if (positioned_object(fd, buf, nullptr, n, &result)) return result;
+    if (off < 0) return *guest_errno() = kEINVAL, -1;
+    const HANDLE h = fd < 0 ? INVALID_HANDLE_VALUE : reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (h == INVALID_HANDLE_VALUE) return *guest_errno() = kEBADF, -1;
+    std::lock_guard<std::mutex> hold(g_positioned_io[static_cast<unsigned>(fd) % std::size(g_positioned_io)]);
+    LARGE_INTEGER at{}, none{};
+    if (!SetFilePointerEx(h, none, &at, FILE_CURRENT)) return positioned_result(false, 0, true);
+    OVERLAPPED where{};
+    where.Offset = static_cast<DWORD>(off);
+    where.OffsetHigh = static_cast<DWORD>(off >> 32);
+    DWORD got = 0;
+    const bool ok = ReadFile(h, buf, static_cast<DWORD>(n > 0x7fffffff ? 0x7fffffff : n), &got, &where) != 0;
+    const int64_t r = positioned_result(ok, got, true);
+    SetFilePointerEx(h, at, nullptr, FILE_BEGIN);
     return r;
 }
 WINAPK_GUEST_ABI int64_t g_pwrite(int fd, const void* buf, size_t n, int64_t off) {
-    const int64_t at = _lseeki64(fd, 0, SEEK_CUR);
-    if (at < 0 || _lseeki64(fd, off, SEEK_SET) < 0) return fail_crt();
-    const int r = _write(fd, buf, static_cast<unsigned>(n));
-    const int e = errno;
-    _lseeki64(fd, at, SEEK_SET);
-    if (r < 0) {
-        set_errno_from_crt(e);
-        return -1;
-    }
+    int64_t result;
+    if (positioned_object(fd, nullptr, buf, n, &result)) return result;
+    if (off < 0) return *guest_errno() = kEINVAL, -1;
+    const HANDLE h = fd < 0 ? INVALID_HANDLE_VALUE : reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (h == INVALID_HANDLE_VALUE) return *guest_errno() = kEBADF, -1;
+    std::lock_guard<std::mutex> hold(g_positioned_io[static_cast<unsigned>(fd) % std::size(g_positioned_io)]);
+    LARGE_INTEGER at{}, none{};
+    if (!SetFilePointerEx(h, none, &at, FILE_CURRENT)) return positioned_result(false, 0, false);
+    OVERLAPPED where{};
+    // Linux appends whatever the offset when the file is open with O_APPEND (pwrite(2), "Bugs"), and so did the
+    // C runtime's write this was; all ones is Windows' "at the end of the file".
+    const uint64_t to = opened_to_append(fd, h) ? ~uint64_t{0} : static_cast<uint64_t>(off);
+    where.Offset = static_cast<DWORD>(to);
+    where.OffsetHigh = static_cast<DWORD>(to >> 32);
+    DWORD put = 0;
+    const bool ok = WriteFile(h, buf, static_cast<DWORD>(n > 0x7fffffff ? 0x7fffffff : n), &put, &where) != 0;
+    const int64_t r = positioned_result(ok, put, false);
+    SetFilePointerEx(h, at, nullptr, FILE_BEGIN);
     return r;
 }
 WINAPK_GUEST_ABI int64_t g_read_chk(int fd, void* buf, size_t n, size_t bn) {
@@ -705,10 +765,12 @@ WINAPK_GUEST_ABI int g_dup(int fd) {
     const int o = fd_dup(fd, -1);
     if (o != -2) return o;
     const int r = _dup(fd);
-    return r < 0 ? fail_crt() : r;
+    if (r < 0) return fail_crt();
+    note_append_dup(fd, r);
+    return r;
 }
 WINAPK_GUEST_ABI int g_dup2(int fd, int to) {
-    if (fd != to) fd_close_on_exec(to, false);
+    if (fd != to) fd_close_on_exec(to, false), note_append(to, nullptr);
     const int o = fd_dup(fd, to);
     if (o != -2) return o;
     fd_close(to);  // a file replacing an object
@@ -716,7 +778,9 @@ WINAPK_GUEST_ABI int g_dup2(int fd, int to) {
     // /dev/null, a log file) would take the runtime's log with it.
     if (fd_is_host_std(to)) return to;
     const FileClosing closing(to);
-    return _dup2(fd, to) < 0 ? fail_crt() : to;
+    if (_dup2(fd, to) < 0) return fail_crt();
+    if (fd != to) note_append_dup(fd, to);
+    return to;
 }
 WINAPK_GUEST_ABI int g_dup3(int fd, int to, int flags) {
     if (fd == to || (flags & ~kOCloexec)) return *guest_errno() = kEINVAL, -1;
