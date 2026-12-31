@@ -432,10 +432,9 @@ bool at_path(int dirfd, const char* path, std::string* out) {
 // failed.
 constexpr char kFifoMarker[16] = {'W', 'i', 'n', '.', 'a', 'p', 'k', ' ', 'F', 'I', 'F', 'O', '\n', 0, 0, 0};
 
-bool is_fifo_marker(const std::wstring& w) {
-    WIN32_FILE_ATTRIBUTE_DATA d;
-    if (!GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &d) ||
-        (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || d.nFileSizeHigh != 0 ||
+// `d`: what the directory says of the file, which most often is enough to say no.
+bool is_fifo_marker(const std::wstring& w, const WIN32_FILE_ATTRIBUTE_DATA& d) {
+    if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || d.nFileSizeHigh != 0 ||
         d.nFileSizeLow != sizeof(kFifoMarker)) {
         return false;
     }
@@ -448,6 +447,10 @@ bool is_fifo_marker(const std::wstring& w) {
                     std::memcmp(got, kFifoMarker, sizeof(got)) == 0;
     CloseHandle(h);
     return ok;
+}
+bool is_fifo_marker(const std::wstring& w) {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    return GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &d) && is_fifo_marker(w, d);
 }
 
 // The key fifo_open shares a FIFO's buffer by: its full path, lower case.
@@ -516,14 +519,19 @@ int open_any(const char* path, int flags, unsigned mode) {
     } else {
         w = file_path(path);
     }
-    if (is_fifo_marker(w)) return fifo_open(fifo_key(w), flags);
+    // One look at the file for both questions, a FIFO's marker and a directory: each asked the file system
+    // by the path again, before the open that does once more.
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    const DWORD a = GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &d) ? d.dwFileAttributes
+                                                                                : INVALID_FILE_ATTRIBUTES;
+    const DWORD missing = a == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0;
+    if (a != INVALID_FILE_ATTRIBUTES && is_fifo_marker(w, d)) return fifo_open(fifo_key(w), flags);
     // Linux opens a directory read-only without O_DIRECTORY too (O_PATH or
     // plain O_RDONLY, then fstat or fdopendir); _wopen would refuse it.
-    const DWORD a = GetFileAttributesW(w.c_str());
     const bool read_only = (flags & (kOWrOnly | kORdWr | kOCreat)) == 0;
     if ((flags & kODirectory) || (read_only && a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY))) {
         if (a == INVALID_FILE_ATTRIBUTES) {
-            set_errno_from_win32(GetLastError());
+            set_errno_from_win32(missing);
             return -1;
         }
         if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
