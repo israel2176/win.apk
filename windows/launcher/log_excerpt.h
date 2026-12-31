@@ -12,7 +12,10 @@
 //
 // Lines go in by that priority until the budget, counted as the URL-escaped size, is spent; they come out in the
 // log's order, with "..." where lines were left out. Every line is made anonymous first: the Windows user's folder
-// (C:\Users\<name>\) becomes %USERNAME%, and e-mail addresses and phone numbers are replaced.
+// (C:\Users\<name>\) becomes %USERNAME%, and e-mail addresses and phone numbers are replaced. So is what signs
+// someone in, since the report becomes a public issue: the values of a URL's query, an Authorization or Cookie
+// header, a bearer token, Google's tokens and API keys, a JWT, a password and a long value named as a key, a token
+// or a secret.
 //
 // No Windows call here, so test/log_excerpt_test.cpp builds it with any compiler.
 
@@ -46,6 +49,178 @@ inline bool equals_ignore_case(const std::string& a, size_t pos, const std::stri
         }
     }
     return true;
+}
+
+// ---- What signs someone in -------------------------------------------------------------------------------------
+// Scanned by hand, not with std::regex: these run over whole log lines, which can be very long, and each is one pass.
+
+// A character of a secret as programs write them: base64, base64url, hex, or URL-escaped.
+inline bool token_char(unsigned char c) {
+    return std::isalnum(c) || c == '+' || c == '/' || c == '=' || c == '_' || c == '-' || c == '%';
+}
+
+// The values of every URL's query and fragment ("?code=...&state=...", "#access_token=..."): an OAuth redirect, a
+// signed download link and a deep link carry their secret there. The names stay, they say what the URL was for.
+inline std::string redact_queries(const std::string& line) {
+    auto ends_url = [](unsigned char c) { return c <= ' ' || c == '"' || c == '\'' || c == '<' || c == '>'; };
+    std::string out;
+    size_t last = 0;
+    for (size_t at = line.find("://"); at != std::string::npos; at = line.find("://", at)) {
+        if (at == 0 || !std::isalpha(static_cast<unsigned char>(line[at - 1]))) {
+            at += 3;
+            continue;
+        }
+        size_t end = at + 3;
+        while (end < line.size() && !ends_url(static_cast<unsigned char>(line[end]))) ++end;
+        const size_t query = line.find_first_of("?#", at + 3);
+        if (query < end) {
+            out.append(line, last, query + 1 - last);
+            for (size_t p = query + 1; p < end;) {
+                size_t e = p;
+                while (e < end && line[e] != '&' && line[e] != '#') ++e;
+                const size_t eq = line.find('=', p);
+                if (eq < e) {
+                    out.append(line, p, eq + 1 - p);
+                    if (eq + 1 < e) out += "<value>";
+                } else if (e - p >= 16) {
+                    out += "<value>";  // a parameter with no name, long enough to be a token
+                } else {
+                    out.append(line, p, e - p);
+                }
+                if (e < end) out += line[e];
+                p = e + 1;
+            }
+            last = end;
+        }
+        at = end;
+    }
+    out.append(line, last, std::string::npos);
+    return out;
+}
+
+// An Authorization, Cookie or Set-Cookie header ("Cookie: a=b; c=d", "\"Authorization\":\"Basic ...\""): its value
+// runs to the end of the line, whatever the scheme.
+inline std::string redact_headers(std::string line) {
+    auto skip = [&](size_t p) {
+        while (p < line.size() && (line[p] == ' ' || line[p] == '"' || line[p] == '\'' || line[p] == '\\')) ++p;
+        return p;
+    };
+    for (const std::string name : {"authorization", "cookie"}) {
+        for (size_t pos = 0; pos + name.size() <= line.size(); ++pos) {
+            if (!equals_ignore_case(line, pos, name) ||
+                (pos > 0 && std::isalnum(static_cast<unsigned char>(line[pos - 1])))) {
+                continue;
+            }
+            size_t p = skip(pos + name.size());
+            if (p >= line.size() || (line[p] != ':' && line[p] != '=')) continue;
+            p = skip(p + 1);
+            if (p >= line.size() || line[p] == '<') continue;  // no value, or one already replaced
+            line.erase(p);
+            line += "<secret>";
+            break;
+        }
+    }
+    return line;
+}
+
+// The token that follows `prefix` where the prefix starts a word: a run of `part` characters, `least` at least
+// (and with a "." in it when `dotted`). A prefix that is a `word` of the line, not of the token, is one in any case
+// and stays.
+template <typename Part>
+inline std::string redact_after(const std::string& line, const std::string& prefix, bool word, size_t least,
+                                bool dotted, Part part) {
+    std::string out;
+    size_t last = 0;
+    for (size_t pos = 0; pos + prefix.size() <= line.size();) {
+        const unsigned char before = pos > 0 ? static_cast<unsigned char>(line[pos - 1]) : ' ';
+        if (!(word ? equals_ignore_case(line, pos, prefix) : line.compare(pos, prefix.size(), prefix) == 0) ||
+            std::isalnum(before) || before == '_') {
+            ++pos;
+            continue;
+        }
+        size_t end = pos + prefix.size();
+        bool dot = false;
+        while (end < line.size() && part(static_cast<unsigned char>(line[end]))) dot |= line[end++] == '.';
+        if (end - pos - prefix.size() < least || (dotted && !dot)) {
+            ++pos;
+            continue;
+        }
+        out.append(line, last, pos - last);
+        if (word) out.append(line, pos, prefix.size());
+        out += "<token>";
+        pos = last = end;
+    }
+    out.append(line, last, std::string::npos);
+    return out;
+}
+
+// Tokens known by how they start, wherever they stand.
+inline std::string redact_tokens(std::string line) {
+    auto url64 = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; };
+    auto dotted = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c == '.'; };
+    auto any = [](unsigned char c) { return token_char(c) || c == '.' || c == '~'; };
+    line = redact_after(line, "Bearer ", true, 8, false, any);
+    line = redact_after(line, "ya29.", false, 10, false, dotted);    // Google's OAuth access token
+    line = redact_after(line, "aas_et/", false, 10, false, any);     // Google's master token
+    line = redact_after(line, "1//", false, 30, false, url64);       // Google's OAuth refresh token
+    line = redact_after(line, "AIza", false, 30, false, url64);      // a Google API key
+    line = redact_after(line, "eyJ", false, 30, true, dotted);       // a JWT: base64 of {"alg":...}, ".", the claims
+    return line;
+}
+
+// A value by its name ("password=...", "api_key: ...", "\"refresh_token\":\"...\""): a password whatever it is; under
+// a name of a key, a token or a secret only what looks like one, 16 token characters with a digit among them or 32
+// without, so that "key=KEYCODE_ENTER", a path and an address stay.
+inline std::string redact_named(const std::string& line) {
+    auto ident = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; };
+    auto skip = [&](size_t p) {
+        while (p < line.size() && (line[p] == ' ' || line[p] == '"' || line[p] == '\'' || line[p] == '\\')) ++p;
+        return p;
+    };
+    std::string out;
+    size_t last = 0;
+    for (size_t i = 0; i < line.size();) {
+        if (!ident(static_cast<unsigned char>(line[i]))) {
+            ++i;
+            continue;
+        }
+        size_t e = i;
+        while (e < line.size() && ident(static_cast<unsigned char>(line[e]))) ++e;
+        std::string name = line.substr(i, e - i);
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+        i = e;
+        const bool password = contains(name, "password") || contains(name, "passwd");
+        if (!password && !contains(name, "token") && !contains(name, "secret") && !contains(name, "key") &&
+            !contains(name, "auth") && !contains(name, "credential") && !contains(name, "signature") &&
+            !contains(name, "session")) {
+            continue;
+        }
+        size_t p = skip(e);
+        if (p >= line.size() || (line[p] != '=' && line[p] != ':')) continue;
+        p = skip(p + 1);
+        size_t v = p;
+        if (password) {
+            auto ends = [](unsigned char c) {
+                return c <= ' ' || c == '"' || c == '\'' || c == '\\' || c == '&' || c == ',' || c == ';' || c == '<' ||
+                       c == '>';
+            };
+            while (v < line.size() && !ends(static_cast<unsigned char>(line[v]))) ++v;
+            const std::string value = line.substr(p, v - p);
+            if (value.empty() || value == "true" || value == "false" || value == "null") continue;
+        } else {
+            bool digit = false;
+            while (v < line.size() && token_char(static_cast<unsigned char>(line[v]))) {
+                digit |= std::isdigit(static_cast<unsigned char>(line[v])) != 0;
+                ++v;
+            }
+            if (v - p < 16 || (!digit && v - p < 32) || line[p] == '/' || line.compare(p, 2, "0x") == 0) continue;
+        }
+        out.append(line, last, p - last);
+        out += "<secret>";
+        i = last = v;
+    }
+    out.append(line, last, std::string::npos);
+    return out;
 }
 
 // One line with the user's details taken out. `user` is the Windows user name (USERNAME), which can also appear
@@ -83,6 +258,9 @@ inline std::string anonymize(std::string line, const std::string& user) {
             }
         }
     }
+
+    // Before the e-mail addresses: a query's value is replaced whole, the address in it too.
+    line = redact_named(redact_tokens(redact_headers(redact_queries(line))));
 
     static const std::regex email(R"([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})");
     line = std::regex_replace(line, email, "<email>");
