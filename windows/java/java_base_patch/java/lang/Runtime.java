@@ -2,9 +2,11 @@
 // Win.apk java.base overlay (--patch-module java.base, built by
 // windows/scripts/build_java.sh next to runtime/java_base_patch, baked into the
 // JRE by bake_jre.sh). This REPLACES the JDK's java.lang.Runtime (OpenJDK 21u, compared
-// with jdk-21.0.12.1; GPLv2 with the Classpath exception, licence header below) with one
-// addition, libcore's loadLibrary0(ClassLoader, String), after loadLibrary0(Class, String),
-// between the "Win.apk begin" and "Win.apk end" lines. Everything outside those lines is the
+// with jdk-21.0.12.1; GPLv2 with the Classpath exception, licence header below) with two
+// changes, each between "Win.apk begin" and "Win.apk end" lines: libcore's
+// loadLibrary0(ClassLoader, String), added after loadLibrary0(Class, String), and
+// freeMemory(), totalMemory() and maxMemory() answered within ART's heap growth limit (the
+// JDK's line of each kept as a "// JDK: " comment). Everything outside those lines is the
 // JDK's, unchanged, and CI's "Runtime.loadLibrary0 test" step checks that against the
 // running JDK's own lib/src.zip, so a JDK update that changes this file fails there instead
 // of silently rolling it back.
