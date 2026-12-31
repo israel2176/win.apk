@@ -52,21 +52,13 @@ public class ActivityManager {
         } catch (Throwable ignored) { }
         return 1024L * 1024 * 1024;   // fallback
     }
-    /** -Xmx in MB, clamped [96,512] to stay Android-realistic (a real high-RAM
-     *  device's largeHeap is ~512MB, never the full RAM). Derived, so it tracks a
-     *  future -Xmx change instead of a stale hardcode. */
-    private static int largeHeapClassMb() {
-        long m = Runtime.getRuntime().maxMemory();
-        int mb = (m <= 0 || m == Long.MAX_VALUE) ? 512 : (int)(m / (1024 * 1024));
-        return Math.max(96, Math.min(mb, 512));
-    }
-
     // AOSP: getMemoryClass = heapgrowthlimit (the soft, non-largeHeap budget);
-    // getLargeMemoryClass = heapsize (the hard cap with android:largeHeap). We model
-    // the soft budget as half the hard cap (leaves headroom under -Xmx so a
-    // non-largeHeap app that sizes to it stays safely below the real heap ceiling).
-    public int getMemoryClass()       { return Math.max(16, largeHeapClassMb() / 2); }
-    public int getLargeMemoryClass()  { return largeHeapClassMb(); }
+    // getLargeMemoryClass = heapsize (the hard cap with android:largeHeap), the two system
+    // properties ART is started with. Here the runtime's two sizes are VMRuntime's, the same
+    // ones Runtime.maxMemory() answers from, so an app that sizes a cache by either agrees
+    // with itself.
+    public int getMemoryClass()       { return dalvik.system.VMRuntime.heapGrowthLimitMb(); }
+    public int getLargeMemoryClass()  { return dalvik.system.VMRuntime.heapSizeMb(); }
     /** AOSP marks a device low-RAM only at roughly <=1GB total; derived from the
      *  real host so it is correct rather than a fixed guess. */
     public boolean isLowRamDevice()   { return hostTotalBytes() < (1024L * 1024 * 1024); }

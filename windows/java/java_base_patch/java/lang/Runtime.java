@@ -2,9 +2,11 @@
 // Win.apk java.base overlay (--patch-module java.base, built by
 // windows/scripts/build_java.sh next to runtime/java_base_patch, baked into the
 // JRE by bake_jre.sh). This REPLACES the JDK's java.lang.Runtime (OpenJDK 21u, compared
-// with jdk-21.0.12.1; GPLv2 with the Classpath exception, licence header below) with one
-// addition, libcore's loadLibrary0(ClassLoader, String), after loadLibrary0(Class, String),
-// between the "Win.apk begin" and "Win.apk end" lines. Everything outside those lines is the
+// with jdk-21.0.12.1; GPLv2 with the Classpath exception, licence header below) with two
+// changes, each between "Win.apk begin" and "Win.apk end" lines: libcore's
+// loadLibrary0(ClassLoader, String), added after loadLibrary0(Class, String), and
+// freeMemory(), totalMemory() and maxMemory() answered within ART's heap growth limit (the
+// JDK's line of each kept as a "// JDK: " comment). Everything outside those lines is the
 // JDK's, unchanged, and CI's "Runtime.loadLibrary0 test" step checks that against the
 // running JDK's own lib/src.zip, so a JDK update that changes this file fails there instead
 // of silently rolling it back.
@@ -715,7 +717,19 @@ public class Runtime {
      * @return  an approximation to the total amount of memory currently
      *          available for future allocated objects, measured in bytes.
      */
-    public native long freeMemory();
+    // Win.apk begin
+    // JDK: public native long freeMemory();
+    public long freeMemory() {
+        long limit = growthLimit;
+        long total = totalMemory((Void) null);
+        long free = freeMemory((Void) null);
+        if (limit <= 0 || total <= limit) return free;
+        // HotSpot's heap has grown past what ART's would: what is in use is the same, the rest
+        // of the limit is what is free, so that total - free is still what the app uses.
+        long used = total - free;
+        return used >= limit ? 0 : limit - used;
+    }
+    // Win.apk end
 
     /**
      * Returns the total amount of memory in the Java virtual machine.
@@ -728,7 +742,14 @@ public class Runtime {
      * @return  the total amount of memory currently available for current
      *          and future objects, measured in bytes.
      */
-    public native long totalMemory();
+    // Win.apk begin
+    // JDK: public native long totalMemory();
+    public long totalMemory() {
+        long limit = growthLimit;
+        long total = totalMemory((Void) null);
+        return limit > 0 && total > limit ? limit : total;
+    }
+    // Win.apk end
 
     /**
      * Returns the maximum amount of memory that the Java virtual machine
@@ -739,7 +760,37 @@ public class Runtime {
      *          attempt to use, measured in bytes
      * @since 1.4
      */
-    public native long maxMemory();
+    // Win.apk begin
+    // JDK: public native long maxMemory();
+    public long maxMemory() {
+        long limit = growthLimit;
+        return limit > 0 ? limit : maxMemory((Void) null);
+    }
+
+    /**
+     * ART's heap growth limit, in bytes: what maxMemory() answers on Android, the device's
+     * memory class (dalvik.vm.heapgrowthlimit), or its large one (dalvik.vm.heapsize) for an
+     * app with android:largeHeap. Apps size their caches by it (maxMemory() / 8). HotSpot's
+     * own limit, -Xmx, is above both, so that the framework's objects have room beside the
+     * app's; it stays what it was, and unlike ART's, HotSpot's heap can grow past the limit an
+     * app is told: then totalMemory() is the limit and freeMemory() what of it is not in use,
+     * so free <= total <= max holds as on a phone. 0, as in a JVM with no app (the JDK's own
+     * tools, the DEX converter), is HotSpot's answers unchanged. dalvik.system.VMRuntime, which
+     * holds the two sizes, sets it by reflection.
+     */
+    private static volatile long growthLimit;
+
+    static void setGrowthLimit(long bytes) {
+        growthLimit = bytes;
+    }
+
+    // HotSpot's own answers. A native method is found by its short name first
+    // (Java_java_lang_Runtime_maxMemory), whatever its parameters, so these overloads are the
+    // JDK's three natives under names the methods above can call; the argument is not read.
+    private native long freeMemory(Void hotspot);
+    private native long totalMemory(Void hotspot);
+    private native long maxMemory(Void hotspot);
+    // Win.apk end
 
     /**
      * Runs the garbage collector in the Java Virtual Machine.
