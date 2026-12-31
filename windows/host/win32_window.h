@@ -106,6 +106,10 @@ public:
     // The window was maximized (true) or taken out of it; w by h dp is the
     // size it has when it is not, to keep with the state for the next start.
     virtual void remember_maximized(bool /*maximized*/, int /*w_dp*/, int /*h_dp*/) {}
+    // The window became the one the user works in, or another program's did (false): on a
+    // device in multi-window, the task's window gained or lost the input focus while its
+    // activity stays resumed. A minimized window has none.
+    virtual void focus_changed(bool /*focused*/) {}
     // The user chose Windows' dark or light mode for apps (system_dark_mode): on a device,
     // the dark theme switched, a configuration change of the night mode.
     virtual void appearance_changed(bool /*dark*/) {}

@@ -869,6 +869,18 @@ void send_text(const std::wstring& chars) {
 
 void window_snapshot(HWND hwnd);  // below, with the PNG writer
 
+// The app's side is told when the window gains or loses the input focus: it is the active
+// window, a child of it (a WebView2) included, and not minimized. It starts as focused, which
+// is what a window shown without activation, an embedded or a headless one stays.
+bool g_active = true, g_focus_told = true;
+
+void tell_focus(HWND hwnd) {
+    const bool focused = g_active && !IsIconic(hwnd);
+    if (focused == g_focus_told) return;
+    g_focus_told = focused;
+    g_input->focus_changed(focused);
+}
+
 void on_key_down(HWND hwnd, WPARAM vk, LPARAM lp) {
     // What the key types: the character messages TranslateMessage queued right
     // behind this key-down.
@@ -1478,6 +1490,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             end_pinch(hwnd);
             release_keys();
             break;
+        // Another program's window is the active one, or this one is again: the app's window
+        // loses or gains the input focus, as a task's does in multi-window.
+        case WM_ACTIVATE:
+            g_active = LOWORD(wp) != WA_INACTIVE;
+            tell_focus(hwnd);
+            break;
         case kMsgText:
             run_text(hwnd);
             return 0;
@@ -1688,6 +1706,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 minimized = false;
                 g_input->restored();
             }
+            tell_focus(hwnd);  // activated while still minimized, the window has the focus from here
             // Every other size -- a step of a drag, maximized, restored,
             // snapped (Win+Arrow, the title bar's buttons) -- the app follows.
             // Not our own fits, nor the sizes the window gets before its first

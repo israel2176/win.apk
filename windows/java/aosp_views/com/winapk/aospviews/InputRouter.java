@@ -14,7 +14,10 @@
 //     pointer leaves gets HOVER_EXIT;
 //   - a key and a joystick go to the focused window: the topmost visible, focusable one (no
 //     FLAG_NOT_FOCUSABLE). When that window changes, the old one hears onFocusEvent(false) and the
-//     new one onFocusEvent(true) (ViewRootImpl.windowFocusChanged: what starts the IME's input);
+//     new one onFocusEvent(true) (ViewRootImpl.windowFocusChanged: what starts the IME's input).
+//     While another program's window has Windows' focus no window of the app has it, as when
+//     another task has the focus in multi-window: the activity stays resumed and its window
+//     hears onFocusEvent(false), then true when the user comes back;
 //   - an event reaches a window in its own coordinates: the display's, less its frame's origin;
 //   - a key the window finishes unhandled becomes its fallback key (afterKey: Escape is BACK, a
 //     controller's B is BACK and its A DPAD_CENTER), to the same window.
@@ -38,6 +41,8 @@ final class InputRouter {
     private InputRouter() {}
 
     private static AospWindows.Win sTouchTarget, sHoverTarget, sFocused;
+    /** Whether the host's window has Windows' input focus (AospInput.hostWindowFocusChanged). */
+    private static boolean sHostFocused = true;
 
     /** The visible windows with a receiver, top first (the compositor's order, reversed). */
     static List<AospWindows.Win> topFirst() {
@@ -77,10 +82,17 @@ final class InputRouter {
 
     /** The window keys go to. */
     static AospWindows.Win focused() {
+        if (!sHostFocused) return null;
         for (AospWindows.Win w : topFirst()) {
             if ((w.attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) return w;
         }
         return null;
+    }
+
+    /** The host's window gained or lost Windows' input focus. Main thread. */
+    static void hostFocus(boolean focused) {
+        sHostFocused = focused;
+        windowsChanged();
     }
 
     /** The windows changed (one came, went, showed or hid): moves the focus if it must. Main
