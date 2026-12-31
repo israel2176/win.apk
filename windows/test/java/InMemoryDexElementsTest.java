@@ -15,7 +15,9 @@
 //   * a loader whose list has no such element still answers
 //     ClassNotFoundException.
 //   * an InMemoryDexClassLoader, and a DexClassLoader whose converted jar was
-//     deleted, load their own classes: from the jar they hold open.
+//     deleted, load their own classes: from the jar they hold open;
+//   * a DexFile's cookie goes with the DexFile: a loader nothing refers to is
+//     collected with it.
 //
 // The DEX files are made here: one public class each, extending Object.
 // Runs on any JVM:
@@ -253,6 +255,29 @@ public final class InMemoryDexElementsTest {
         check("a DexClassLoader loads its class with the converted jar deleted",
               ofFile != null && ofFile.getClassLoader() == fromFile, ofFile);
 
+        // ART frees a DexFile's cookie with the DexFile: a loader nothing refers to goes, with its
+        // DexFile and the jar that holds open. One still referred to keeps its cookie.
+        Object keptEls = dexElementsField.get(pathListField.get(fromFile));
+        Object keptCookie = cookieField.get(dexFileField.get(Array.get(keptEls, 0)));
+        Object goneEls = dexElementsField.get(pathListField.get(inMemory));
+        Object goneDexFile = dexFileField.get(Array.get(goneEls, 0));
+        Object goneCookie = cookieField.get(goneDexFile);
+        check("a live DexFile's cookie lists its classes",
+              Arrays.asList((String[]) names.invoke(null, goneCookie)).contains("winapk.test.Injected"), null);
+        java.lang.ref.WeakReference<Object> goneLoader = new java.lang.ref.WeakReference<>(inMemory);
+        java.lang.ref.WeakReference<Object> goneFile = new java.lang.ref.WeakReference<>(goneDexFile);
+        inMemory = null;
+        goneEls = null;
+        goneDexFile = null;
+        for (int i = 0; i < 50 && (goneLoader.get() != null || goneFile.get() != null); i++) {
+            System.gc();
+            Thread.sleep(20);
+        }
+        check("a loader nothing refers to is collected", goneLoader.get() == null, null);
+        check("and its DexFile with it", goneFile.get() == null, null);
+        check("whose cookie then names no DexFile", ((String[]) names.invoke(null, goneCookie)).length == 0, null);
+        check("a loader still referred to keeps its DexFile's cookie",
+              Arrays.asList((String[]) names.invoke(null, keptCookie)).contains("winapk.test.Injected"), fromFile);
         dexFilePath.delete();
 
         // Every element of a file with DEX code has a DexFile with a cookie, which SecNeo's packer reads
