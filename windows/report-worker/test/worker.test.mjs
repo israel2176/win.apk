@@ -37,8 +37,12 @@ function setup() {
     if (gh.fail) return new Response("no", { status: 500 });
     const body = init.body && JSON.parse(init.body);
     if (path.endsWith("/comments")) return gh.comments.push(body), Response.json({});
-    if (init.method === "GET") return Response.json(gh.issues[Number(path.split("/").pop()) - 1]);
+    if (init.method === "GET") {
+      const issue = gh.issues[Number(path.split("/").pop()) - 1];
+      return issue.gone ? new Response("gone", { status: issue.gone }) : Response.json(issue);
+    }
     const n = gh.issues.push({ ...body, state: "open", number: gh.issues.length + 1 });
+    gh.issues[n - 1].repository_url = "https://api.github.com/repos/o/r";
     gh.issues[n - 1].html_url = `https://github.com/o/r/issues/${n}`;
     return Response.json(gh.issues[n - 1], { status: 201 });
   };
@@ -76,6 +80,31 @@ test("the same failure is one issue while it is open", async () => {
   assert.equal((await send(report)).status, 201);
   assert.match(gh.issues[1].body, /same failure as #1, which is closed/);
   assert.equal((await send({ ...report, winapk: "1.2.0" })).status, 201);
+});
+
+test("a failure whose issue is gone gets a new one", async () => {
+  const { gh, send } = setup();
+  assert.equal((await send(report)).status, 201);
+  for (const gone of [410, 404]) {
+    gh.issues.at(-1).gone = gone;
+    const res = await send(report, `7.7.7.${gone}`);
+    assert.equal(res.status, 201);
+    assert.equal((await res.json()).number, gh.issues.length);
+    assert(!gh.issues.at(-1).body.includes("same failure as"));
+    // The new one is the failure's issue from then on.
+    const again = await send(report, `7.7.8.${gone}`);
+    assert.deepEqual([again.status, (await again.json()).number], [200, gh.issues.length]);
+  }
+  // Moved to another repository, where the redirect is answered.
+  gh.issues.at(-1).repository_url = "https://api.github.com/repos/o/other";
+  assert.equal((await send(report, "7.7.9.1")).status, 201);
+  assert.equal(gh.issues.length, 4);
+  // Any other answer is still GitHub not taking the report, and forgets nothing.
+  gh.issues.at(-1).gone = 500;
+  assert.equal((await send(report, "7.7.9.2")).status, 502);
+  delete gh.issues.at(-1).gone;
+  assert.equal((await send(report, "7.7.9.3")).status, 200);
+  assert.equal(gh.issues.length, 4);
 });
 
 test("a sender's, the hour's and the day's limits", async (t) => {

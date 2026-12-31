@@ -156,12 +156,20 @@ export function issueOf(r, sameAs) {
 async function openIssue(env, r) {
   const failed = failure(r.log);
   const key = failed && (await sha256(JSON.stringify([r.package || r.app, r.appVersion, r.winapk, failed])));
-  const known = key ? (await limits(env, { op: "find", key })).number : 0;
+  let known = key ? (await limits(env, { op: "find", key })).number : 0;
   const token = await installationToken(env);
   const issues = `/repos/${env.GITHUB_REPO}/issues`;
   if (known) {
-    const old = await github(token, "GET", `${issues}/${known}`);
-    if (old.state === "open") {
+    // An issue that was deleted (410) or moved to another repository (404, or that repository's issue where this
+    // token may read it) is no longer this failure's: the report opens a new one, which is remembered in its place.
+    const old = await github(token, "GET", `${issues}/${known}`).catch((e) => {
+      if (e.status !== 404 && e.status !== 410) throw e;
+      return null;
+    });
+    const here = `/repos/${env.GITHUB_REPO}`.toLowerCase();
+    if (!old || (old.repository_url && !old.repository_url.toLowerCase().endsWith(here))) {
+      known = 0;
+    } else if (old.state === "open") {
       if (r.what) {
         await github(token, "POST", `${issues}/${known}/comments`, {
           body: `The same failure was reported again from Win.apk:\n\n${fenced(r.what)}`,
@@ -188,7 +196,11 @@ async function github(token, method, path, body) {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) throw new Error(`GitHub ${method} ${path}: ${res.status} ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    const error = new Error(`GitHub ${method} ${path}: ${res.status} ${(await res.text()).slice(0, 300)}`);
+    error.status = res.status;
+    throw error;
+  }
   return res.json();
 }
 
