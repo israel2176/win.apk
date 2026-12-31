@@ -224,6 +224,11 @@ final class MacApkDexConverter {
         return new URL[] { ephemeralJar(images, images.size() + " in-memory dex buffer(s)") };
     }
 
+    /** Whether {@code u} is an ephemeral jar handed out here and not released yet. */
+    static boolean isEphemeral(URL u) {
+        return u != null && EPHEMERAL.contains(u.toExternalForm());
+    }
+
     /** Unlink every ephemeral jar among {@code urls}. Call only AFTER the
      *  loader holding them has opened them: URLClassPath's JarLoader then
      *  reads through its ZipFile.Source fd, which survives the unlink. Only

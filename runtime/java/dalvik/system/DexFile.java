@@ -48,12 +48,25 @@ public final class DexFile {
      *  of native DexFile pointers); here a long[] whose second slot is this
      *  DexFile's number in {@link #COOKIES}, so getClassNameList and
      *  defineClassNative given the cookie find their way back to it. Native
-     *  code reads these by name (a protector's JNI GetFieldID). */
+     *  code reads these by name (a protector's JNI GetFieldID). COOKIES does not
+     *  keep a DexFile: ART frees the cookie with its DexFile (finalize calls
+     *  closeDexFile), so a number outlives neither here, and a loader nothing
+     *  refers to goes with its DexFiles and the jars they hold open. */
     private Object mCookie;
     private Object mInternalCookie;
     private final String mFileName;
-    private static final java.util.concurrent.ConcurrentHashMap<Long, DexFile> COOKIES =
+    private static final java.util.concurrent.ConcurrentHashMap<Long, CookieRef> COOKIES =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.lang.ref.ReferenceQueue<DexFile> FREED = new java.lang.ref.ReferenceQueue<>();
+
+    private static final class CookieRef extends java.lang.ref.WeakReference<DexFile> {
+        final long id;
+
+        CookieRef(DexFile f, long id) {
+            super(f, FREED);
+            this.id = id;
+        }
+    }
     private static final java.util.concurrent.atomic.AtomicLong NEXT_COOKIE =
             new java.util.concurrent.atomic.AtomicLong(1);
     private volatile ZipFile zip;             // the converted jar, open for classBytes
@@ -98,6 +111,12 @@ public final class DexFile {
      *  URL class path, so it defines none itself ({@link #definesClasses}). */
     static DexFile ofCodePath(File file) {
         return new DexFile(file.getPath(), (URL) null);
+    }
+
+    /** The converted jar's URL as text, or null when there is none: what a loader knows the jars it
+     *  holds open by (BaseDexClassLoader.heldJars). */
+    String macapkJarUrl() {
+        return convertedJarUrl == null ? null : convertedJarUrl.toExternalForm();
     }
 
     /** Whether there is anything here to define a class from. */
@@ -353,8 +372,12 @@ public final class DexFile {
     }
 
     private static long[] newCookie(DexFile f) {
+        // The numbers of the DexFiles collected since the last one was made.
+        for (java.lang.ref.Reference<? extends DexFile> r; (r = FREED.poll()) != null;) {
+            COOKIES.remove(((CookieRef) r).id, r);
+        }
         long id = NEXT_COOKIE.getAndIncrement();
-        COOKIES.put(id, f);
+        COOKIES.put(id, new CookieRef(f, id));
         // ART: slot 0 is the oat file (none for an in-memory dex), then one per dex file.
         return new long[] { 0L, id };
     }
@@ -362,7 +385,8 @@ public final class DexFile {
     private static DexFile ofCookie(Object cookie) {
         if (!(cookie instanceof long[])) return null;
         long[] c = (long[]) cookie;
-        return c.length > 1 ? COOKIES.get(c[1]) : null;
+        CookieRef r = c.length > 1 ? COOKIES.get(c[1]) : null;
+        return r == null ? null : r.get();
     }
 
     /** ART's native, reached by name from native code (JNI GetStaticMethodID):
@@ -417,7 +441,7 @@ public final class DexFile {
      *  URLClassLoader (best-effort). */
     public void close() throws IOException {
         closed = true;
-        COOKIES.values().remove(this);
+        COOKIES.values().removeIf(r -> r.refersTo(this));
         ZipFile z = zip;
         zip = null;
         if (z != null) z.close();
@@ -628,10 +652,17 @@ public final class DexFile {
         return false;
     }
 
+    /** ART's finalize frees the cookie and leaves the dex file itself to the classes defined from it
+     *  (DexFile_closeDexFile deletes only one the class linker does not know). So what only this
+     *  object used is let go here, the jar open for classBytes; not {@link #loader}, the loader of the
+     *  classes {@link #loadClass} gave with no BaseDexClassLoader to define them in: they still load
+     *  the rest of their dex through it, and it goes when they do. */
     @Override
     protected void finalize() throws Throwable {
         try {
-            close();
+            ZipFile z = zip;
+            zip = null;
+            if (z != null) z.close();
         } finally {
             super.finalize();
         }

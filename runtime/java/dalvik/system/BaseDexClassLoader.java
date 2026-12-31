@@ -78,6 +78,7 @@ public class BaseDexClassLoader extends URLClassLoader {
         super(urls, parent);
         pathList = new DexPathList(this, null, librarySearchPath, null);
         pathList.openDexFiles(urls);
+        for (DexPathList.Element e : pathList.dexElements) holdJar(e.dexFile);
         ArtJniLibraryOrder.apply(this);
     }
 
@@ -147,6 +148,8 @@ public class BaseDexClassLoader extends URLClassLoader {
         }
         URL u = findResource(slash + ".class");
         if (u == null) return null;
+        byte[] held = heldClassBytes(u, slash);
+        if (held != null) return held;
         try (java.io.InputStream in = u.openStream()) {
             return in.readAllBytes();
         } catch (java.io.IOException e) {
@@ -228,13 +231,21 @@ public class BaseDexClassLoader extends URLClassLoader {
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
         String bn = binaryName(name);
-        URL u = findResource(bn.replace('.', '/') + ".class");
+        String slash = bn.replace('.', '/');
+        URL u = findResource(slash + ".class");
         if (u != null) {
-            try (java.io.InputStream in = openTracked(u)) {
-                byte[] b = fixInterfaceMethodrefs(in.readAllBytes());
+            byte[] raw = heldClassBytes(u, slash);
+            if (raw == null) {
+                try (java.io.InputStream in = openTracked(u)) {
+                    raw = in.readAllBytes();
+                } catch (java.io.IOException e) {
+                    // The class is on the class path and its jar cannot be opened by path (removed since
+                    // the loader opened it): URLClassLoader.findClass below reads it from the open file.
+                }
+            }
+            if (raw != null) {
+                byte[] b = fixInterfaceMethodrefs(raw);
                 return defineClass(bn, b, 0, b.length);
-            } catch (java.io.IOException e) {
-                throw new ClassNotFoundException(bn, e);
             }
         }
         try {
@@ -249,6 +260,29 @@ public class BaseDexClassLoader extends URLClassLoader {
             if (c == null) throw notOnUrls;
             return c;
         }
+    }
+
+    /** The DexFiles over this loader's own converted jars, by the jar's URL. Each holds its jar open, as
+     *  ART keeps a loader's dex files mapped: the one of an in-memory dex, or of a conversion that
+     *  dropped a class, is unlinked once it is open ({@link #macapkOpenNow}), and a jar: URL of it,
+     *  which opens the file again by path, then reads nothing. A class's bytes are read from here. Not
+     *  from pathList's elements, which are the app's to move and replace. */
+    private final java.util.concurrent.ConcurrentHashMap<String, DexFile> heldJars =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void holdJar(DexFile d) {
+        String jar = d == null ? null : d.macapkJarUrl();
+        if (jar != null) heldJars.put(jar, d);
+    }
+
+    /** The bytes of class file {@code slashName} at {@code u}, a URL the class path answered with, when
+     *  its jar is one of {@link #heldJars}; null for any other, and when the jar does not give them. */
+    private byte[] heldClassBytes(URL u, String slashName) {
+        if (heldJars.isEmpty() || !"jar".equals(u.getProtocol())) return null;
+        String inJar = u.getFile();  // "file:/dir/x.jar!/a/b/C.class"
+        int bang = inJar.lastIndexOf("!/");
+        DexFile d = bang < 0 ? null : heldJars.get(inJar.substring(0, bang));
+        return d == null ? null : d.macapkClassBytes(slashName);
     }
 
     /** The jar files {@link #findClass} read classes from: a jar: URL's file stays open in the JDK's
@@ -344,7 +378,14 @@ public class BaseDexClassLoader extends URLClassLoader {
         if (known != null) return known;
         boolean itf = false;
         java.net.URL u = getResource(owner + ".class");
-        if (u != null) {
+        // getResource asks the parents first: the owner's jar may be one a loader above holds open.
+        byte[] held = null;
+        for (ClassLoader l = this; u != null && held == null && l != null; l = l.getParent()) {
+            if (l instanceof BaseDexClassLoader) held = ((BaseDexClassLoader) l).heldClassBytes(u, owner);
+        }
+        if (held != null) {
+            itf = (classAccessFlags(held) & 0x0200) != 0;
+        } else if (u != null) {
             try (java.io.InputStream in = u.openStream()) {
                 itf = (classAccessFlags(in.readAllBytes()) & 0x0200) != 0;
             } catch (Exception ignored) {
@@ -512,6 +553,16 @@ public class BaseDexClassLoader extends URLClassLoader {
      *  ephemeral jars. Only after {@link #macapkOpen}, and only for a loader
      *  that reads classes through URLClassPath's held fd. */
     final void macapkReleaseEphemeral() {
+        // A jar about to be unlinked is read through a file held open from here on (heldJars):
+        // one added with addURL or addDexPath has no DexFile over it yet.
+        for (URL u : super.getURLs()) {
+            if (!MacApkDexConverter.isEphemeral(u) || heldJars.containsKey(u.toExternalForm())) continue;
+            try {
+                holdJar(DexFile.ofConvertedJar(new File(u.toURI()), u));
+            } catch (java.net.URISyntaxException | IllegalArgumentException e) {
+                // Not a file the converter named; findClass falls back to URLClassLoader's own read.
+            }
+        }
         MacApkDexConverter.releaseEphemeral(super.getURLs());
     }
 
