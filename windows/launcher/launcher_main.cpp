@@ -6791,10 +6791,17 @@ void install_probed(InstallProbe& p) {
     for (const auto& [name, pkg] : g_queued_packages) {
         if (!find_app(name)) library.push_back({name, pkg, -1});
     }
-    if (!p.odd_split.empty()) {  // refused whole, as a phone refuses the session
-        info(fmt(L"{0} was not installed: {1} is not signed by the same developer as the app's other files.",
-                 {p.file.filename().wstring(), p.odd_split.filename().wstring()}),
-             kError);
+    if (!p.odd_split.empty()) {
+        // Refused whole, as a phone refuses the session, and said in a dialog as its installer says it: files
+        // opened from Explorer show no library, whose InfoBar would say it to nobody before the process ends.
+        Prompt q;
+        q.caption = L"Win.apk";
+        q.question = tr(L"App not installed.");
+        q.note = fmt(L"{0} was not installed: {1} is not signed by the same developer as the app's other files.",
+                     {p.file.filename().wstring(), p.odd_split.filename().wstring()});
+        q.buttons = {{IDOK, tr(L"OK")}};
+        q.default_id = IDOK;
+        run_dialog(q, owner());
         return;
     }
     const winapk::launcher::PlaceResult r = winapk::launcher::place_install(install_name(p.file), p.id, library,
