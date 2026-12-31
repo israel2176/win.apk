@@ -409,6 +409,21 @@ int raise_self(int sig);
 // (signal_take_posted). A wait it sleeps in is woken for it: the address the wait sleeps on and
 // how to wake it are kept here while the wait lasts (SignalWaitScope), and sleeps that are not
 // WaitOnAddress also wait on the event.
+// The real-time signals queued in the process and not taken yet, and how many there may be: Linux's
+// RLIMIT_SIGPENDING, which the kernel sets at its start to half the threads the memory has room for
+// (kernel/fork.c: one for every eight thread stacks of 16 KiB). Past it a signal is not queued and its
+// sender gets EAGAIN; without it a sender whose signal nobody takes filled the memory.
+std::atomic<int64_t> g_queued{0};
+int64_t max_queued() {
+    static const int64_t max = [] {
+        MEMORYSTATUSEX m{};
+        m.dwLength = sizeof(m);
+        const uint64_t memory = GlobalMemoryStatusEx(&m) ? m.ullTotalPhys : uint64_t{4} << 30;
+        return static_cast<int64_t>(std::max<uint64_t>(memory / (16 * 1024 * 8) / 2, 10));
+    }();
+    return max;
+}
+
 struct ThreadPost {
     uint32_t tid = 0;
     uint64_t created = 0;  // the thread's creation time: Windows hands a thread id out again
@@ -434,6 +449,7 @@ struct ThreadPost {
     struct RealTime {
         std::mutex lock;
         std::deque<std::pair<int, SignalInfo>> all;  // in the order sent
+        ~RealTime() { g_queued -= static_cast<int64_t>(all.size()); }  // the thread ended with them
     };
     RealTime real_time;
     ~ThreadPost() {
@@ -496,10 +512,17 @@ ThreadPost::RealTime g_process_real_time;
 constexpr SignalInfo kPlain{kSiTkill, 0, 0};  // raise() and kill() are tgkill() in Bionic
 
 // Keeps what comes with `sig`, sent to the owner of the two. `waits`: one that is not taken yet is there; a
-// real-time signal is queued behind it, any other is one with it.
-void put_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig, const SignalInfo* info, bool waits) {
+// real-time signal is queued behind it, any other is one with it. False when the queue is full (max_queued):
+// the signal is not sent. Never for one that is `moved` from another queue, nor for a timer's, whose place
+// the kernel keeps from timer_create on.
+bool put_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig, const SignalInfo* info, bool waits,
+              bool moved = false) {
     const SignalInfo& from = info ? *info : kPlain;
     if (sig >= kSigRtMin) {
+        if (g_queued.fetch_add(1) >= max_queued() && !moved && from.code != kSiTimer) {
+            g_queued.fetch_sub(1);
+            return false;
+        }
         std::lock_guard<std::mutex> hold(real_time.lock);
         real_time.all.emplace_back(sig, from);
     } else if (!waits) {
@@ -507,6 +530,7 @@ void put_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig,
         infos[sig].timer = from.timer;
         infos[sig].code = from.code;
     }
+    return true;
 }
 // Takes it. False when there is no such real-time signal left: one that was posted while its thread took
 // all that were queued. `more`: another one of it waits.
@@ -523,6 +547,7 @@ bool get_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig,
     if (first == all.end()) return false;
     *out = first->second;
     const auto after = all.erase(first);
+    g_queued.fetch_sub(1);
     *more = std::any_of(after, all.end(), is_it);
     return true;
 }
@@ -541,7 +566,7 @@ void take_process_pending(uint64_t set) {
         if (!get_info(g_process_info, g_process_real_time, sig, &info, &more)) continue;
         if (more) g_process_pending.fetch_or(bit(sig));
         ThreadPost& post = own_post();
-        put_info(post.info, post.real_time, sig, &info, false);
+        put_info(post.info, post.real_time, sig, &info, false, true);
         t_sig.pending |= bit(sig);
     }
 }
@@ -1476,7 +1501,10 @@ int inject(uint32_t tid, int sig, const SignalInfo* info) {
     if (!h) return kESRCH;
     const std::shared_ptr<ThreadPost> post = post_for(tid, creation_time(h));
     // Sent before and not taken yet: the two are one, as a pending signal is on Linux.
-    put_info(post->info, post->real_time, sig, info, post->posted.load() & bit(sig));
+    if (!put_info(post->info, post->real_time, sig, info, post->posted.load() & bit(sig))) {
+        CloseHandle(h);
+        return kEAGAIN;
+    }
     if (post->posted.fetch_or(bit(sig)) & bit(sig)) {
         // Whoever posted it first looks for the thread, or has late_main look: nothing more to do here.
         CloseHandle(h);
@@ -1796,7 +1824,7 @@ int signal_send(uint32_t tid, int sig, const SignalInfo* info) {
     if (sig == kSigStop) return 0;  // nothing to stop a windowed app for
     if (tid == 0 || tid == GetCurrentThreadId()) {
         ThreadPost& post = own_post();
-        put_info(post.info, post.real_time, sig, info, t_sig.pending & bit(sig));
+        if (!put_info(post.info, post.real_time, sig, info, t_sig.pending & bit(sig))) return kEAGAIN;
         return raise_self(sig);
     }
     return inject(tid, sig, info);
@@ -1827,7 +1855,9 @@ int signal_send_process(int sig, const SignalInfo* info, uint32_t first) {
     }
     const uint32_t tid = first_open ? first : waiting ? waiting : asleep ? asleep : open;
     if (!tid) {  // every thread blocks it: the first to unblock it takes it
-        put_info(g_process_info, g_process_real_time, sig, info, g_process_pending.load() & bit(sig));
+        if (!put_info(g_process_info, g_process_real_time, sig, info, g_process_pending.load() & bit(sig))) {
+            return kEAGAIN;
+        }
         g_process_pending.fetch_or(bit(sig));
         if (g_signal_fds.load(std::memory_order_relaxed)) fd_notify();
         return 0;

@@ -2279,6 +2279,7 @@ int timer_gettime(void*, struct itimerspec*);
 int timer_delete(void*);
 int timer_getoverrun(void*);
 int sigqueue(int, int, long);
+int pthread_sigqueue(pthread_t, int, long);
 int gettid(void);
 int sigwait(const unsigned long*, int*);
 struct guest_sigevent {
@@ -2441,6 +2442,18 @@ static void test_timers(void) {
     g_timer_hits = 0;
     check("sigqueue's value reaches the handler", sigqueue(getpid(), 10, 77) == 0 && g_timer_hits == 1 &&
                                                       g_timer_code == -1 && g_timer_value == 77, 0);
+    // A blocked real-time signal is queued once for each time it is sent, up to RLIMIT_SIGPENDING of them.
+    const unsigned long rt50 = 1ul << 49;
+    sigaction(50, &act, 0);
+    sigprocmask(0, &rt50, 0);
+    g_timer_hits = 0;
+    int queued = 0, full = 0;
+    while (queued < (1 << 24) && (full = pthread_sigqueue(pthread_self(), 50, queued)) == 0) ++queued;
+    sigprocmask(1, &rt50, 0);
+    snprintf(b, sizeof b, "%d queued, then %d; %d delivered, the last with %ld", queued, full, g_timer_hits, g_timer_value);
+    check("a full queue of real-time signals answers EAGAIN, and each one queued is delivered, in order",
+          queued >= 10 && full == 11 && g_timer_hits == queued && g_timer_value == queued - 1, b);
+    sigaction(50, &dfl, 0);
     const unsigned long usr2 = 1ul << 11;
     sigprocmask(0, &usr2, 0);
     pthread_t w;
