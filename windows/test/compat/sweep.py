@@ -7,6 +7,7 @@ blocks them, ranked by how many apps each problem affects.
              [--frames 60] [--timeout 180] [--launcher wine] [--only pkg,...]
              [--shard I/N] [--only-from smoke.txt] [--require-drew]
     sweep.py --merge <report dir>... --out <report dir>
+    sweep.py --check-budget smoke_budget.txt --out <report dir>
 
 --shard I/N runs only every Nth app starting at the Ith (1-based), so N
 machines share the corpus; --merge joins their report directories (report.json,
@@ -31,22 +32,22 @@ gets one status:
 
 Each app's memory goes in the report too: the peak working set and the peak private
 bytes (commit) of the runtime's process over the whole run, sampled through
-GetProcessMemoryInfo on Windows, and the working set at the first frame, which
-the runtime prints itself (also under Wine, whose private bytes read 0). The
+GetProcessMemoryInfo on Windows, and what the runtime prints itself at the first
+frame (its "startup: first frame at" line, host/cds.cpp): the seconds from the
+process's start to that frame, the working set and the private bytes then (also
+under Wine, whose private bytes read 0). The
 install helpers and background workers the runtime starts (dex conversion, the
 arm64 translation, the CDS dump) are processes of their own and not counted.
 
-It then collects, per app, the host natives that were called while still
-stubbed, the exceptions Java logged, a HotSpot crash file if there was one,
-and for the app's own native code the system functions it called that the
-shim does not have yet and the libraries that could not be loaded, and writes
-report.json and report.md with the problems sorted by the number of apps they
-appear in. That ranking is what decides what to fix next:
-a fix to the framework or the host helps every app the problem shows up in.
-
-Paths given to the runtime are made Windows paths with `winepath -w` when
---launcher is wine. MACAPK_JVM_OPTS from the environment is passed through
-(run_app_wine.sh explains the one Wine needs).
+--check-budget reads a report directory's report.json and compares each app's
+seconds to the first frame and private bytes at it with a budget file's
+(smoke_budget.txt: "package seconds MB", '#' starts a comment): the table goes to
+stdout and, under GitHub Actions, the job's summary, and the exit code is 1 when
+an app is over either. An app the file has no line for is not judged; <report
+dir>/budget.txt gets the file with a line added for each such app, twice its
+seconds (rounded up) and 1.3 times its private bytes (rounded up to 10 MB), to
+copy over the budget file once the numbers are accepted. A budget is raised by
+hand, in the change that needs the room, as footprint_check.py's are.
 """
 
 import argparse
@@ -71,7 +72,8 @@ THREW_RE = re.compile(r"threw ([\w.$]+(?:Exception|Error))(?::\s*(.*?))?(?: -- c
 TRACE_RE = re.compile(r"^([a-z][\w.]*\.[A-Z][\w$]*(?:Exception|Error))(?::\s*(.*))?$")
 FRAMES_RE = re.compile(r"\[win\.apk\] (\d+) frames presented")
 # host/cds.cpp, at the first frame.
-FIRST_FRAME_MEM_RE = re.compile(r"\[win\.apk\] startup: first frame at [\d.]+ s; working set (\d+) MB")
+FIRST_FRAME_MEM_RE = re.compile(r"\[win\.apk\] startup: first frame at ([\d.]+) s; working set (\d+) MB"
+                                r"(?: \(peak \d+\), private (\d+) MB)?")
 # An app's own native code (host/guest_libs.cpp): a system function the shim
 # does not have yet, and a library that could not be loaded at all.
 GUEST_MISSING_RE = re.compile(
@@ -305,7 +307,10 @@ def analyze(pkg, text, code, timed_out, seconds, frame_path, out):
         "seconds": seconds,
         "first_frame": first_frame,
         "frame_colors": colors,
-        "first_frame_working_set_mb": int(first_frame_mem.group(1)) if first_frame_mem else None,
+        "first_frame_seconds": float(first_frame_mem.group(1)) if first_frame_mem else None,
+        "first_frame_working_set_mb": int(first_frame_mem.group(2)) if first_frame_mem else None,
+        "first_frame_private_mb": int(first_frame_mem.group(3)) if first_frame_mem and first_frame_mem.group(3)
+        else None,
         "jvm_crash": hs_err,
         "stubbed_natives": stubs,
         "guest_missing": guest_missing,
@@ -334,16 +339,21 @@ def write_report(results, out):
     lines = ["# Win.apk compatibility sweep", ""]
     lines.append(f"{len(results)} apps: " + ", ".join(
         f"{by_status[s]} {s}" for s in ("drew", "blank", "no-frame", "crashed") if by_status[s]))
-    lines += ["", "| App | Status | Seconds | Working set at first frame | Peak working set | Peak private | "
-              "Stubbed natives | Exceptions |", "|---|---|---|---:|---:|---:|---|---|"]
+    lines += ["", "| App | Status | Seconds | First frame | Working set at first frame | Private at first frame | "
+              "Peak working set | Peak private | Stubbed natives | Exceptions |",
+              "|---|---|---|---:|---:|---:|---:|---:|---|---|"]
 
     def mb(v):
         return "" if v is None else f"{v} MB"
 
+    def sec(v):
+        return "" if v is None else f"{v:.1f} s"
+
     for r in sorted(results, key=lambda r: (r["status"], r["package"])):
         # .get: a report.json from before the memory columns, merged with --merge.
         lines.append(f"| {r['package']} | {r['status']}{' (JVM crash)' if r['jvm_crash'] else ''} | "
-                     f"{r['seconds']} | {mb(r.get('first_frame_working_set_mb'))} | "
+                     f"{r['seconds']} | {sec(r.get('first_frame_seconds'))} | "
+                     f"{mb(r.get('first_frame_working_set_mb'))} | {mb(r.get('first_frame_private_mb'))} | "
                      f"{mb(r.get('peak_working_set_mb'))} | {mb(r.get('peak_private_mb'))} | "
                      f"{len(r['stubbed_natives'])} | {len(r['exceptions'])} |")
     peaks = [r.get("peak_working_set_mb") or r.get("first_frame_working_set_mb") for r in results]
@@ -393,6 +403,77 @@ def merge(parts, out):
     return 0
 
 
+# What budget.txt proposes for an app with no budget yet: CI's machines differ by more in time than in memory.
+BUDGET_SECONDS_ROOM = 2.0
+BUDGET_PRIVATE_ROOM = 1.3
+
+
+def read_budget(path):
+    """package -> (seconds to the first frame, private MB at it), and the file's lines as they are."""
+    budget, lines = {}, []
+    if os.path.exists(path):
+        for raw in open(path, encoding="utf-8"):
+            lines.append(raw.rstrip("\r\n"))
+            fields = raw.split("#", 1)[0].split()
+            if len(fields) >= 3:
+                budget[fields[0]] = (float(fields[1]), float(fields[2]))
+    return budget, lines
+
+
+def check_budget(path, out):
+    report = os.path.join(out, "report.json")
+    if not os.path.exists(report):
+        print(f"[budget] no {report}: the sweep did not get as far")
+        return 1
+    results = json.load(open(report, encoding="utf-8"))
+    budget, kept = read_budget(path)
+    rows, over, proposed = [], [], []
+    for r in sorted(results, key=lambda r: r["package"]):
+        pkg, seconds, private = r["package"], r.get("first_frame_seconds"), r.get("first_frame_private_mb")
+        have = budget.get(pkg)
+
+        def cell(value, limit, unit, digits):
+            if value is None:
+                return "", ""
+            text = f"{value:.{digits}f} {unit}"
+            if limit is None:
+                return text, "none yet"
+            return text, f"{limit:g} {unit}{' **over**' if value > limit else ''}"
+
+        s_now, s_budget = cell(seconds, have and have[0], "s", 1)
+        p_now, p_budget = cell(private, have and have[1], "MB", 0)
+        rows.append(f"| {pkg} | {r['status']} | {s_now} | {s_budget} | {p_now} | {p_budget} |")
+        if have and seconds is not None and seconds > have[0]:
+            over.append(f"{pkg} first frame {seconds:.1f} s > {have[0]:g} s")
+        if have and private is not None and private > have[1]:
+            over.append(f"{pkg} private {private} MB > {have[1]:g} MB")
+        # Only a run that drew has a start worth budgeting, and Wine's private bytes read 0.
+        if not have and r["status"] == "drew" and seconds is not None and private:
+            proposed.append(f"{pkg} {int(-(-seconds * BUDGET_SECONDS_ROOM // 1))} "
+                            f"{int(-(-private * BUDGET_PRIVATE_ROOM // 10) * 10)}")
+    lines = ["| App | Status | First frame | Budget | Private at first frame | Budget |", "|---|---|---:|---:|---:|---:|"]
+    lines += rows
+    note = ""
+    if proposed:
+        note = (f"{len(proposed)} app(s) have no budget yet: the report's `budget.txt` has a line for each "
+                f"(x{BUDGET_SECONDS_ROOM:g} the seconds, x{BUDGET_PRIVATE_ROOM:g} the private bytes), to copy to "
+                f"`{os.path.basename(path)}`.")
+    print("\n".join(lines + (["", note] if note else [])))
+    with open(os.path.join(out, "budget.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(kept + proposed) + "\n")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("### Start time and memory (windows/test/compat/sweep.py --check-budget)\n\n" +
+                    "\n".join(lines) + "\n\n" + (note + "\n\n" if note else ""))
+    if over:
+        print("\n[budget] OVER BUDGET: " + ", ".join(over) + ". Make the start faster or lighter, or raise the "
+              f"budget in {path} with the reason.")
+        return 1
+    print("\n[budget] within budget" if budget else "\n[budget] no budget yet")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--runtime")
@@ -408,6 +489,8 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--shard", default="1/1", help="I/N: every Nth app from the Ith (1-based)")
     ap.add_argument("--merge", nargs="+", metavar="DIR", help="join these report directories into --out")
+    ap.add_argument("--check-budget", metavar="FILE",
+                    help="compare --out's report.json with this budget file (smoke_budget.txt); exit 1 when over")
     ap.add_argument("--only-from", metavar="FILE", help="run only the packages this file lists (smoke.txt)")
     ap.add_argument("--require-drew", action="store_true",
                     help="exit 1 when an app does not draw, after one more try")
@@ -417,8 +500,10 @@ def main():
     if args.merge:
         os.makedirs(out, exist_ok=True)
         return merge(args.merge, out)
+    if args.check_budget:
+        return check_budget(args.check_budget, out)
     if not args.runtime:
-        ap.error("--runtime is required unless --merge is given")
+        ap.error("--runtime is required unless --merge or --check-budget is given")
     index, count = (int(n) for n in args.shard.split("/"))
     if not 1 <= index <= count:
         ap.error("--shard is I/N with 1 <= I <= N")

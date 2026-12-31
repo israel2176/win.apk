@@ -2012,12 +2012,23 @@ jobs:
           $end = ($lines | Select-String -Pattern '^## ' | Select-Object -First 1).LineNumber
           if (-not $end) { $end = $lines.Count + 1 }
           $lines[0..($end - 2)] | Add-Content $env:GITHUB_STEP_SUMMARY
+      # Each app's seconds to its first frame and private bytes at it, as the runtime's own
+      # "startup: first frame at" line has them, against windows/test/compat/smoke_budget.txt
+      # (sweep.py --check-budget; the table in the summary). Informational until the file has a few
+      # runs' numbers behind it: smoke/budget.txt, in the artifact, is the file with a line for
+      # each app that has none.
+      - name: Start time and memory against the budget (informational)
+        if: always()
+        continue-on-error: true
+        run: python windows/test/compat/sweep.py --check-budget windows/test/compat/smoke_budget.txt --out smoke
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: smoke
           path: |
             smoke/report.md
+            smoke/report.json
+            smoke/budget.txt
             smoke/logs/
             smoke/frames/
       - uses: actions/upload-artifact@v7
