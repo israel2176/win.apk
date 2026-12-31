@@ -452,6 +452,8 @@ const wchar_t* tr(const wchar_t* en) {
          L"לא היה אפשר למחוק את כל מה ש-{0} שמרה: קובץ שלה נמצא בשימוש. נסו שוב בעוד רגע."},
         {L"The storage of {0} was cleared. It opens as if it was just installed.",
          L"הנתונים של {0} נוקו. היא תיפתח כאילו הותקנה עכשיו."},
+        {L"The storage of {0} was cleared, but its permissions could not be reset: they stay as they were.",
+         L"הנתונים של {0} נוקו, אבל לא היה אפשר לאפס את ההרשאות שלה: הן נשארו כפי שהיו."},
         {L"Show", L"הצגה"},
         {L"Open", L"פתיחה"},
         {L"Desktop shortcut", L"קיצור דרך בשולחן העבודה"},
@@ -5571,7 +5573,7 @@ void open_shortcut_app(const fs::path& apk, const std::wstring& url = L"") {
 }
 
 void appops_forget(const std::string& pkg);
-void appops_reset_runtime(const std::string& pkg);
+bool appops_reset_runtime(const std::string& pkg);
 std::vector<std::string> package_of(const std::wstring& name);
 namespace appops {
 bool stop_runtime_of(const fs::path& apk, DWORD wait_ms = 0);
@@ -5710,10 +5712,14 @@ bool clear_storage(const App& a, const std::string& pkg) {
     std::error_code ec;
     fs::remove(app_dir(a.name) / L"shortcuts.parcel", ec);  // the shortcuts it published (ShortcutStore.java)
     remove_jump_list(a.name);
-    appops_reset_runtime(pkg);
+    const bool permissions_reset = appops_reset_runtime(pkg);
     if (saved_sizes(a.name, pkg).data > 0) {
         info(fmt(L"Not everything {0} saved could be deleted: a file of it is in use. Try again in a moment.",
                  {a.label}), kError);
+    } else if (!permissions_reset) {  // the store was locked by another process, or could not be signed or written
+        info(fmt(L"The storage of {0} was cleared, but its permissions could not be reset: they stay as they were.",
+                 {a.label}),
+             kError);
     } else {
         info(fmt(L"The storage of {0} was cleared. It opens as if it was just installed.", {a.label}), kSuccess);
     }
@@ -13535,20 +13541,34 @@ bool record(const Identity& id, const std::map<std::string, std::string>& perms,
 // Removes every grant of `pkg` (the app left the library: a reinstall starts
 // with none, as AOSP clears app-ops on uninstall).
 // The package's runtime permissions are asked again (PermissionManagerService.resetRuntimePermissions, which
-// clearing an app's data does); its special access stays.
-void reset_runtime(const std::string& pkg) {
+// clearing an app's data does); its special access stays. An entry is signed over its permissions too, so each one
+// changed is signed again as record() signs it: written with its old signature the whole entry would be refused,
+// and the special access lost with the permissions. An entry that is not genuine is left as it is (nothing reads
+// it, and signing it here would make it one). False when the permissions could not be reset.
+bool reset_runtime(const std::string& pkg) {
     std::error_code ec;
-    if (pkg.empty() || !fs::exists(store_file(), ec)) return;
-    Lock lock(2000);
-    if (!lock.held) return;
+    if (pkg.empty() || !fs::exists(store_file(), ec)) return true;
+    Lock lock(10000);
+    if (!lock.held) return false;
     Store s = read_store();
-    bool changed = false;
+    Key k;
+    bool changed = false, have_key = false;
     for (auto& [key, e] : s) {
         if (e.package != pkg || e.perms.empty()) continue;
-        e.perms.clear();
+        if (!have_key && !load_key(&k)) return false;
+        have_key = true;
+        if (!genuine(k, e)) continue;
+        Entry cleared = e;
+        cleared.perms.clear();
+        cleared.has_perms = true;
+        cleared.updated_at = now_iso();
+        cleared.by = "panel";
+        std::string p;
+        if (!payload(kPayloadTag, cleared, &p) || (cleared.sig = sign(k, p)).empty()) return false;
+        e = cleared;
         changed = true;
     }
-    if (changed) write_store(s);
+    return !changed || write_store(s);
 }
 
 void forget(const std::string& pkg) {
@@ -14663,7 +14683,7 @@ int camera_source(bool webcam) {
 }  // namespace appops
 
 void appops_forget(const std::string& pkg) { appops::forget(pkg); }
-void appops_reset_runtime(const std::string& pkg) { appops::reset_runtime(pkg); }
+bool appops_reset_runtime(const std::string& pkg) { return appops::reset_runtime(pkg); }
 
 // The Get Info sheet's permissions: each grant as a switch, and a reset that
 // forgets them all, so the app asks again.
