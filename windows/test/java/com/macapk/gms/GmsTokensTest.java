@@ -18,7 +18,8 @@
 //   owner        masterToken, putAccount and removeAccount in the owner; refused in an app.
 //   service      an app's peek / put / invalidate / scoped / app token through the service, the
 //                reasons coming back as lastError(); another app's cached ID token and a token
-//                minted for another package are refused; a cached token's row is under the
+//                minted for another package are refused; a scoped token is asked under the
+//                caller's own certificate and a licence about its own package; a cached token's row is under the
 //                caller's package and a signed-in account, however the request splits its name.
 //   broker       AccountStore.sealedAt moves the broker's plain accounts table into its sealed file.
 //   sources      no app-side code reads the master token or the token files (a scan of the tree).
@@ -237,6 +238,23 @@ public final class GmsTokensTest {
                 GoogleAuthClient.fetchScopedToken(NOBODY, SCOPE_X) == null);
         check("with the service's reason", String.valueOf(GoogleAuthClient.lastError()).contains("no master token"),
                 String.valueOf(GoogleAuthClient.lastError()));
+        // AccountManager.getAuthToken from an app is minted for the app, by its certificate: one
+        // whose signature does not verify has none, whatever the scope, the Play Store's too.
+        GmsTokenService.sIdentity = pid -> new String[] { APP, null };
+        for (String scope : new String[] { SCOPE_X, GoogleAuthenticator.SCOPE_GOOGLEPLAY }) {
+            check("an app's scoped token is asked under its own certificate",
+                    GoogleAuthClient.fetchScopedToken(A, scope) == null
+                            && String.valueOf(GoogleAuthClient.lastError()).contains("does not verify"),
+                    String.valueOf(GoogleAuthClient.lastError()));
+        }
+        GmsTokenService.sIdentity = pid -> new String[] { APP, APP_SIG };
+        // The licence check is the service's, about the caller's own package.
+        PlayLicenseClient.Result lic = PlayLicenseClient.check(OTHER_APP, 1);
+        check("a licence check about another package is the Play Store's ERROR_NON_MATCHING_UID",
+                lic.responseCode == PlayLicenseClient.ERROR_NON_MATCHING_UID, lic.toString());
+        lic = PlayLicenseClient.checkV1(OTHER_APP, 1, 42L);
+        check("the v1 check too", lic.responseCode == PlayLicenseClient.ERROR_NON_MATCHING_UID, lic.toString());
+
         Map<String, String> r = GoogleAuthClient.fetchAppToken(NOBODY, "audience:server:client_id:1", APP, APP_SIG,
                 true, true, true, null, Collections.singletonMap("oauth2_prompt", "auto"), 0, 0);
         check("an app's own token request reaches the token exchange", r == null

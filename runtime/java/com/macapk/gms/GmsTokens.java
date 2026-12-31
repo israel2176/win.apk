@@ -159,7 +159,8 @@ public final class GmsTokens {
         call(GmsTokenService.TX_INVALIDATE_VALUE, p -> p.writeString(token), null, null);
     }
 
-    /** GoogleAuthClient.fetchScopedToken, in the service. */
+    /** A token for `scope`, from the service: for an app, minted for the app itself
+     *  (GmsTokenService.scopedForApp), as AccountManager.getAuthToken's is on a device. */
     static String scoped(String account, String scope) {
         return call(GmsTokenService.TX_SCOPED, p -> { p.writeString(account); p.writeString(scope); },
                 GmsTokens::tokenOrError, null);
@@ -181,6 +182,19 @@ public final class GmsTokens {
             String err = r.readString();
             if (m == null) GoogleAuthClient.setLastError(err);
             return m;
+        }, null);
+    }
+
+    /** PlayLicenseClient's check, in the service: the googleplay token it asks Google with is
+     *  the Play Store's and stays in the Play Store's place. Null when the service is not
+     *  there (the reason in GoogleAuthClient.lastError()). */
+    static PlayLicenseClient.Result license(boolean v1, String pkg, int versionCode, long nonce) {
+        return call(GmsTokenService.TX_LICENSE, p -> {
+            p.writeInt(v1 ? 1 : 0); p.writeString(pkg); p.writeInt(versionCode); p.writeLong(nonce);
+        }, r -> {
+            int code = r.readInt();
+            String jwt = r.readString(), signedData = r.readString(), signature = r.readString();
+            return new PlayLicenseClient.Result(code, jwt, signedData, signature, r.readString());
         }, null);
     }
 
