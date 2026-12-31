@@ -1369,7 +1369,7 @@ public final class BinderTransportTest {
     }
 
     static int gmsWrite(String[] args) {
-        com.macapk.gms.GmsStore.becomeOwner();   // as `--gms` is: it holds the account
+        // This role holds the account, as `--gms` does: winapk-binder-test says so (binder_test.cpp).
         String email = args[2];
         if (args[1].equals("add")) {
             com.macapk.gms.GmsStore.putAccount(email, "master-" + email);
@@ -1382,7 +1382,7 @@ public final class BinderTransportTest {
 
     static int accounts() throws Exception {
         System.out.println("Google account checks (pid " + myPid() + ")");
-        com.macapk.gms.GmsStore.becomeOwner();   // as the broker is
+        // The account's owner, as the broker is: winapk-binder-test says so for this role (binder_test.cpp).
         final String a = "first@example.com", b = "second@example.com", c = "third@example.com";
         final String other = "kept@example.com";
         check("first account written", gmsWriter("add", a), "");

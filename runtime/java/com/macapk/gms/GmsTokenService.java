@@ -70,7 +70,6 @@ public class GmsTokenService extends Binder {
     /** `--gms token-service`: serve until idle. 0 when it served (or another copy already
      *  does), 1 when it could not be published. */
     static int serve() {
-        GmsStore.becomeOwner();
         GmsTokenService s = new GmsTokenService();
         // Callers own no Android uid here; the pid is what identifies them.
         android.os.MacApkBinderTransport.setUidResolver(pid -> 0);

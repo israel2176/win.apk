@@ -21,6 +21,7 @@
 // jvm.dll is found on PATH or under JAVA_HOME\bin\server. Exit code: what the
 // Java main passes to System.exit (0 = every check passed).
 
+#include "data_protection.h"
 #include "host_natives.h"
 #include "java_io_open.h"
 #include "winapk/guest_abi.h"
@@ -267,6 +268,11 @@ int wmain(int argc, wchar_t** argv) {
         return fail("binding the natives");
     // java.io's opens as winapk-runtime binds them (FileShareDeleteTest).
     if (!winapk::host::java_io_open_init(env)) return fail("binding java.io's opens");
+
+    // The roles of BinderTransportTest that hold the Google account, as `--gms` and the system broker do:
+    // winapk-runtime says so from how it was started, and so does this (data_protection.h).
+    if (argc > 3 && (std::wstring(argv[3]) == L"accounts" || std::wstring(argv[3]) == L"gms-write"))
+        winapk::host::data_protection::account_owner() = true;
 
     std::string main_class = utf8(argv[2]);
     for (char& c : main_class)

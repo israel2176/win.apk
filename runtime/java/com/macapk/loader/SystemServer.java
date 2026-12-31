@@ -2418,7 +2418,7 @@ public final class SystemServer {
         // The broker's account service holds the Google account as AccountManagerService
         // does: it reads the master token (com.macapk.gms.GmsStore), no app does. A
         // child-processes broker is not the account's owner (the session's broker may run too).
-        if (!CHILD_PROCESSES_ONLY) com.macapk.gms.GmsStore.becomeOwner();
+        // The host says which this process is, from how it was started (GmsStore.owner()).
         SystemServer s = new SystemServer();
         String apks = System.getenv("MACAPK_BROKER_APKS");
         // A previous broker's readiness is not this one's; a child-processes broker boots no system
