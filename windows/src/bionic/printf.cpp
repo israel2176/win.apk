@@ -472,16 +472,11 @@ int format_with(Sink& out, const char* fmt, Args& args) {
                 }
                 break;
             }
-            case 'n': {
-                void* where = reinterpret_cast<void*>(args.gp(number));
-                if (where) {
-                    if (len == 3) *static_cast<long long*>(where) = static_cast<long long>(out.total);
-                    else if (len == 2) *static_cast<short*>(where) = static_cast<short>(out.total);
-                    else if (len == 1) *static_cast<signed char*>(where) = static_cast<signed char>(out.total);
-                    else *static_cast<int*>(where) = static_cast<int>(out.total);
-                }
-                break;
-            }
+            case 'n':  // Bionic's printf and wprintf refuse it (vfprintf.cpp: __fortify_fatal), a write through
+                       // a format string being what an attack wants of one
+                std::fprintf(stderr, "[win.apk] guest FORTIFY: %%n not allowed on Android\n");
+                std::fflush(stderr);
+                std::abort();
             case 'm': {
                 // Not through strerror's buffer, whose text the guest may hold.
                 const int error = *guest_errno();

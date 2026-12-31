@@ -239,6 +239,7 @@ private:
         PTP_IO io = nullptr;
         OVERLAPPED over{};
         uint32_t cookie = 0;
+        bool failed = false;  // its last read ended in an error (changed)
         std::set<std::wstring> folders;  // the names in it that are directories (IN_ISDIR of a deleted one)
         alignas(8) char buffer[32 * 1024];
     };
@@ -265,6 +266,13 @@ private:
         CancelThreadpoolIo(w.io);
         SetLastError(error);
         return false;
+    }
+    // Whether the directory a watch reads is deleted: its handle keeps it until the last one closes, marked
+    // for deletion or with no name left.
+    static bool folder_gone(const Watch& w) {
+        FILE_STANDARD_INFO info{};
+        return !GetFileInformationByHandleEx(w.handle, FileStandardInfo, &info, sizeof(info)) || info.DeletePending ||
+               info.NumberOfLinks == 0;
     }
     // Ends a watch no longer in the table. Not from its own callback.
     static void stop(Watch& w) {
@@ -370,10 +378,16 @@ private:
         if (error == ERROR_OPERATION_ABORTED) return;
         {
             std::lock_guard<std::mutex> hold(me.lock_);
-            if (error != NO_ERROR) {  // the directory is gone
+            // A read that failed ends the watch only when its directory is gone, as a watch ends on Linux.
+            // Otherwise changes were lost and it goes on: more of them than Windows keeps for a handle
+            // (ERROR_NOTIFY_ENUM_DIR), or any other error once; a handle whose reads fail one after another
+            // has no more to tell.
+            const bool lost = error != NO_ERROR && !folder_gone(w) && (error == ERROR_NOTIFY_ENUM_DIR || !w.failed);
+            w.failed = error != NO_ERROR && error != ERROR_NOTIFY_ENUM_DIR;
+            if (error != NO_ERROR && !lost) {
                 me.event(w, w.dir ? kDeleteSelf : 0, 0, {});
                 me.end(w);
-            } else if (bytes == 0) {  // more changes than the buffer holds
+            } else if (lost || bytes == 0) {  // more changes than the buffer holds
                 me.queue(-1, kOverflow, 0, {});
             } else {
                 for (const char* at = w.buffer;;) {

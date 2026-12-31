@@ -914,6 +914,26 @@ WINAPK_GUEST_ABI int g_socket(int family, int type, int protocol) {
     return install(h, type);
 }
 
+// socketpair's second end: the connection `c` made, and no other. The listener's port is any local
+// program's to connect to, another account's too, for as long as it listens; whoever is not `c` (its own
+// address and port are the connection's source) is dropped.
+SOCKET accept_from(SOCKET listener, SOCKET c) {
+    sockaddr_in own{};
+    int own_len = sizeof(own);
+    if (getsockname(c, reinterpret_cast<sockaddr*>(&own), &own_len) != 0) return INVALID_SOCKET;
+    for (;;) {
+        sockaddr_in from{};
+        int from_len = sizeof(from);
+        const SOCKET s = ::accept(listener, reinterpret_cast<sockaddr*>(&from), &from_len);
+        if (s == INVALID_SOCKET) return s;
+        if (from.sin_family == AF_INET && from.sin_port == own.sin_port &&
+            from.sin_addr.s_addr == own.sin_addr.s_addr) {
+            return s;
+        }
+        closesocket(s);
+    }
+}
+
 // socketpair: Winsock has none; a connected loopback TCP pair stands in, framed (above) so that it keeps
 // the type's message boundaries and carries SCM_RIGHTS.
 WINAPK_GUEST_ABI int g_socketpair(int, int type, int, int out[2]) {
@@ -924,11 +944,16 @@ WINAPK_GUEST_ABI int g_socketpair(int, int type, int, int out[2]) {
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int len = sizeof(a);
     SOCKET c = INVALID_SOCKET, s = INVALID_SOCKET;
-    if (listener != INVALID_SOCKET && ::bind(listener, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
+    // The port is this listener's alone: without it another program's SO_REUSEADDR bind takes its connections.
+    BOOL alone = TRUE;
+    if (listener != INVALID_SOCKET &&
+        setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&alone),
+                   sizeof(alone)) == 0 &&
+        ::bind(listener, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
         ::listen(listener, 1) == 0 && getsockname(listener, reinterpret_cast<sockaddr*>(&a), &len) == 0 &&
         (c = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) != INVALID_SOCKET &&
         ::connect(c, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
-        (s = ::accept(listener, nullptr, nullptr)) != INVALID_SOCKET) {
+        (s = accept_from(listener, c)) != INVALID_SOCKET) {
         closesocket(listener);
         BOOL one = TRUE;
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
@@ -991,9 +1016,12 @@ std::string unix_guest_name(const void* addr, uint32_t len) {
 }
 void unix_to_guest(const std::string& name, void* guest, uint32_t* guest_len) {
     if (!guest || !guest_len) return;
-    char full[110] = {AF_UNIX, 0};
-    std::memcpy(full + 2, name.data(), name.size());
-    const uint32_t len = static_cast<uint32_t>(2 + name.size());  // 2, the family alone, for one with no name
+    // A path that fills sun_path's 108 bytes comes back with its NUL, one byte more than sockaddr_un, as
+    // Linux gives it (unix(7)); bind_unix keeps it so, and 110 bytes here were one too few for it.
+    char full[2 + 108 + 1] = {AF_UNIX, 0};
+    const size_t named = std::min(name.size(), sizeof(full) - 2);
+    std::memcpy(full + 2, name.data(), named);
+    const uint32_t len = static_cast<uint32_t>(2 + named);  // 2, the family alone, for one with no name
     std::memcpy(guest, full, std::min(*guest_len, len));
     *guest_len = len;
 }
@@ -1582,6 +1610,10 @@ WINAPK_GUEST_ABI int g_getsockopt(int fd, int level, int name, void* value, uint
         return -1;
     }
     if (level == kSolSocket && name == 17 && s->local()) {  // SO_PEERCRED: struct ucred
+        // The peer's process is what Windows tells of it (a socketpair's is this one, which made both ends).
+        // Its uid and gid are this app's whoever it is: Windows knows no Android uid, and the shim has no
+        // table of the other apps' processes to look one up in. Right for the app's own processes; another
+        // app's process that connects is taken for this app's.
         ULONG pid = GetCurrentProcessId();
         DWORD got = 0;
         constexpr DWORD kSioAfUnixGetPeerPid = _WSAIOR(IOC_VENDOR, 256);  // afunix.h
