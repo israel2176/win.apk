@@ -657,6 +657,11 @@ int main() {
     // the drive-letter scan strips the leading slash.
     check("file url drive path", host("/C:/a/b.jar"), L"C:/a/b.jar");
     check("file url drive path D", host("/D:/x/y"), L"D:/x/y");
+    // Only that: a letter, ':' and a separator (android_paths.h). Without the separator it is a
+    // name with a colon in the root, as java.io and the java.base overlay take it too.
+    check("colon name in the root", host("/a:b"), L"C:\\root\\a\xF03A" L"b");
+    check("drive letter with no separator", host("/C:"), L"C:\\root\\C\xF03A");
+    check("no drive is a digit", host("/1:/x"), L"C:\\root\\1\xF03A\\x");
 
     // A host path (drive letter, UNC, relative) passes through unchanged.
     check("host drive path", host("C:\\Users\\x\\file"), L"C:\\Users\\x\\file");

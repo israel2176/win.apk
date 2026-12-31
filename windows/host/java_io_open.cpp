@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <string>
 
+#include "winapk/android_paths.h"
 #include "winapk/guest_abi.h"
 #include "winapk/mini_bionic.h"
 #include "../src/bionic/bionic_internal.h"  // fd_object
@@ -55,12 +56,16 @@ std::wstring wide(JNIEnv* env, jstring s) {
 
 // The host file a path names: an Android path ("/data/user/0/<package>/x",
 // one leading '/') is the file the guest shim's table maps it to (paths.cpp);
-// anything else is a host path already.
+// anything else is a host path already. Which of the two a path is, is
+// android_paths.h's rule, the table's own.
 winapk::host::AndroidPathMapper g_path_mapper = nullptr;
 
 std::wstring host_of(const std::wstring& p) {
-    if (!g_path_mapper || p.empty() || p[0] != L'/' || (p.size() > 1 && p[1] == L'/')) return p;
-    if (p.size() > 2 && p[2] == L':') return p.substr(1);  // "/C:/x", a file URL's path
+    if (!g_path_mapper) return p;
+    if (!winapk::android_path_text(p.c_str(), p.size())) {
+        // "/C:/x", a file URL's path, is the drive path.
+        return p.size() > 1 && p[0] == L'/' && winapk::drive_path_at(p.c_str() + 1, p.size() - 1) ? p.substr(1) : p;
+    }
     const int n = WideCharToMultiByte(CP_UTF8, 0, p.c_str(), static_cast<int>(p.size()), nullptr, 0, nullptr, nullptr);
     std::string u(static_cast<size_t>(n), '\0');
     WideCharToMultiByte(CP_UTF8, 0, p.c_str(), static_cast<int>(p.size()), &u[0], n, nullptr, nullptr);

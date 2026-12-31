@@ -72,6 +72,11 @@ public final class AndroidPathsTest {
         eq("File forbidden characters getPath", odd.getPath(), D + "/databases/1||.entitystore");
         eq("File forbidden characters getName", odd.getName(), "1||.entitystore");
         eq("File colon getName", new File(D + "/files/ab:c").getName(), "ab:c");
+        // Which paths are Android's is one rule with the runtime's table (winapk/android_paths.h):
+        // a file URL's path is the drive path, a name with a colon in the root is a name.
+        eq("File of a file URL's path", new File("/C:/a/b").getPath(), "C:\\a\\b");
+        eq("File colon in the root", new File("/a:b").getPath(), "/a:b");
+        eq("File drive letter with no separator", new File("/C:").getPath(), "/C:");
 
         // ---- java.nio.Path ----
         Path p = Paths.get(D + "/files");

@@ -55,6 +55,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 
+#include "winapk/android_paths.h"
 #include "winapk/linker.h"
 #include "winapk/long_path.h"
 #include "winapk/mini_bionic.h"
@@ -217,12 +218,13 @@ void android_name(wchar_t* name) {
 }
 
 // Whether host_path() reads `p` as an Android path (one leading '/'), whose
-// names it maps, and not as a host path, which it leaves as it is.
+// names it maps, and not as a host path, which it leaves as it is: the one
+// rule of android_paths.h, java.io's and the java.base overlay's too.
 bool is_android_path(const char* p) {
     if (!p) return false;
     size_t len = std::strlen(p);
     p = meant_path(p, &len);
-    return p[0] == '/' && p[1] != '/';
+    return android_path_text(p, len);
 }
 
 namespace {
@@ -462,7 +464,7 @@ std::wstring mapped_path(const char* p) {
     size_t len = std::strlen(p);
     p = meant_path(p, &len);
     // A host path (drive letter, UNC, relative): as it is.
-    if (p[0] != '/' || p[1] == '/') return to_wide(p, len);
+    if (!android_path_text(p, len)) return to_wide(p, len);
     if (std::strcmp(p, "/dev/null") == 0) return L"NUL";
     // /proc/self is the process's own directory, /proc/<pid>. Its files that are
     // not made on the fly (stdio.cpp: maps) are real ones under <android root>/
