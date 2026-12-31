@@ -51,6 +51,15 @@ using SymbolResolver = std::function<void*(const char* name)>;
 // (elf_tls.h) and its offset in that module's block. False if nobody has it.
 using TlsSymbolResolver = std::function<bool(const char* name, size_t* module, uint64_t* offset)>;
 
+// A symbol's name with its hashes. They are the name's, not a library's: a lookup that asks every
+// library of a tree for one name (the linker's scope, for each undefined symbol) computes them once.
+struct SymbolName {
+    explicit SymbolName(const char* name);
+    const char* text;
+    uint32_t gnu_hash;   // DT_GNU_HASH's
+    uint32_t sysv_hash;  // DT_HASH's
+};
+
 struct LoadOptions {
     // Rewrite %fs:0x28 stack-guard loads to %gs:0x28. Turning it off is only
     // useful to show that guest code built with a stack protector crashes
@@ -121,6 +130,7 @@ public:
     // are in memory at the call, as bionic's dlsym does: a packed library puts
     // them right in its own constructors.
     void* dlsym(const char* name) const;
+    void* dlsym(const SymbolName& name) const;
 
     // The library's TLS module id (elf_tls.h), or 0 if it has no PT_TLS.
     size_t tls_module() const { return tls_module_; }
@@ -171,6 +181,12 @@ private:
     void run_finalizers();
 
     bool in_image(uint64_t vaddr, size_t len) const;
+    // The dynamic symbol `index`, or nullptr when the table does not reach that far inside the
+    // image; the string at `offset` of DT_STRTAB, or nullptr when none ends inside the table.
+    // What a relocation or a hash table names comes from the file, or from what the library's
+    // own code wrote over it.
+    const elf::Sym* symbol(uint64_t index) const;
+    const char* string_at(uint64_t offset) const;
     template <typename T> T* at(uint64_t vaddr) const {
         return reinterpret_cast<T*>(bias_ + vaddr);
     }

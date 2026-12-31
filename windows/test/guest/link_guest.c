@@ -13,7 +13,7 @@
 //   WINAPK_LINK_INTERPOSE  libwinapk_link_interpose.so  no dependencies; exports strlen and dlerror
 //   WINAPK_LINK_USER       libwinapk_link_user.so       needs interpose, libc.so, libdl.so
 //   WINAPK_LINK_LATE       libwinapk_link_late.so       needs libc.so, interpose
-//   WINAPK_LINK_PLAIN      libwinapk_link_plain.so      needs libc.so
+//   WINAPK_LINK_PLAIN      libwinapk_link_plain.so      needs libc.so; names strlen in three relocations
 //
 // and a packed library (what NetEase's libsecexe is to Dreamehome): its
 // export's name is scrambled in the file's .dynstr after linking
@@ -202,6 +202,8 @@ EXPORT int link_user_dlerror(void) {
 EXPORT int link_late_strlen(void) { return (int)strlen("abc"); }
 #else
 EXPORT int link_plain_strlen(void) { return (int)strlen("abc"); }
+// Two more relocations that name strlen, beside the call's: the linker looks a symbol up once for a link.
+EXPORT size_t (*const link_plain_strlen_table[2])(const char*) = {strlen, strlen};
 #endif
 
 #elif defined(WINAPK_LINK_PACKED)

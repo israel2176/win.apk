@@ -360,6 +360,11 @@ void* GuestLinker::find_in(GuestLibrary* lib, const char* name) const {
     return lib->image ? lib->image->dlsym(name) : nullptr;
 }
 
+void* GuestLinker::find_in(GuestLibrary* lib, const SymbolName& name) const {
+    if (lib == system_.get()) return resolve_host(name.text);
+    return lib->image ? lib->image->dlsym(name) : nullptr;
+}
+
 // Java code that builds a library's file name with System.mapLibraryName
 // (Chromium's linker, SoLoader) gets the host's "X.dll" where Android gives
 // "libX.so". No guest library is named *.dll, so the Android name is meant.
@@ -481,17 +486,25 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     for (size_t i = 0; i < fresh.size(); ++i) {
         GuestLibrary* lib = fresh[i].get();
         for (const std::string& dep : lib->image->needed()) {
+            // A library of the app's that is loaded under the name comes before the system's, as
+            // for dlopen above: bionic looks among the app namespace's loaded libraries first
+            // (find_loaded_library_by_soname), so an app that loaded its own libicuuc.so by path
+            // (System.loadLibrary) gets it for the libraries that need the name. One that is only a
+            // file in the app's directory does not: the system's library is loaded in every app's
+            // process and found by its name before the directory is searched.
             GuestLibrary* d = nullptr;
-            if (is_system_library(file_name_of(dep))) {
-                d = system_.get();
-            } else if (!(d = find_loaded(dep, lib->image->machine())) && !(d = find_fresh(dep))) {
-                // A loaded library of the other ABI with this name is not the
-                // dependency (bionic's check below): an arm64 library an
-                // x86_64 app lacks (AppInstall installs its arm64 set beside
-                // the x86_64 one) takes the arm64 copy next to it, while the
-                // x86_64 one the rest of the app loaded stays as it is.
-                d = map_one(dep, lib);
-                if (!d) return nullptr;
+            if (!(d = find_loaded(dep, lib->image->machine())) && !(d = find_fresh(dep))) {
+                if (is_system_library(file_name_of(dep))) {
+                    d = system_.get();
+                } else {
+                    // A loaded library of the other ABI with this name is not the
+                    // dependency (bionic's check below): an arm64 library an
+                    // x86_64 app lacks (AppInstall installs its arm64 set beside
+                    // the x86_64 one) takes the arm64 copy next to it, while the
+                    // x86_64 one the rest of the app loaded stays as it is.
+                    d = map_one(dep, lib);
+                    if (!d) return nullptr;
+                }
             }
             lib->needed.push_back(d);
         }
@@ -519,11 +532,12 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     const std::vector<GuestLibrary*> group = local_group(root);
     SymbolResolver scope = [&](const char* sym) -> void* {
         if (void* p = resolve_linker_owned(sym)) return p;
+        const SymbolName name(sym);  // hashed once, for every library asked
         for (GuestLibrary* l : globals) {
-            if (void* p = l->image->dlsym(sym)) return p;
+            if (void* p = l->image->dlsym(name)) return p;
         }
         for (GuestLibrary* l : group) {
-            if (void* p = find_in(l, sym)) return p;
+            if (void* p = find_in(l, name)) return p;
         }
         return resolve_host(sym);
     };
