@@ -5723,6 +5723,23 @@ void remove_app_data(const std::wstring& name, const std::string& pkg) {
     }
 }
 
+// Whether `dir` is a folder of the Android filesystem that is really there: it, and every folder leading to it
+// from the filesystem's root, is a plain folder. One that is a junction or a link (an app can put one in place of
+// its cache, or of its whole data folder) names files elsewhere, the user's own perhaps: they are not what the app
+// saved, and are neither counted nor deleted as that. remove_tree does the same for what is inside a folder.
+bool own_folder(const fs::path& dir) {
+    const fs::path root = data_dir() / L"android";
+    for (fs::path p = dir; p != root; p = p.parent_path()) {
+        if (p.empty() || p == p.parent_path()) return false;  // not under the root at all
+        const DWORD attrs = GetFileAttributesW(p.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // App details > Storage: what the app saved and its caches, in bytes (the caches are not in `data`, as in
 // Android's "User data" and "Cache").
 struct SavedSizes {
@@ -5734,15 +5751,21 @@ SavedSizes saved_sizes(const std::wstring& name, const std::string& pkg) {
     const fs::path android = data_dir() / L"android";
     SavedSizes s;
     s.running = app_is_running(name);
-    for (const fs::path& d : winapk::launcher::cache_folders(android, name, pkg)) s.cache += folder_size(d);
-    for (const fs::path& d : winapk::launcher::data_folders(android, name, pkg, false)) s.data += folder_size(d);
+    for (const fs::path& d : winapk::launcher::cache_folders(android, name, pkg)) {
+        if (own_folder(d)) s.cache += folder_size(d);
+    }
+    for (const fs::path& d : winapk::launcher::data_folders(android, name, pkg, false)) {
+        if (own_folder(d)) s.data += folder_size(d);
+    }
     s.data -= (std::min)(s.data, s.cache);
     return s;
 }
 
-// Empties folders and leaves them, as installd does; a file in use stays.
+// Empties folders and leaves them, as installd does; a file in use stays. A folder that is a junction or a link,
+// or is reached through one, is left alone (own_folder): listing it would list, and then delete, its target's files.
 void empty_folders(const std::vector<fs::path>& dirs) {
     for (const fs::path& d : dirs) {
+        if (!own_folder(d)) continue;
         std::error_code ec;
         std::vector<fs::path> inside;
         for (const auto& e : fs::directory_iterator(d, ec)) inside.push_back(e.path());
