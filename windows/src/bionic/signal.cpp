@@ -401,14 +401,6 @@ WINAPK_GUEST_ABI int g_sigaltstack(const GuestStack* ss, GuestStack* old) {
 
 int raise_self(int sig);
 
-// ---- signals posted to a thread that is not in guest code ------------------------------
-// A thread that another one signals is redirected to the handler only when it is stopped in
-// guest code (inject). Anywhere else it may be inside Windows holding a lock the handler's own
-// calls want (the heap's, the loader's), so the signal is posted to it instead: a bit in its
-// ThreadPost, which it takes when it next leaves a wait or calls sched_yield or sigprocmask
-// (signal_take_posted). A wait it sleeps in is woken for it: the address the wait sleeps on and
-// how to wake it are kept here while the wait lasts (SignalWaitScope), and sleeps that are not
-// WaitOnAddress also wait on the event.
 // The real-time signals queued in the process and not taken yet, and how many there may be: Linux's
 // RLIMIT_SIGPENDING, which the kernel sets at its start to half the threads the memory has room for
 // (kernel/fork.c: one for every eight thread stacks of 16 KiB). Past it a signal is not queued and its
@@ -424,6 +416,14 @@ int64_t max_queued() {
     return max;
 }
 
+// ---- signals posted to a thread that is not in guest code ------------------------------
+// A thread that another one signals is redirected to the handler only when it is stopped in
+// guest code (inject). Anywhere else it may be inside Windows holding a lock the handler's own
+// calls want (the heap's, the loader's), so the signal is posted to it instead: a bit in its
+// ThreadPost, which it takes when it next leaves a wait or calls sched_yield or sigprocmask
+// (signal_take_posted). A wait it sleeps in is woken for it: the address the wait sleeps on and
+// how to wake it are kept here while the wait lasts (SignalWaitScope), and sleeps that are not
+// WaitOnAddress also wait on the event.
 struct ThreadPost {
     uint32_t tid = 0;
     uint64_t created = 0;  // the thread's creation time: Windows hands a thread id out again
