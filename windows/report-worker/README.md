@@ -6,8 +6,8 @@ GitHub App. The person reporting needs no GitHub account, and Win.apk holds no k
 `src/index.js` says what it takes and answers. The limits: five reports a day from one sender (an IPv4 address, or
 an IPv6 address's /64), a hundred a day and twenty an hour from everyone, a request of 100,000 bytes; the same failure
 of the same app and Win.apk version is one issue while that issue is open, and a new one once that issue is deleted or
-moved. The sender's address is kept for the day as a keyed hash, and is never in the issue. Without its secrets the server answers 503, and
-Win.apk offers GitHub's form instead.
+moved. The sender's address is kept for the day as a keyed hash, and is never in the issue. Without its secrets the
+server answers 503, and Win.apk offers GitHub's form instead.
 
 ## Test
 
