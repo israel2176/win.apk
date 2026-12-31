@@ -700,22 +700,34 @@ bool positioned_object(int fd, void* buf, const void* from, size_t n, int64_t* r
     else *result = (*guest_errno() = kESPIPE, -1);
     return true;
 }
+// A C runtime descriptor that is no object (one the runtime was started with, one another process sent): a
+// pipe's is ESPIPE as an object's is, and only a file on a disk has an offset and a position to put back; a
+// device (NUL, which /dev/null is) reads and writes with neither. False with errno set.
+bool positioned_handle(HANDLE h, bool* file) {
+    const DWORD type = GetFileType(h);
+    if (type == FILE_TYPE_PIPE) return *guest_errno() = kESPIPE, false;
+    *file = type == FILE_TYPE_DISK;
+    return true;
+}
 WINAPK_GUEST_ABI int64_t g_pread(int fd, void* buf, size_t n, int64_t off) {
     int64_t result;
     if (positioned_object(fd, buf, nullptr, n, &result)) return result;
     if (off < 0) return *guest_errno() = kEINVAL, -1;
     const HANDLE h = fd < 0 ? INVALID_HANDLE_VALUE : reinterpret_cast<HANDLE>(_get_osfhandle(fd));
     if (h == INVALID_HANDLE_VALUE) return *guest_errno() = kEBADF, -1;
+    bool file;
+    if (!positioned_handle(h, &file)) return -1;
     std::lock_guard<std::mutex> hold(g_positioned_io[static_cast<unsigned>(fd) % std::size(g_positioned_io)]);
     LARGE_INTEGER at{}, none{};
-    if (!SetFilePointerEx(h, none, &at, FILE_CURRENT)) return positioned_result(false, 0, true);
+    if (file && !SetFilePointerEx(h, none, &at, FILE_CURRENT)) return positioned_result(false, 0, true);
     OVERLAPPED where{};
     where.Offset = static_cast<DWORD>(off);
     where.OffsetHigh = static_cast<DWORD>(off >> 32);
     DWORD got = 0;
-    const bool ok = ReadFile(h, buf, static_cast<DWORD>(n > 0x7fffffff ? 0x7fffffff : n), &got, &where) != 0;
+    const bool ok =
+        ReadFile(h, buf, static_cast<DWORD>(n > 0x7fffffff ? 0x7fffffff : n), &got, file ? &where : nullptr) != 0;
     const int64_t r = positioned_result(ok, got, true);
-    SetFilePointerEx(h, at, nullptr, FILE_BEGIN);
+    if (file) SetFilePointerEx(h, at, nullptr, FILE_BEGIN);
     return r;
 }
 WINAPK_GUEST_ABI int64_t g_pwrite(int fd, const void* buf, size_t n, int64_t off) {
@@ -724,9 +736,11 @@ WINAPK_GUEST_ABI int64_t g_pwrite(int fd, const void* buf, size_t n, int64_t off
     if (off < 0) return *guest_errno() = kEINVAL, -1;
     const HANDLE h = fd < 0 ? INVALID_HANDLE_VALUE : reinterpret_cast<HANDLE>(_get_osfhandle(fd));
     if (h == INVALID_HANDLE_VALUE) return *guest_errno() = kEBADF, -1;
+    bool file;
+    if (!positioned_handle(h, &file)) return -1;
     std::lock_guard<std::mutex> hold(g_positioned_io[static_cast<unsigned>(fd) % std::size(g_positioned_io)]);
     LARGE_INTEGER at{}, none{};
-    if (!SetFilePointerEx(h, none, &at, FILE_CURRENT)) return positioned_result(false, 0, false);
+    if (file && !SetFilePointerEx(h, none, &at, FILE_CURRENT)) return positioned_result(false, 0, false);
     OVERLAPPED where{};
     // Linux appends whatever the offset when the file is open with O_APPEND (pwrite(2), "Bugs"), and so did the
     // C runtime's write this was; all ones is Windows' "at the end of the file".
@@ -734,9 +748,10 @@ WINAPK_GUEST_ABI int64_t g_pwrite(int fd, const void* buf, size_t n, int64_t off
     where.Offset = static_cast<DWORD>(to);
     where.OffsetHigh = static_cast<DWORD>(to >> 32);
     DWORD put = 0;
-    const bool ok = WriteFile(h, buf, static_cast<DWORD>(n > 0x7fffffff ? 0x7fffffff : n), &put, &where) != 0;
+    const bool ok =
+        WriteFile(h, buf, static_cast<DWORD>(n > 0x7fffffff ? 0x7fffffff : n), &put, file ? &where : nullptr) != 0;
     const int64_t r = positioned_result(ok, put, false);
-    SetFilePointerEx(h, at, nullptr, FILE_BEGIN);
+    if (file) SetFilePointerEx(h, at, nullptr, FILE_BEGIN);
     return r;
 }
 WINAPK_GUEST_ABI int64_t g_read_chk(int fd, void* buf, size_t n, size_t bn) {
