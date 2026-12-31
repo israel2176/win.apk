@@ -53,6 +53,59 @@ int main() {
     check("stack offset is not a phone", anonymize("stack[+1296]: libGLESv2.dll+0x64b000", "") ==
                                              "stack[+1296]: libGLESv2.dll+0x64b000");
 
+    std::printf("anonymize: what signs someone in\n");
+    auto same = [](const char* line) { return anonymize(line, "") == line; };
+    check("bearer token", anonymize("hdr: Bearer abcDEF123-._~+/=", "") == "hdr: Bearer <token>");
+    check("bearer, any case", anonymize("sent 'bearer abcdefgh12345678'", "") == "sent 'bearer <token>'");
+    check("a bearer of something else stays", same("the bearer of bad news"));
+    check("Google access token", anonymize("got ya29.a0AfH6SMBx-3_Yz.q1 for x", "") == "got <token> for x");
+    check("Google master and refresh tokens",
+          anonymize("aas_et/AKppINZabc_123-x= then 1//0gABCDEFGHIJKLMNOPQRSTUVWXYZabcd_-", "") ==
+              "<token> then <token>");
+    check("Google API key", anonymize("k AIzaSyA1234567890abcdefghijklmnopqrstuv.", "") == "k <token>.");
+    check("JWT",
+          anonymize("id eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpM ok", "") ==
+              "id <token> ok");
+    check("a word that starts like a token stays",
+          same("eyJar is no token, playa29.x neither, v1//x, eyjafjallajokull.is.a.volcano.in.iceland"));
+    check("Authorization header", anonymize("> Authorization: Basic dXNlcjpwYXNz", "") == "> Authorization: <secret>");
+    check("Authorization in JSON",
+          anonymize(R"({"authorization":"GoogleLogin auth=abc","a":1})", "") == R"({"authorization":"<secret>)");
+    check("Cookie and Set-Cookie", anonymize("Cookie: SID=abc; HSID=def", "") == "Cookie: <secret>" &&
+                                       anonymize("< set-cookie: NID=5=xyz; path=/", "") == "< set-cookie: <secret>");
+    check("CookieManager stays", same("[I] CookieManager: flush done, cookies stored"));
+    check("URL query values",
+          anonymize("GET https://a.example/cb?code=4/0AbC-d&state=xyz&flag&x= HTTP/1.1", "") ==
+              "GET https://a.example/cb?code=<value>&state=<value>&flag&x= HTTP/1.1");
+    check("URL fragment and app scheme",
+          anonymize("open \"myapp://auth#access_token=abc123&expires_in=3600\" now", "") ==
+              "open \"myapp://auth#access_token=<value>&expires_in=<value>\" now");
+    check("an e-mail in a query goes with its value",
+          anonymize("https://x.example/login?email=someone@gmail.com&hl=he", "") ==
+              "https://x.example/login?email=<value>&hl=<value>");
+    check("a cookie parameter keeps the rest of the URL",
+          anonymize("https://x.example/a?cookie=abc&b=1 done", "") ==
+              "https://x.example/a?cookie=<value>&b=<value> done");
+    check("a URL with no query stays", same("jar:file:///C:/x/app.apk!/classes.dex and http://localhost:8080/path"));
+    check("a long nameless parameter",
+          anonymize("https://x.example/dl?0123456789abcdef0123 ", "") == "https://x.example/dl?<value> ");
+    check("password", anonymize("login user=dan password=hunter2, ok", "") == "login user=dan password=<secret>, ok");
+    check("password in JSON", anonymize(R"({"Passwd":"pw","n":1})", "") == R"({"Passwd":"<secret>","n":1})");
+    check("no password stays", same("hasPassword=true passwordVisible: false"));
+    check("key=, token=, secret=",
+          anonymize("api_key=0123456789abcdef0123456789abcdef&x", "") == "api_key=<secret>&x" &&
+              anonymize("refreshToken: 'AbCdEfGhIjKlMnOp1234'", "") == "refreshToken: '<secret>'" &&
+              anonymize(R"("client_secret":"GOCSPX-abcdefgh1234567_x")", "") == R"("client_secret":"<secret>")");
+    check("a long value with no digit", anonymize("token=abcdefghijklmnopqrstuvwxyzABCDEFGH", "") == "token=<secret>");
+    check("a token already replaced stays", anonymize("token=ya29.a0AfH6SMBx-3_Yz", "") == "token=<token>");
+    check("what is named a key and is none stays",
+          same("key=KEYCODE_DPAD_CENTER keyCode=66 KeyStore: loaded session=/data/user/0/com.a/files/s1234567 "
+               "key: 0x7ffadd16325f0000"));
+    check("an exception's name stays", same("java.security.InvalidKeyException: Keystore operation failed"));
+    check("a crash line stays",
+          same("[win.apk] crash: access violation writing 0x6c10 at igd10iumd64.dll+0xe325f (rip 0x7ffadd16325f)"));
+    check("a frame stays", same("\tat com.auth.TokenStore$1.run(TokenStore.java:120)"));
+
     std::printf("excerpt: a Java crash in a long log\n");
     {
         std::string log = noise(2000);
@@ -88,6 +141,16 @@ int main() {
         check("its stack", has(out, "stack[+1296]"), out);
         check("the dump, anonymous", has(out, R"(C:\Users\%USERNAME%\AppData)") && !has(out, "Moshe"), out);
         check("the launcher's line", has(out, "ended with 0xC0000005"), out);
+    }
+
+    std::printf("excerpt: a token in a line that is cut\n");
+    {
+        const std::string secret = "ya29." + std::string(5000, 'a') + "ZZ";
+        const std::string out = excerpt("[E] FATAL EXCEPTION: main\njava.lang.Error: " + std::string(100, 'x') +
+                                            " https://a.example/t?access_token=" + secret +
+                                            "\nAuthorization: Bearer " + secret + "\n",
+                                        "");
+        check("nothing of it is left", !has(out, "ya29") && !has(out, "aaaa") && has(out, "access_token=<value>"), out);
     }
 
     std::printf("excerpt: no failure line\n");
