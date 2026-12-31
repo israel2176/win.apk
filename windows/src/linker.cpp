@@ -311,12 +311,28 @@ std::filesystem::path GuestLinker::locate(const std::string& name, const std::fi
     }
     if (!needer_dir.empty() && is_file(needer_dir / file)) return needer_dir / file;
     // An app's libraries find each other by bare name: on Android they share
-    // the app namespace, whose search path is the app's library directory.
+    // the app namespace, whose search path is the app's library directory. A
+    // platform library (open_platform) is not in it, and its directory is not
+    // the app's. Most of an app's libraries are in one directory, asked once.
+    std::vector<std::filesystem::path> asked;
     for (const auto& l : libs_) {
+        if (l->platform) continue;
         const std::filesystem::path dir = utf8_path(l->file).parent_path();
-        if (!dir.empty() && is_file(dir / file)) return dir / file;
+        if (dir.empty() || dir == needer_dir || std::find(asked.begin(), asked.end(), dir) != asked.end()) continue;
+        if (is_file(dir / file)) return dir / file;
+        asked.push_back(dir);
     }
     return {};
+}
+
+// Whether `name` is answered by the system node: for dlopen and for a DT_NEEDED entry alike. A path is
+// (names_system_library). A bare name is searched for as bionic searches the app's namespace: its own
+// library directory first, and the system namespace it is linked to only for what is not there. So an
+// app that ships a library under a public library's name (its own libicuuc.so, a libz.so) gets its
+// file, whichever of its libraries needs it; the caller has already looked among the loaded ones.
+bool GuestLinker::is_system(const std::string& name, const std::filesystem::path& needer_dir) const {
+    if (!names_system_library(name)) return false;
+    return has_separator(name) || locate(name, needer_dir).empty();
 }
 
 std::vector<GuestLibrary*> GuestLinker::local_group(GuestLibrary* root) const {
@@ -387,7 +403,8 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
         ++l->ref_count;
         return l;
     }
-    if (names_system_library(name)) return system_.get();
+    // RTLD_NOLOAD finds what is loaded, which a system library is and the app's unloaded file is not.
+    if ((flags & kRtldNoLoad) ? names_system_library(name) : is_system(name, {})) return system_.get();
     if (flags & kRtldNoLoad) {
         *error = "library \"" + name + "\" wasn't loaded and RTLD_NOLOAD prevented it";
         return nullptr;
@@ -486,17 +503,21 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     for (size_t i = 0; i < fresh.size(); ++i) {
         GuestLibrary* lib = fresh[i].get();
         for (const std::string& dep : lib->image->needed()) {
+            // The app's own library of the name, loaded or in its directory, before the system's
+            // (is_system): the same answer dlopen of the name gets.
             GuestLibrary* d = nullptr;
-            if (is_system_library(file_name_of(dep))) {
-                d = system_.get();
-            } else if (!(d = find_loaded(dep, lib->image->machine())) && !(d = find_fresh(dep))) {
-                // A loaded library of the other ABI with this name is not the
-                // dependency (bionic's check below): an arm64 library an
-                // x86_64 app lacks (AppInstall installs its arm64 set beside
-                // the x86_64 one) takes the arm64 copy next to it, while the
-                // x86_64 one the rest of the app loaded stays as it is.
-                d = map_one(dep, lib);
-                if (!d) return nullptr;
+            if (!(d = find_loaded(dep, lib->image->machine())) && !(d = find_fresh(dep))) {
+                if (is_system(file_name_of(dep), lib->path.parent_path())) {
+                    d = system_.get();
+                } else {
+                    // A loaded library of the other ABI with this name is not the
+                    // dependency (bionic's check below): an arm64 library an
+                    // x86_64 app lacks (AppInstall installs its arm64 set beside
+                    // the x86_64 one) takes the arm64 copy next to it, while the
+                    // x86_64 one the rest of the app loaded stays as it is.
+                    d = map_one(dep, lib);
+                    if (!d) return nullptr;
+                }
             }
             lib->needed.push_back(d);
         }

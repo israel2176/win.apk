@@ -14,8 +14,9 @@
 // check that dlsym reads the symbol tables as the constructors left them. And an arm64
 // library of an x86_64 app gets the arm64 copy of a dependency whose x86_64
 // copy is loaded (test/guest/mixed_guest.c, in arm64/ under the directory).
-// Damaged copies of the libraries are mapped, not run: refused or read, never
-// a crash.
+// A public library's name an app ships a file of is the app's file, for a
+// DT_NEEDED entry and for dlopen. Damaged copies of the libraries are mapped,
+// not run: refused or read, never a crash.
 //
 // Exit code: the number of failed checks.
 
@@ -446,6 +447,69 @@ bool write_whole(const std::string& path, const std::string& bytes) {
     return std::fclose(f) == 0 && ok;
 }
 
+// A public library's name (libicuuc.so) in an app's own library directory. Bionic searches the app's
+// namespace before the system namespace it links to, so the app's file is what a library of the app
+// that needs the name gets, and what dlopen of the name gets; with no such file it is the system's.
+// The needing library is libwinapk_link_user.so with its DT_NEEDED name for interpose rewritten, the
+// app's "libicuuc.so" a copy of interpose: bound to it, link_user_strlen answers 1000, else libc's 3.
+void test_app_ships_system_name(winapk::GuestLinker& linker, const char* dir) {
+    const size_t before = linker.images().size();
+    std::string error;
+    const std::string user = named_copy(dir, "libwinapk_link_user.so", "libwinapk_icu_user.so");
+    std::string bytes = user.empty() ? "" : read_whole(user);
+    const std::string was = "libwinapk_link_interpose.so";
+    size_t renamed = 0;
+    for (size_t at; (at = bytes.find(was)) != std::string::npos; ++renamed) {
+        bytes.replace(at, was.size(), std::string("libicuuc.so") + std::string(was.size() - 11, '\0'));
+    }
+    check("a copy of user that needs libicuuc.so instead of interpose", renamed > 0 && write_whole(user, bytes), user);
+    if (!renamed) return;
+
+    void* system_icu = linker.open("libicuuc.so", winapk::GuestLinker::kRtldNow, &error);
+    void* alone = linker.open(user.c_str(), winapk::GuestLinker::kRtldNow, &error);
+    check("with no libicuuc.so of the app's, the library that needs it loads on the system's",
+          alone != nullptr && linker.images().size() == before + 1, error);
+    if (alone) {
+        expect_eq("... and nothing interposes", call(linker, alone, "link_user_strlen"), 3);
+        linker.close(alone, &error);
+    }
+
+    const std::string own = named_copy(dir, "libwinapk_link_interpose.so", "libicuuc.so");
+    check("the app ships a libicuuc.so", !own.empty());
+    error.clear();
+    void* with_own = own.empty() ? nullptr : linker.open(user.c_str(), winapk::GuestLinker::kRtldNow, &error);
+    check("the library that needs libicuuc.so loads with the app's file of that name",
+          with_own != nullptr && linker.images().size() == before + 2, error);
+    if (with_own) {
+        expect_eq("... bound to it, not to the system's", call(linker, with_own, "link_user_strlen"), 1000);
+        void* by_name = linker.open("libicuuc.so", winapk::GuestLinker::kRtldNow, &error);
+        void* its_strlen = by_name ? linker.lookup(by_name, "strlen", nullptr, &error) : nullptr;
+        const winapk::ElfImage* image = linker.image_containing(its_strlen);
+        check("dlopen of the name is the app's library too",
+              by_name && by_name != system_icu && image && image->soname() == "libwinapk_link_interpose.so");
+        if (by_name) linker.close(by_name, &error);
+        linker.close(with_own, &error);
+    }
+    check("closed, both are unloaded", linker.images().size() == before);
+    // Not loaded, but in the directory of a library of the app's that is.
+    const std::string neighbour = named_copy(dir, "libwinapk_link_plain.so", "libwinapk_icu_neighbour.so");
+    void* beside = neighbour.empty() ? nullptr : linker.open(neighbour.c_str(), winapk::GuestLinker::kRtldNow, &error);
+    if (beside && !own.empty()) {
+        check("RTLD_NOLOAD of the name is the system's while the app's file is not loaded",
+              linker.open("libicuuc.so", winapk::GuestLinker::kRtldNoLoad, &error) == system_icu);
+        error.clear();
+        void* by_name = linker.open("libicuuc.so", winapk::GuestLinker::kRtldNow, &error);
+        check("dlopen of the name loads the app's file from its library directory",
+              by_name && by_name != system_icu && linker.images().size() == before + 2, error);
+        if (by_name && by_name != system_icu) linker.close(by_name, &error);
+    }
+    if (beside) linker.close(beside, &error);
+    if (!own.empty()) DeleteFileW(std::filesystem::u8path(own).wstring().c_str());
+    check("with the app's file gone the name is the system's again",
+          linker.open("libicuuc.so", winapk::GuestLinker::kRtldNow, &error) == system_icu &&
+              linker.images().size() == before);
+}
+
 // Damaged files: copies of a library cut short, and copies with bytes changed in the ELF header and
 // program headers, in the dynamic section and anywhere, are mapped and their tables read as dlsym, dladdr
 // and a TLS lookup read them. Nothing of them runs: link() is where a library's own code first does. A
@@ -682,6 +746,8 @@ int main(int argc, char** argv) {
         check("a library only named like it is not", other != nullptr && !winapk::art_stand_in_wanted(linker), error);
         if (other) linker.close(other, &error);
     }
+
+    test_app_ships_system_name(linker, argv[1]);
 
     check("RTLD_NOLOAD does not load the plugin", !loaded(linker, kPlugin));
     expect_eq("guest dlopen + dlsym", call(linker, root, "link_root_dlopen"), 81);
