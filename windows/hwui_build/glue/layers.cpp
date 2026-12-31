@@ -407,6 +407,7 @@ struct HostLayer {
     int w = 0, h = 0;
     bool dirty = false;
     GLuint tex = 0;  // made and drawn by the render thread
+    int tex_w = 0, tex_h = 0;  // the size of its storage
     int shared = 0;  // a Shared's id: its frame, of w x h px, in place of px
 };
 std::mutex g_host_lock;
@@ -703,6 +704,20 @@ void upload(GLuint* tex, const uint32_t* px, int w, int h, bool bgra) {
     glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, px);
 }
 
+// A host layer's new frame into its texture: into the storage the texture has when the frame is of its size,
+// as every frame of a stream but the first is, in place of new storage per frame. Render thread; g_host_lock held.
+void upload_host(HostLayer& l) {
+    if (l.tex && l.tex_w == l.w && l.tex_h == l.h) {
+        glBindTexture(GL_TEXTURE_2D, l.tex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, l.w, l.h, GL_BGRA_EXT, GL_UNSIGNED_BYTE, l.px.data());
+    } else {
+        upload(&l.tex, l.px.data(), l.w, l.h, true);
+        l.tex_w = l.w;
+        l.tex_h = l.h;
+    }
+    l.dirty = false;
+}
+
 // GL_NV_fence, which ANGLE's Direct3D 11 has in every context (HWUI's is ES 2).
 struct Fences {
     PFNGLGENFENCESNVPROC gen = reinterpret_cast<PFNGLGENFENCESNVPROC>(eglGetProcAddress("glGenFencesNV"));
@@ -892,10 +907,7 @@ void compose_now() {
             eglReleaseTexImage(d, s.pb[s.front], EGL_BACK_BUFFER);
             return;
         }
-        if (l.dirty) {
-            upload(&l.tex, l.px.data(), l.w, l.h, true);
-            l.dirty = false;
-        }
+        if (l.dirty) upload_host(l);
         glBindTexture(GL_TEXTURE_2D, l.tex);
         if (opaque && !surfaces_move.still()) {
             draw_moved_surface(surfaces_move, static_cast<float>(dw), static_cast<float>(dh), lay,
@@ -914,10 +926,7 @@ void compose_now() {
             auto it = g_surfaces.find(p.key);
             if ((p.above != 0) != above || it == g_surfaces.end() || p.w <= 0 || p.h <= 0) continue;
             HostLayer& l = it->second;
-            if (l.dirty) {
-                upload(&l.tex, l.px.data(), l.w, l.h, true);
-                l.dirty = false;
-            }
+            if (l.dirty) upload_host(l);
             glBindTexture(GL_TEXTURE_2D, l.tex);
             glEnable(GL_SCISSOR_TEST);
             glScissor(lay.x, g_gl.flip_y ? lay.y : ch - lay.y - lay.h, lay.w, lay.h);
@@ -1378,19 +1387,34 @@ void winapk_hwui_recompose(void) {
     if (RenderThread::hasInstance()) request_compose();
 }
 
+// A frame is copied with g_host_lock free: the render thread composes under that lock, and a full frame copied
+// while holding it kept every window's frame waiting for the copy. The copy goes into the layer's own buffer
+// when the texture already has what was in it, else (a frame the compositor has not taken yet, which stays
+// its to take) into a new one, and is swapped in under the lock.
 static void set_host_layer(HostLayer& l, const uint32_t* argb, int w, int h) {
+    if (!argb || w <= 0 || h <= 0) {
+        {
+            std::lock_guard<std::mutex> hold(g_host_lock);
+            l.shared = 0;
+            l.w = l.h = 0;
+            drop_pixels(l);
+        }
+        if (RenderThread::hasInstance()) request_compose();
+        return;
+    }
+    std::vector<uint32_t> px;
+    {
+        std::lock_guard<std::mutex> hold(g_host_lock);
+        if (!l.dirty) px.swap(l.px);
+    }
+    px.assign(argb, argb + static_cast<size_t>(w) * h);
     {
         std::lock_guard<std::mutex> hold(g_host_lock);
         l.shared = 0;
-        if (!argb || w <= 0 || h <= 0) {
-            l.w = l.h = 0;
-            drop_pixels(l);
-        } else {
-            l.px.assign(argb, argb + static_cast<size_t>(w) * h);
-            l.w = w;
-            l.h = h;
-            l.dirty = true;
-        }
+        l.px.swap(px);
+        l.w = w;
+        l.h = h;
+        l.dirty = true;
     }
     if (RenderThread::hasInstance()) request_compose();
 }
@@ -1399,19 +1423,30 @@ void winapk_hwui_host_layer(const uint32_t* argb, int w, int h) { set_host_layer
 void winapk_hwui_host_layer_above(const uint32_t* argb, int w, int h) { set_host_layer(g_host_above, argb, w, h); }
 
 void winapk_hwui_surface(int key, const uint32_t* argb, int w, int h) {
-    std::lock_guard<std::mutex> hold(g_host_lock);
     if (!argb || w <= 0 || h <= 0) {
+        std::lock_guard<std::mutex> hold(g_host_lock);
         auto it = g_surfaces.find(key);
         if (it == g_surfaces.end()) return;
         if (it->second.tex) g_surface_textures.push_back(it->second.tex);
         g_surfaces.erase(it);
         return;
     }
-    HostLayer& l = g_surfaces[key];
-    l.px.assign(argb, argb + static_cast<size_t>(w) * h);
-    l.w = w;
-    l.h = h;
-    l.dirty = true;
+    // As set_host_layer: the copy with the lock free.
+    std::vector<uint32_t> px;
+    {
+        std::lock_guard<std::mutex> hold(g_host_lock);
+        auto it = g_surfaces.find(key);
+        if (it != g_surfaces.end() && !it->second.dirty) px.swap(it->second.px);
+    }
+    px.assign(argb, argb + static_cast<size_t>(w) * h);
+    {
+        std::lock_guard<std::mutex> hold(g_host_lock);
+        HostLayer& l = g_surfaces[key];
+        l.px.swap(px);
+        l.w = w;
+        l.h = h;
+        l.dirty = true;
+    }
     if (RenderThread::hasInstance()) request_compose();
 }
 
