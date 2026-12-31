@@ -1,0 +1,10 @@
+# The smoke set's start budget (ci.yml, "App smoke test"; sweep.py --check-budget): per app, the most
+# seconds from the process's start to its first frame and the most private bytes (MB) it may hold at
+# that frame, as the runtime's own "startup: first frame at" line gives them on CI's machines.
+#
+#   package  seconds  MB
+#
+# An app with no line is not judged. A smoke run's artifact has budget.txt: this file with a line
+# added for each such app, at twice its seconds and 1.3 times its private bytes; copy the lines here
+# once a few runs agree. Raising a budget is a decision, not a fix: do it in the change that needs the
+# room and say why, as with windows/scripts/footprint_check.py's.
