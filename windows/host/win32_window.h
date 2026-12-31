@@ -106,6 +106,9 @@ public:
     // The window was maximized (true) or taken out of it; w by h dp is the
     // size it has when it is not, to keep with the state for the next start.
     virtual void remember_maximized(bool /*maximized*/, int /*w_dp*/, int /*h_dp*/) {}
+    // The user chose Windows' dark or light mode for apps (system_dark_mode): on a device,
+    // the dark theme switched, a configuration change of the night mode.
+    virtual void appearance_changed(bool /*dark*/) {}
 };
 
 // The box, in client pixels, that the app draws in, for a client area of cw by
@@ -267,6 +270,10 @@ void window_text_layout(const textinput::Layout& layout);
 // shown only for the focused editor, after a touch or a pen on the app, on a PC with a
 // touchscreen, and then only if Windows' own policy lets it.
 void window_soft_input(bool show);
+
+// Whether Windows' app mode is dark (Settings > Personalization > Colors): what a device's dark
+// theme is to its apps. Light when Windows does not say.
+bool system_dark_mode();
 
 // Translates a Windows virtual key to an Android KEYCODE_* (0 if none), as
 // upstream's host_keymap.h does for macOS key codes.

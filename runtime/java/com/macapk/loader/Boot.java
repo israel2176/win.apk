@@ -1455,7 +1455,7 @@ public final class Boot {
             | (nightYes ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
         System.setProperty("macapk.nightMode", nightYes ? "yes" : "no");
         sNightApplied = nightYes;
-        NativeLog.i("Boot", "macOS appearance -> "
+        NativeLog.i("Boot", "system appearance -> "
             + (nightYes ? "DARK (UI_MODE_NIGHT_YES)" : "light (UI_MODE_NIGHT_NO)"));
         Resources resources = new Resources(assets, metrics, cfg);
         // AOSP ActivityThread.handleBindApplication (android14-release
@@ -2619,23 +2619,12 @@ public final class Boot {
      *  invoke it on demand. Resolved from the loader jar's location;
      *  the v2 build script copies the binary next to the runtime. */
 
-    /** v1.0.497: is macOS currently in Dark mode? Reads the global
-     *  AppleInterfaceStyle default (set to "Dark" when dark, unset when light) --
-     *  the macOS-conventional way to read the system appearance, pure-Java via a
-     *  one-shot `defaults` subprocess at boot. Any failure (or
-     *  MACAPK_FOLLOW_SYSTEM_APPEARANCE=0) -> light, the safe default. */
+    /** Is the system in dark mode? Windows' "Choose your mode" for apps (the registry's
+     *  AppsUseLightTheme, read by the host: NativeCocoa.systemIsDark), which is to an app what the
+     *  device's dark theme is. Any failure (a JVM with no host natives) -> light, the default. */
     private static boolean macapkSystemIsDark() {
         try {
-            Process p = new ProcessBuilder("defaults", "read", "-g", "AppleInterfaceStyle")
-                .redirectErrorStream(true).start();
-            StringBuilder out = new StringBuilder();
-            try (java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(p.getInputStream()))) {
-                String line;
-                while ((line = r.readLine()) != null) out.append(line);
-            }
-            p.waitFor();
-            return out.toString().toLowerCase().contains("dark");
+            return NativeCocoa.systemIsDark();
         } catch (Throwable t) {
             return false;
         }

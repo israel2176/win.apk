@@ -262,6 +262,14 @@ public final class AospInput extends TouchDispatcher {
         return ev;
     }
 
+    // ---- the host's dark mode ---------------------------------------------------------------
+
+    /** The user switched Windows between dark and light: the night mode's configuration change, as
+     *  UiModeManagerService sends when the device's dark theme is switched. */
+    public void hostAppearanceChanged(boolean dark) {
+        com.macapk.loader.Boot.macapkOnSystemAppearanceChanged(dark);
+    }
+
     // ---- the host's input method ------------------------------------------------------------
 
     @Override public void dispatchHostText(final String text) {

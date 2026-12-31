@@ -1554,6 +1554,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // The work area changed: the taskbar moved, grew or was set to hide.
         case WM_SETTINGCHANGE:
             if (wp == SPI_SETWORKAREA) refit(hwnd);
+            // Dark or light mode for apps was chosen; the same message comes for the accent
+            // colour, and more than once, so the app's side drops what changes nothing.
+            if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
+                g_input->appearance_changed(system_dark_mode());
+            }
             break;
         case WM_DISPLAYCHANGE:
             refit(hwnd);
@@ -2426,6 +2431,13 @@ void window_set_cursor_bitmap(const uint32_t* argb, int w, int h, int hot_x, int
     }
     if (color) DeleteObject(color);
     if (mask) DeleteObject(mask);
+}
+
+bool system_dark_mode() {
+    DWORD v = 1, n = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS &&
+           v == 0;
 }
 
 int android_key_code(unsigned vk, wchar_t ch) {
