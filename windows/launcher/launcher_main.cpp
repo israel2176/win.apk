@@ -157,7 +157,7 @@ constexpr UINT kStoreAppProgress = WM_APP + 6;    // wParam: percent of apk-stor
 constexpr UINT kStoreAppDownloaded = WM_APP + 7;  // wParam: a StoreAppDownload
 constexpr UINT kGmsDone = WM_APP + 10;       // the Google sign-in window closed; wParam: exit code, lParam: new std::wstring (stdout)
 constexpr UINT kRunReady = WM_APP + 11;       // the app's window is up; lParam: new std::wstring (the app's name)
-constexpr UINT kGmsAccount = WM_APP + 12;     // lParam: new std::wstring (the signed-in account, or empty)
+constexpr UINT kGmsAccount = WM_APP + 12;     // wParam: which asking; lParam: new std::vector<std::wstring> (the accounts)
 constexpr UINT kUpdateChecked = WM_APP + 13;  // lParam: new UpdateCheck (the check, with its result)
 constexpr UINT kUpdateProgress = WM_APP + 14; // wParam: percent of Win.apk-Setup.exe downloaded
 constexpr UINT kUpdateDownloaded = WM_APP + 15;  // wParam: 0 broke off, else updates.h SetupVerdict + 1
@@ -3628,6 +3628,11 @@ struct Layout {
 // The signed-in Google account the toolbar's account button shows; empty when there is none
 // (refresh_account asks the runtime in the background).
 std::wstring g_account;
+// Every signed-in account, as the runtime last listed them, for Settings > Google account; g_accounts_known is
+// false until it has answered once. g_account_asked numbers the askings: only the newest one's answer is taken.
+std::vector<std::wstring> g_accounts;
+bool g_accounts_known = false;
+unsigned g_account_asked = 0;
 void refresh_account();
 // The account's picture, round, at the button's size: what the runtime saved at sign-in
 // (com.macapk.gms.AccountPhoto), loaded once per account and size. Null: none, the initial shows.
@@ -6795,23 +6800,31 @@ std::vector<std::wstring> google_accounts() {
     return out;
 }
 
-// The toolbar's account: none without the marker; else the first account, asked on a thread
-// (a JVM start) and posted to the library's window.
-DWORD WINAPI account_thread(void*) {
-    const std::vector<std::wstring> accounts = google_accounts();
-    auto* out = new std::wstring(accounts.empty() ? L"" : accounts[0]);
-    if (!PostMessageW(g_main, kGmsAccount, 0, reinterpret_cast<LPARAM>(out))) delete out;
+// The accounts, for the toolbar (the first) and Settings > Google account (all): none without the marker; else
+// asked on a thread (a JVM start) and posted to the library's window. Never asked on the window's thread: the
+// Settings page is built from what was last posted.
+DWORD WINAPI account_thread(void* param) {
+    auto* out = new std::vector<std::wstring>(google_accounts());
+    if (!PostMessageW(g_main, kGmsAccount, reinterpret_cast<uintptr_t>(param), reinterpret_cast<LPARAM>(out))) {
+        delete out;
+    }
     return 0;
 }
 
 void refresh_account() {
+    ++g_account_asked;  // an answer still on its way is older than this
     if (!google_account_present()) {
         g_account.clear();
+        g_accounts.clear();
+        g_accounts_known = true;
         g_account_photo_key.clear();
         if (g_main) InvalidateRect(g_main, nullptr, FALSE);
         return;
     }
-    HANDLE t = CreateThread(nullptr, 0, account_thread, nullptr, 0, nullptr);
+    HANDLE t = CreateThread(nullptr, 0, account_thread,
+                            reinterpret_cast<void*>(static_cast<uintptr_t>(g_account_asked)), 0, nullptr);
+    // The marker with no account listed (the first asking, or a sign-in just made): not known until the answer.
+    g_accounts_known = !t || !g_accounts.empty();
     if (t) CloseHandle(t);
 }
 
@@ -6846,6 +6859,9 @@ void google_signout(const std::wstring& account) {
     std::wstring text;
     if (run_gms(L"signout " + gms_arg(account), &text) == 0) {
         info(fmt(L"Signed out of {0}.", {account}), kInfo);
+        // Gone from the page at once; the runtime's list follows.
+        g_accounts.erase(std::remove(g_accounts.begin(), g_accounts.end(), account), g_accounts.end());
+        g_account = g_accounts.empty() ? L"" : g_accounts[0];
         refresh_account();
     } else {
         // Signing out only removes what this PC keeps (GmsCli signout): no network is asked, so the cause is here.
@@ -6882,12 +6898,19 @@ Section google_account_section() {
         sec.rows.push_back(text_row(tr(L"Google account"), tr(L"Signing in…"),
                                     tr(L"Complete the sign-in in the Google window, or close it to cancel.")));
     } else {
-        const std::vector<std::wstring> accounts = google_accounts();
-        g_account = accounts.empty() ? L"" : accounts[0];
+        // The accounts as the runtime last listed them (refresh_account: asked on a thread when Settings opens
+        // and after a sign-in or sign-out, the page built again at its answer). Asking here started a JVM on the
+        // window's thread at every build of the page.
+        const bool present = google_account_present();
+        const std::vector<std::wstring> accounts = present ? g_accounts : std::vector<std::wstring>();
+        if (present && !g_accounts_known) {
+            sec.rows.push_back(text_row(tr(L"Google account"), tr(L"Checking…")));
+        }
         for (const std::wstring& a : accounts) {
             sec.rows.push_back(button_row(a, L"", tr(L"Sign out"), [a] { google_signout(a); }, true));
         }
-        sec.rows.push_back(button_row(accounts.empty() ? tr(L"Sign in with Google") : tr(L"Add another account"),
+        const bool none = accounts.empty() && (!present || g_accounts_known);
+        sec.rows.push_back(button_row(none ? tr(L"Sign in with Google") : tr(L"Add another account"),
                                       tr(L"One account for every app: Google sign-in, Play license checks and "
                                          L"push notifications."),
                                       tr(L"Sign in…"), [] { start_google_signin(); }));
@@ -8566,8 +8589,8 @@ void update_downloaded(int result) {
     if (g_view == kSettingsView) rebuild_page();
 }
 
-// The Update button shows how far the download is; changed in place, since a rebuild asks the runtime for the
-// Google account.
+// The Update button shows how far the download is; changed in place, not by building the whole page again at
+// every percent.
 void update_progress(int percent) {
     g_update.progress(percent);
     if (g_view != kSettingsView) return;
@@ -8869,6 +8892,7 @@ void show_settings() {
     p.title = tr(L"Settings");
     p.build = settings_sections;
     open_page(kSettingsView, std::move(p));
+    refresh_account();  // an app may have added an account since; the page is built again when the runtime answers
 }
 
 std::vector<Row> permission_rows(const App& a);
@@ -12327,9 +12351,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp && google_account_present() != !g_account.empty()) refresh_account();
             break;
         case kGmsAccount: {
-            std::unique_ptr<std::wstring> account(reinterpret_cast<std::wstring*>(lp));
-            g_account = *account;
+            std::unique_ptr<std::vector<std::wstring>> accounts(reinterpret_cast<std::vector<std::wstring>*>(lp));
+            if (static_cast<unsigned>(wp) != g_account_asked) return 0;  // asked again since: that answer is coming
+            g_accounts = std::move(*accounts);
+            g_accounts_known = true;
+            g_account = g_accounts.empty() ? L"" : g_accounts[0];
             g_account_photo_key.clear();  // a sign-in or sign-out may have changed the picture
+            if (g_view == kSettingsView) rebuild_page();  // its Google account rows
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
