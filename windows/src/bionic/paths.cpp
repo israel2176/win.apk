@@ -259,6 +259,86 @@ std::wstring long_name(const std::wstring& dir) {
     return n > 0 && n < 2048 ? std::wstring(buf, n) : dir;
 }
 
+// ---- the permission store ---------------------------------------------------------
+// <data>\appops, beside the android root: app-ops.json, the grants the user gave each
+// app, and signing-key.pub, the key the runtime checks the launcher's signature on them
+// with (SpecialAccessStore). A process that can write the two grants itself anything: the
+// key it would be judged by is its own. On a device the store is system_server's, and no
+// app's uid opens it; here every process is the user's, so the path mapping refuses it,
+// as upstream's shim does (bionic_shim.cpp, macapk_store_guard): to an app's process a
+// path that leads there, by any spelling, names nothing. Every path guest code and
+// java.io's Android paths open goes through host_path(), relative to a descriptor too
+// (stdio.cpp at_path), and the guest can make no link (symlink is EPERM; link's source is
+// a path like any other).
+//
+// Its limit, as upstream states its own: this is the wall for native code and for
+// Android paths. The runtime's own Java reads the store in the same process by its host
+// path, so java.io refuses only a write there (java_io_open.cpp), and java.nio and
+// File.delete on a host path do not come this way at all.
+
+// `path` in full: relative to the working directory no more, ".." folded.
+std::wstring full_path(const std::wstring& path) {
+    const DWORD n = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    if (n == 0) return path;
+    std::wstring full(n, L'\0');
+    const DWORD m = GetFullPathNameW(path.c_str(), n, &full[0], nullptr);
+    if (m == 0 || m >= n) return path;
+    full.resize(m);
+    return full;
+}
+
+// A full path by the one name Windows has for the file: the deepest folder of it that exists as
+// its handle names it (a junction, a SUBST drive, a volume's GUID path and an 8.3 name are followed
+// to where they lead), the rest as given. With no folder that opens, as given.
+std::wstring final_path(const std::wstring& full) {
+    std::wstring head = full, tail;
+    while (head.size() > 3) {
+        const HANDLE h = CreateFileW(long_path(head).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            wchar_t buf[MAX_PATH * 4];
+            const DWORD n = GetFinalPathNameByHandleW(h, buf, MAX_PATH * 4, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            CloseHandle(h);
+            if (n == 0 || n >= MAX_PATH * 4) break;
+            return std::wstring(buf, n) + tail;
+        }
+        const size_t cut = head.find_last_of(L"\\/");
+        if (cut == std::wstring::npos) break;
+        tail = head.substr(cut) + tail;
+        head.resize(cut);
+    }
+    return full;
+}
+
+// Whether `host` is the permission store or in it, for a process that runs an app.
+bool in_permission_store(const std::wstring& host) {
+    // A path that reaches the folder names it, whatever leads there: all but those end here.
+    if (!may_name(host, L"appops")) return false;
+    std::wstring root;
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (g_app_package.empty()) return false;
+        root = g_android_root;
+    }
+    const size_t cut = root.find_last_of(L"\\/");
+    if (cut == std::wstring::npos) return false;
+    const std::wstring file = full_path(plain_path(host)), store = full_path(root.substr(0, cut) + L"\\appops");
+    return is_under(opened_path(file), opened_path(store)) ||
+           is_under(opened_path(plain_path(final_path(file))), opened_path(plain_path(final_path(store))));
+}
+
+// Where a path an app may not reach is sent: a name under this process's own program, a file, so
+// Windows finds nothing there and makes nothing there. open, stat, access, opendir, mkdir, rename
+// and unlink all fail on it, "not found": to the app the folder is not there.
+const std::wstring& refused_path() {
+    static const std::wstring path = [] {
+        wchar_t self[MAX_PATH * 4];
+        const DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH * 4);
+        return (n > 0 && n < MAX_PATH * 4 ? std::wstring(self, n) : std::wstring(L"NUL")) + L"\\refused";
+    }();
+    return path;
+}
+
 }  // namespace
 
 std::string android_path_of(const std::wstring& host_file) {
@@ -444,6 +524,11 @@ bool is_own_exe_link(const char* p) {
 std::wstring host_path(const char* p) {
     if (is_own_exe_link(p)) p = kAppProcessPath;
     std::wstring host = mapped_path(p);
+    if (in_permission_store(host)) {
+        static std::atomic<bool> said{false};
+        say_once(said, "open", "an app may not reach the permission store (appops); the path names nothing to it");
+        return refused_path();
+    }
     if (p && std::strncmp(p, "/proc/", 6) == 0) {
         size_t len = std::strlen(p);
         const std::string self = std::to_string(GetCurrentProcessId());
@@ -556,6 +641,7 @@ void set_app_data(const char* package, const char* host_dir) {
 }
 void set_app_uid(uint32_t uid) { bionic::g_app_uid.store(uid, std::memory_order_relaxed); }
 std::wstring android_host_path(const char* path) { return bionic::host_path(path); }
+bool refused_to_app(const std::wstring& host_file) { return bionic::in_permission_store(host_file); }
 std::wstring android_file_name(std::wstring host_name) {
     if (!host_name.empty()) bionic::android_name(&host_name[0]);
     return host_name;

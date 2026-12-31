@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 
 namespace winapk {
 
@@ -51,5 +52,75 @@ size_t meant_drive_path(const char* p, size_t len, IsCwd&& is_cwd) {
     }
     return 0;
 }
+
+// ---- the permission store, which an app's process may not reach (paths.cpp, refused_to_app) ----
+
+// One name of a host path as Windows opens it, which is its first characters: without the final
+// dots and spaces Win32 drops ("appops." and "appops " are "appops"), and without a stream's name
+// ("appops::$INDEX_ALLOCATION" is the directory "appops" itself). "." and ".." and a drive ("C:")
+// stay. How many characters that is.
+inline size_t opened_name_length(const wchar_t* name, size_t len) {
+    if (len == 0 || (len == 1 && name[0] == L'.') || (len == 2 && name[0] == L'.' && name[1] == L'.')) return len;
+    if (!(len == 2 && name[1] == L':')) {
+        for (size_t i = 0; i < len; ++i) {
+            if (name[i] == L':') {
+                len = i;
+                break;
+            }
+        }
+    }
+    while (len > 0 && (name[len - 1] == L'.' || name[len - 1] == L' ')) --len;
+    return len;
+}
+
+// A host path with each name as Windows opens it, '\' between them and no "." or empty name: two
+// spellings of one path compare equal. The separators it starts with stay (a UNC path's two).
+inline std::wstring opened_path(const std::wstring& path) {
+    std::wstring out;
+    size_t i = 0;
+    for (; i < path.size() && path_separator(path[i]); ++i) out += L'\\';
+    bool first = true;
+    while (i < path.size()) {
+        size_t end = i;
+        while (end < path.size() && !path_separator(path[end])) ++end;
+        const std::wstring name(path.c_str() + i, opened_name_length(path.c_str() + i, end - i));
+        if (!name.empty() && name != L".") {
+            if (!first) out += L'\\';
+            out += name;
+            first = false;
+        }
+        i = end + 1;
+    }
+    return out;
+}
+
+// Whether a name of `path` may be `name` (ASCII, lower case) to a file system that ignores case:
+// the test every path pays, so that all but those cost nothing more. U+017F, the long s, counts
+// as 's': it is the one character outside ASCII whose upper case is a letter of ASCII's that a
+// name here has, and a volume's case table may hold it.
+inline bool may_name(const std::wstring& path, const wchar_t* name) {
+    size_t want = 0;
+    while (name[want]) ++want;
+    for (size_t i = 0; i < path.size();) {
+        size_t end = i;
+        while (end < path.size() && !path_separator(path[end])) ++end;
+        if (end - i >= want && opened_name_length(path.c_str() + i, end - i) == want) {
+            bool same = true;
+            for (size_t k = 0; same && k < want; ++k) {
+                wchar_t c = path[i + k];
+                if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+                if (c == 0x017F) c = L's';
+                same = c == name[k];
+            }
+            if (same) return true;
+        }
+        i = end + 1;
+    }
+    return false;
+}
+
+// paths.cpp: whether `host_file` is in the permission store of this process's app, which the app
+// may not reach. False in a process that runs no app (the system broker, --gms, an install).
+bool refused_to_app(const std::wstring& host_file);
 
 }  // namespace winapk

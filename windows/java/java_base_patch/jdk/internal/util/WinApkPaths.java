@@ -52,7 +52,10 @@ public final class WinApkPaths {
         return enabled();
     }
 
-    /** The host file an Android path names; anything else as it is. */
+    /** The host file an Android path names; anything else as it is. A path that leads to the
+     *  permission store (the data folder's appops, "/data/../../appops/..."), which an app's
+     *  process may not reach, comes back as one that names nothing: the table's rule
+     *  (paths.cpp, in_permission_store), so java.io and java.nio find no file there. */
     public static String hostPath(String p) {
         if (!isAndroid(p)) return p;
         try {

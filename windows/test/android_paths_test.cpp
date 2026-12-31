@@ -72,6 +72,33 @@ int main() {
     check("no separator after the colon",
           meant("/C:", "C:\\cwd") == "/C:" && meant("C:\\cwd/C:x", "C:\\cwd") == "C:\\cwd/C:x");
 
+    std::printf("the permission store's name in a path\n");
+    using winapk::may_name;
+    using winapk::opened_path;
+    check("named", may_name(L"C:\\data\\appops\\app-ops.json", L"appops") && may_name(L"appops", L"appops"));
+    check("either slash, any case",
+          may_name(L"C:/data/APPops/x", L"appops") && may_name(L"/data/../AppOps", L"appops"));
+    check("a final dot or space",
+          may_name(L"C:\\data\\appops.\\x", L"appops") && may_name(L"C:\\data\\appops . \\x", L"appops"));
+    check("a stream of the folder", may_name(L"C:\\data\\appops::$INDEX_ALLOCATION\\x", L"appops"));
+    check("the long s", may_name(L"C:\\data\\appop\x017F\\x", L"appops"));
+    check("not a longer or shorter name",
+          !may_name(L"C:\\data\\appops2\\x", L"appops") && !may_name(L"C:\\data\\appop\\x", L"appops") &&
+              !may_name(L"C:\\data\\my-appops\\x", L"appops") && !may_name(L"C:\\data\\app-ops.json", L"appops"));
+    check("not an app's ordinary paths",
+          !may_name(L"C:\\Users\\x\\AppData\\Local\\Win.apk\\android\\data\\data\\app\\files", L"appops") &&
+              !may_name(L"", L"appops") && !may_name(L"\\\\", L"appops"));
+
+    std::printf("a host path as Windows opens it\n");
+    check("separators and case kept", opened_path(L"C:/Data\\\\x/") == L"C:\\Data\\x");
+    check("final dots and spaces", opened_path(L"C:\\data\\appops. \\key.pub.") == L"C:\\data\\appops\\key.pub");
+    check("streams",
+          opened_path(L"C:\\data\\appops::$INDEX_ALLOCATION\\key.pub::$DATA") == L"C:\\data\\appops\\key.pub");
+    check("the drive keeps its colon", opened_path(L"c:\\x") == L"c:\\x" && opened_path(L"C:") == L"C:");
+    check("dot dropped, dot dot kept", opened_path(L"C:\\a\\.\\..\\b") == L"C:\\a\\..\\b");
+    check("UNC", opened_path(L"\\\\server\\share\\x.") == L"\\\\server\\share\\x");
+    check("empty", opened_path(L"").empty());
+
     std::printf(g_failures ? "%d FAILED\n" : "ALL PASSED\n", g_failures);
     return g_failures;
 }
