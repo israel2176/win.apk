@@ -127,6 +127,9 @@ public final class Tasks {
     private AospApp owner;
     /** The task is behind (the window minimized, or moved back by the app or Back at its root). */
     private boolean inBackground;
+    /** ProcessProfileRecord.mPendingUiClean: an activity of the process has been resumed since its
+     *  last TRIM_MEMORY_UI_HIDDEN. */
+    private boolean pendingUiClean;
     /** The window was closed: every activity goes, and the empty task ends the process. */
     private boolean terminating;
     private java.util.concurrent.CountDownLatch terminated;
@@ -766,6 +769,7 @@ public final class Tasks {
         r.reported = new Configuration(config);
         r.launched = true;
         r.state = State.RESUMED;
+        pendingUiClean = true;
         schedule(tx);
         // Resumed, it has no saved state (ActivityRecord.activityResumedLocked: setSavedState(null)).
         forgetState(r);
@@ -807,8 +811,33 @@ public final class Tasks {
         }
         tx.setLifecycleStateRequest(ResumeActivityItem.obtain(false /* isForward */, false));
         r.state = State.RESUMED;
+        pendingUiClean = true;
         schedule(tx);
         forgetState(r);
+    }
+
+    /** AppProfiler.trimMemoryUiHiddenIfNecessaryLSP: a process that has shown UI gets
+     *  TRIM_MEMORY_UI_HIDDEN once, when none of it is on show any more and nothing else keeps the
+     *  process above PROCESS_STATE_IMPORTANT_BACKGROUND: every activity stopped or gone (one that
+     *  is paused, under a dialog of the host's, or still stopping counts as it does in OomAdjuster:
+     *  not yet), and no foreground service. The next resume makes it due again. Asked whenever one
+     *  of those changes: an activity stopped or destroyed, the last foreground service ended. */
+    void trimUiHidden() {
+        if (!pendingUiClean || app == null || terminating) return;
+        for (Record r : task) {
+            if (!r.launched) continue;
+            if (r.state == State.RESUMED || r.state == State.PAUSING || r.state == State.PAUSED
+                    || r.state == State.STOPPING) {
+                return;
+            }
+        }
+        if (owner.services.hasForeground()) return;
+        pendingUiClean = false;
+        try {
+            app.scheduleTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        } catch (RemoteException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // ---- Up navigation (Task.navigateUpTo, ActivityRecord.shouldUpRecreateTaskLocked) ----
@@ -1079,6 +1108,7 @@ public final class Tasks {
             r.marshalledPersistent = SavedTask.marshall(persistent);
         }
         persist();
+        trimUiHidden();
         checkShutDown();
     }
 
@@ -1090,6 +1120,7 @@ public final class Tasks {
         stopping.remove(r);
         com.winapk.aospviews.WindowAnimations.activityDestroyed(r.token);
         persist();
+        trimUiHidden();
         if (!task.isEmpty()) return;
         if (terminating) {
             if (terminated != null) terminated.countDown();
