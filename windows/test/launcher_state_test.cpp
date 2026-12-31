@@ -1389,6 +1389,14 @@ void test_saved_folders() {
             return c != d && c.generic_string().rfind(d.generic_string() + "/", 0) == 0;
         }));
     }
+    check("an older build's folder of the package: <package>_<version>",
+          old_data_folder_of(L"com.x.y_5.26.0.1_apkmirror.com", L"com.x.y") &&
+              old_data_folder_of(L"com.x.y_12", L"com.x.y"));
+    check("another package that starts with it and an underscore is not",
+          !old_data_folder_of(L"com.x.y_pro", L"com.x.y") && !old_data_folder_of(L"com.x.y_", L"com.x.y"));
+    check("nor the package itself, a longer one, or no package",
+          !old_data_folder_of(L"com.x.y", L"com.x.y") && !old_data_folder_of(L"com.x.yz_1", L"com.x.y") &&
+              !old_data_folder_of(L"_1", L""));
     std::vector<std::string> names = {"", ".", "..", "../x"};
 #ifdef _WIN32
     names.insert(names.end(), {"a\\b", "C:"});  // a folder's name like any other elsewhere

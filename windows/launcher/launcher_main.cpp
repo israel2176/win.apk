@@ -5717,10 +5717,20 @@ void remove_app_data(const std::wstring& name, const std::string& pkg) {
     if (dirs.empty()) return;
     for (const fs::path& d : dirs) remove_tree(d);
     remove_tree(android / L"data" / L"data" / utf8_to_wide(pkg));
+    // Never by the package as a prefix alone: that took the data of com.example_pro with com.example's. Nor a
+    // folder an app of the library keeps its data in now, which is named after that app (a package may end in
+    // "_<digit>" too).
+    std::set<std::wstring> kept;
+    for (const App& a : library()) kept.insert(a.name);
     std::error_code ec;
+    std::vector<fs::path> old;
     for (const auto& e : fs::directory_iterator(android / L"data" / L"data", ec)) {
-        if (e.path().filename().wstring().rfind(utf8_to_wide(pkg) + L"_", 0) == 0) remove_tree(e.path());
+        const std::wstring folder = e.path().filename().wstring();
+        if (winapk::launcher::old_data_folder_of(folder, utf8_to_wide(pkg)) && !kept.count(folder)) {
+            old.push_back(e.path());
+        }
     }
+    for (const fs::path& d : old) remove_tree(d);
 }
 
 // Whether `dir` is a folder of the Android filesystem that is really there: it, and every folder leading to it
