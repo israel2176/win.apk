@@ -23,6 +23,7 @@
 //   public Object newNonMovableArray(Class<?>, int)
 //   public Object newUnpaddedArray(Class<?>, int)
 //   public void registerNativeAllocation(long) / registerNativeFree(long)
+//   public void clearGrowthLimit() / clampGrowthLimit()
 //   public String[] getRuntimeFeatures()
 //   public void setHiddenApiExemptions(String...)        // newer
 //   public static void setProcessDataDirectory(String)   // handleBindApplication's data-dir hand-off
@@ -201,10 +202,49 @@ public final class VMRuntime {
         return java.lang.reflect.Array.newInstance(componentType, minLength);
     }
 
-    /** AOSP: hint the GC about native memory pressure. The JVM GC has its own
-     *  accounting; honor as a no-op (the call must not fail). */
+    // Native memory that Java objects keep alive (a Bitmap's pixels), as ART's heap counts
+    // it (Heap::RegisterNativeAllocation, Heap::CheckGCForNative): the bytes registered and
+    // not yet freed, and what they were at the last collection asked for on their account.
+    // HotSpot collects by the Java heap alone, where a dropped Bitmap is a few dozen bytes
+    // however large its pixels, so without this they were freed only when the Java heap
+    // happened to fill.
+    private final java.util.concurrent.atomic.AtomicLong nativeBytes =
+            new java.util.concurrent.atomic.AtomicLong();
+    private volatile long nativeBytesAtLastGc;
+    private final java.util.concurrent.atomic.AtomicBoolean nativeGcRequested =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** ART's Heap::NativeAllocationGcWatermark: target_footprint / 8 * (HeapGrowthMultiplier()
+     *  + 1), the multiplier 2 for an app in the foreground. The footprint is the Java heap as
+     *  it is now; of CheckGCForNative's weighing only the new native bytes against this are
+     *  kept (the Java heap's own share is HotSpot's to judge). */
+    private static long nativeAllocationGcWatermark() {
+        return Runtime.getRuntime().totalMemory() / 8 * 3;
+    }
+
+    /** AOSP: native memory a Java object now keeps alive. Once what has been registered since
+     *  the last such collection, less what was freed, passes the watermark, a collection is
+     *  asked for, as ART's RequestConcurrentGC asks its HeapTaskDaemon: on another thread,
+     *  and one at a time. (ART's is concurrent; HotSpot's System.gc() stops the threads while
+     *  it runs.) */
     public void registerNativeAllocation(long bytes) {
-        // no-op: JVM GC manages its own native-memory pressure heuristics
+        if (bytes <= 0) return;
+        long now = nativeBytes.addAndGet(bytes);
+        if (now - nativeBytesAtLastGc > nativeAllocationGcWatermark()
+                && nativeGcRequested.compareAndSet(false, true)) {
+            Thread t = new Thread(() -> {
+                try {
+                    System.gc();
+                } finally {
+                    // What the collection found unreachable is freed by the cleaners after
+                    // it, and counts against the next watermark as it goes.
+                    nativeBytesAtLastGc = nativeBytes.get();
+                    nativeGcRequested.set(false);
+                }
+            }, "HeapTaskDaemon");
+            t.setDaemon(true);
+            t.start();
+        }
     }
 
     /** AOSP back-compat overload (deprecated): older callers pass an int. AOSP
@@ -216,9 +256,11 @@ public final class VMRuntime {
         registerNativeAllocation((long) bytes);
     }
 
-    /** AOSP: counterpart to registerNativeAllocation. */
+    /** AOSP: counterpart to registerNativeAllocation. As ART's, the count does not go below
+     *  zero for a free that was never registered. */
     public void registerNativeFree(long bytes) {
-        // no-op
+        if (bytes <= 0) return;
+        nativeBytes.updateAndGet(v -> v > bytes ? v - bytes : 0);
     }
 
     /** AOSP back-compat overload (deprecated int form). */
