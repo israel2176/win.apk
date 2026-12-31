@@ -914,6 +914,26 @@ WINAPK_GUEST_ABI int g_socket(int family, int type, int protocol) {
     return install(h, type);
 }
 
+// socketpair's second end: the connection `c` made, and no other. The listener's port is any local
+// program's to connect to, another account's too, for as long as it listens; whoever is not `c` (its own
+// address and port are the connection's source) is dropped.
+SOCKET accept_from(SOCKET listener, SOCKET c) {
+    sockaddr_in own{};
+    int own_len = sizeof(own);
+    if (getsockname(c, reinterpret_cast<sockaddr*>(&own), &own_len) != 0) return INVALID_SOCKET;
+    for (;;) {
+        sockaddr_in from{};
+        int from_len = sizeof(from);
+        const SOCKET s = ::accept(listener, reinterpret_cast<sockaddr*>(&from), &from_len);
+        if (s == INVALID_SOCKET) return s;
+        if (from.sin_family == AF_INET && from.sin_port == own.sin_port &&
+            from.sin_addr.s_addr == own.sin_addr.s_addr) {
+            return s;
+        }
+        closesocket(s);
+    }
+}
+
 // socketpair: Winsock has none; a connected loopback TCP pair stands in, framed (above) so that it keeps
 // the type's message boundaries and carries SCM_RIGHTS.
 WINAPK_GUEST_ABI int g_socketpair(int, int type, int, int out[2]) {
@@ -924,11 +944,16 @@ WINAPK_GUEST_ABI int g_socketpair(int, int type, int, int out[2]) {
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int len = sizeof(a);
     SOCKET c = INVALID_SOCKET, s = INVALID_SOCKET;
-    if (listener != INVALID_SOCKET && ::bind(listener, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
+    // The port is this listener's alone: without it another program's SO_REUSEADDR bind takes its connections.
+    BOOL alone = TRUE;
+    if (listener != INVALID_SOCKET &&
+        setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&alone),
+                   sizeof(alone)) == 0 &&
+        ::bind(listener, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
         ::listen(listener, 1) == 0 && getsockname(listener, reinterpret_cast<sockaddr*>(&a), &len) == 0 &&
         (c = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) != INVALID_SOCKET &&
         ::connect(c, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
-        (s = ::accept(listener, nullptr, nullptr)) != INVALID_SOCKET) {
+        (s = accept_from(listener, c)) != INVALID_SOCKET) {
         closesocket(listener);
         BOOL one = TRUE;
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
