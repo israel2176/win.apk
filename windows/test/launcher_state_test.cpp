@@ -331,6 +331,12 @@ void test_installs() {
         t.ended(a, true, false);
         check("ok without having been committed is not done", how(t, a) == InstallEnd::kFailed);
     }
+    {  // the install's thread could not be made: the library ends it where it stands
+        InstallTable t;
+        t.begin(a);
+        check("ended while queued, by the library", t.ended(a, false, false) && t.state(a) == InstallState::kEnded);
+        check("which is: failed, and forgotten", how(t, a) == InstallEnd::kFailed && !t.pending(a) && t.begin(a));
+    }
     {  // Cancel while it waits for its turn
         InstallTable t;
         Killer kill;

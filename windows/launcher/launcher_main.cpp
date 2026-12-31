@@ -5277,8 +5277,22 @@ void install(const fs::path& source, std::wstring name = L"", bool quiet = false
     job.file = source.filename().wstring();
     job.update = find_app(name) != nullptr;
     g_jobs.push_back(job);
-    CloseHandle(CreateThread(nullptr, 0, install_thread, new InstallJob{source, name, quiet || downloaded,
-                                                                               std::move(splits)}, 0, nullptr));
+    auto* work = new InstallJob{source, name, quiet || downloaded, std::move(splits)};
+    if (HANDLE t = CreateThread(nullptr, 0, install_thread, work, 0, nullptr)) {
+        CloseHandle(t);
+    } else {
+        // No thread, so nothing would ever end the install: it is ended here as its thread ends one that failed,
+        // and the library hears of it the same way.
+        const DWORD err = GetLastError();
+        std::unique_ptr<InstallJob> unstarted(work);
+        log_launcher_error(install_log(name), L"could not start the install's thread", err);
+        AcquireSRWLockExclusive(&g_installs_lock);
+        g_installs.ended(name, false, false);
+        ReleaseSRWLockExclusive(&g_installs_lock);
+        std::error_code ec;
+        if (unstarted->temporary) fs::remove(unstarted->source, ec);
+        PostMessageW(g_main, kInstalled, 0, reinterpret_cast<LPARAM>(new std::wstring(name)));
+    }
     update_timer();
     rebuild_tiles();
     if (!quiet || g_install_wnd) show_install_window();
@@ -5329,7 +5343,12 @@ void install_files(const std::vector<fs::path>& files) {
         delete apks;
         return;
     }
-    CloseHandle(CreateThread(nullptr, 0, install_sets_thread, apks, 0, nullptr));
+    if (HANDLE t = CreateThread(nullptr, 0, install_sets_thread, apks, 0, nullptr)) {
+        CloseHandle(t);
+    } else {  // not asked: each file alone, as when the question gets no answer
+        for (const fs::path& f : *apks) probe_install(f);
+        delete apks;
+    }
 }
 
 void add_from_dialog() {
@@ -5530,6 +5549,23 @@ bool choose_activity(const App& app, const std::vector<StartableActivity>& list,
     return true;
 }
 
+// Starts the thread of a run begun with begin_run. With no thread nothing would ever end the run, and the app
+// could not be opened again: it is ended here as run_thread ends one whose runtime did not start, with Windows'
+// error in its log, and the library hears of it the same way.
+void start_run_thread(RunJob* job) {
+    if (HANDLE t = CreateThread(nullptr, 0, run_thread, job, 0, nullptr)) {
+        CloseHandle(t);
+        return;
+    }
+    const DWORD err = GetLastError();
+    std::unique_ptr<RunJob> unstarted(job);
+    log_launcher_error(start_run_log(unstarted->name), L"could not start the app's thread", err);
+    AcquireSRWLockExclusive(&g_proc_lock);
+    g_runs.ended(unstarted->name, false);
+    ReleaseSRWLockExclusive(&g_proc_lock);
+    PostMessageW(g_main, kRunExited, 0, reinterpret_cast<LPARAM>(new std::wstring(unstarted->name)));
+}
+
 // The starting window shows at once; while an install of the app is under way, the app opens when it ends
 // (run_thread). `url`, when given, is an App Link opened outside the app (app_links.h): the app opens with it,
 // as a phone starts it with the browser's ACTION_VIEW; a copy that runs already is handed it and comes forward.
@@ -5562,7 +5598,7 @@ void launch(const App& app, const std::wstring& url = L"") {
     if (const HWND start = start_window(app.name)) {
         job->env.push_back(L"WINAPK_START_WINDOW=" + std::to_wstring(reinterpret_cast<uintptr_t>(start)));
     }
-    CloseHandle(CreateThread(nullptr, 0, run_thread, job, 0, nullptr));
+    start_run_thread(job);
     update_timer();
 }
 
@@ -7778,7 +7814,7 @@ void start_embedded(Embedded& e, const App& app) {
     auto* job = new RunJob{app.name, app.apk, {}};
     job->env = {L"WINAPK_EMBED_PARENT=" + std::to_wstring(reinterpret_cast<uintptr_t>(e.panel)),
                 L"WINAPK_PHONE_SIZE=" + std::to_wstring(w) + L"x" + std::to_wstring(h)};
-    CloseHandle(CreateThread(nullptr, 0, run_thread, job, 0, nullptr));
+    start_run_thread(job);
     place_panels();
     update_timer();
 }
