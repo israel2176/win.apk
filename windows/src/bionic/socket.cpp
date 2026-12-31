@@ -1016,9 +1016,12 @@ std::string unix_guest_name(const void* addr, uint32_t len) {
 }
 void unix_to_guest(const std::string& name, void* guest, uint32_t* guest_len) {
     if (!guest || !guest_len) return;
-    char full[110] = {AF_UNIX, 0};
-    std::memcpy(full + 2, name.data(), name.size());
-    const uint32_t len = static_cast<uint32_t>(2 + name.size());  // 2, the family alone, for one with no name
+    // A path that fills sun_path's 108 bytes comes back with its NUL, one byte more than sockaddr_un, as
+    // Linux gives it (unix(7)); bind_unix keeps it so, and 110 bytes here were one too few for it.
+    char full[2 + 108 + 1] = {AF_UNIX, 0};
+    const size_t named = std::min(name.size(), sizeof(full) - 2);
+    std::memcpy(full + 2, name.data(), named);
+    const uint32_t len = static_cast<uint32_t>(2 + named);  // 2, the family alone, for one with no name
     std::memcpy(guest, full, std::min(*guest_len, len));
     *guest_len = len;
 }
@@ -1607,6 +1610,10 @@ WINAPK_GUEST_ABI int g_getsockopt(int fd, int level, int name, void* value, uint
         return -1;
     }
     if (level == kSolSocket && name == 17 && s->local()) {  // SO_PEERCRED: struct ucred
+        // The peer's process is what Windows tells of it (a socketpair's is this one, which made both ends).
+        // Its uid and gid are this app's whoever it is: Windows knows no Android uid, and the shim has no
+        // table of the other apps' processes to look one up in. Right for the app's own processes; another
+        // app's process that connects is taken for this app's.
         ULONG pid = GetCurrentProcessId();
         DWORD got = 0;
         constexpr DWORD kSioAfUnixGetPeerPid = _WSAIOR(IOC_VENDOR, 256);  // afunix.h
