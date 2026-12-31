@@ -123,20 +123,29 @@ bool needs_host_names(const char* p, size_t len) {
     return false;
 }
 
-// Guest code that knows no drive letters takes the host paths Java hands
-// it ("C:\...") for relative ones and joins them onto getcwd() or "/":
-// SQLite's unixFullPathname yields "C:\cwd/C:\data\x.db" or "/C:\data\x.db".
-// The last drive-letter path after a separator is the one that was meant.
+std::wstring mapped_path(const char* p);
+bool is_under(const std::wstring& file, const std::wstring& dir);
+
+// Whether `prefix` (a guest path's first `n` characters) names the process's working
+// directory, by any of its names: the host's ("C:\cwd"), the shim's getcwd ("/C:/cwd") or
+// the Android path the guest changed to.
+bool is_working_directory(const char* prefix, size_t n) {
+    wchar_t cwd[MAX_PATH * 4], full[MAX_PATH * 4];
+    const DWORD c = GetCurrentDirectoryW(MAX_PATH * 4, cwd);
+    if (c == 0 || c >= MAX_PATH * 4) return false;
+    const DWORD f = GetFullPathNameW(mapped_path(std::string(prefix, n).c_str()).c_str(), MAX_PATH * 4, full, nullptr);
+    if (f == 0 || f >= MAX_PATH * 4) return false;
+    const std::wstring a = trimmed(std::wstring(full, f)), b = trimmed(std::wstring(cwd, c));
+    return a.size() == b.size() && is_under(a, b);
+}
+
+// The host path a guest's join of "/" or its working directory and a host path meant
+// (android_paths.h, meant_drive_path: SQLite's unixFullPathname yields "/C:\data\x.db"
+// or "<cwd>/C:\data\x.db"); any other path as it is.
 const char* meant_path(const char* p, size_t* len) {
-    for (size_t i = *len; i-- > 2;) {
-        if (p[i] == ':' && i + 1 < *len && (p[i + 1] == '\\' || p[i + 1] == '/') &&
-            ((p[i - 1] >= 'A' && p[i - 1] <= 'Z') || (p[i - 1] >= 'a' && p[i - 1] <= 'z')) &&
-            (p[i - 2] == '/' || p[i - 2] == '\\')) {
-            *len -= i - 1;
-            return p + i - 1;
-        }
-    }
-    return p;
+    const size_t at = meant_drive_path(p, *len, is_working_directory);
+    *len -= at;
+    return p + at;
 }
 
 bool starts_with(const char* s, const char* prefix) { return std::strncmp(s, prefix, std::strlen(prefix)) == 0; }
@@ -406,8 +415,6 @@ void ensure_process_image(const char* path, const std::wstring& file) {
     }
     write_whole(file, bytes);
 }
-
-std::wstring mapped_path(const char* p);
 
 // /proc/self/exe (/proc/thread-self/exe, /proc/<this pid>/exe): the link to the
 // process's program. Opening a link opens what it points to, and in an app's

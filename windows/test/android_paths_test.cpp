@@ -23,6 +23,14 @@ bool android(const char* p) { return winapk::android_path_text(p, std::strlen(p)
 bool android(const wchar_t* p) { return winapk::android_path_text(p, std::wcslen(p)); }
 bool drive(const char* p) { return winapk::drive_path_at(p, std::strlen(p)); }
 
+// The path meant_drive_path leaves of `p` in a process whose working directory is `cwd`, by that name only.
+std::string meant(const char* p, const char* cwd) {
+    const size_t at = winapk::meant_drive_path(p, std::strlen(p), [cwd](const char* prefix, size_t n) {
+        return std::string(prefix, n) == cwd;
+    });
+    return p + at;
+}
+
 }  // namespace
 
 int main() {
@@ -44,6 +52,25 @@ int main() {
     check("letter, colon, separator", drive("C:\\x") && drive("z:/") && drive("C:\\"));
     check("not without the separator", !drive("C:") && !drive("C:x") && !drive(""));
     check("not another character", !drive("1:/x") && !drive("::/x") && !drive("\xD7\x90:/x"));
+
+    std::printf("a host path joined onto \"/\" or the working directory\n");
+    check("onto the root", meant("/C:\\data\\x.db", "C:\\cwd") == "C:\\data\\x.db");
+    check("onto a backslash", meant("\\C:\\data\\x.db", "C:\\cwd") == "C:\\data\\x.db");
+    check("onto the working directory", meant("C:\\cwd/C:\\data\\x.db", "C:\\cwd") == "C:\\data\\x.db");
+    check("onto the shim's getcwd", meant("/C:/cwd/D:\\data\\x.db", "/C:/cwd") == "D:\\data\\x.db");
+    check("onto an Android working directory", meant("/data/user/0/app/C:/x", "/data/user/0/app") == "C:/x");
+    check("a plain host path", meant("C:\\data\\x.db", "C:\\cwd") == "C:\\data\\x.db");
+    check("a plain Android path", meant("/data/user/0/app/files", "/") == "/data/user/0/app/files");
+    // Not a join: the text before is neither. The name stays a name of that directory.
+    check("under another directory", meant("C:\\other/C:\\data\\x.db", "C:\\cwd") == "C:\\other/C:\\data\\x.db");
+    check("below the working directory", meant("C:\\cwd\\sub/C:\\x", "C:\\cwd") == "C:\\cwd\\sub/C:\\x");
+    check("a zip entry in an app's directory",
+          meant("/data/user/0/app/files/out/C:/Users/x", "C:\\cwd") == "/data/user/0/app/files/out/C:/Users/x");
+    check("a relative path", meant("dir/C:/Users/x", "C:\\cwd") == "dir/C:/Users/x");
+    // A rooted host path with a drive-like name further in is still that host path.
+    check("the root's join with a name inside", meant("/C:/cwd/sub/D:/x", "C:\\cwd") == "C:/cwd/sub/D:/x");
+    check("no separator after the colon",
+          meant("/C:", "C:\\cwd") == "/C:" && meant("C:\\cwd/C:x", "C:\\cwd") == "C:\\cwd/C:x");
 
     std::printf(g_failures ? "%d FAILED\n" : "ALL PASSED\n", g_failures);
     return g_failures;

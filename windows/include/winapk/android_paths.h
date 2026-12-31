@@ -35,4 +35,21 @@ constexpr bool android_path_text(const Char* p, size_t len) {
     return len >= 1 && p[0] == '/' && !(len > 1 && p[1] == '/') && !drive_path_at(p + 1, len - 1);
 }
 
+// Guest code that knows no drive letters takes the host paths Java hands it ("C:\...") for
+// relative ones and joins them onto "/" or its working directory: SQLite's
+// unixFullPathname yields "/C:\data\x.db" or "<getcwd()>/C:\data\x.db". Where the host
+// path that was meant starts in `p`, or 0 when `p` is not such a join: the text before it
+// must be exactly one separator, or the working directory and one (`is_cwd(p, n)`: whether
+// the first `n` characters of `p` name it). Anywhere else "X:" is a name: a path an app
+// builds from a directory of its own and a name it was given ("<dir>/C:/Users/...", a zip
+// entry's) stays in that directory, as on Android, whatever the name looks like.
+template <typename IsCwd>
+size_t meant_drive_path(const char* p, size_t len, IsCwd&& is_cwd) {
+    for (size_t i = len; i-- > 1;) {
+        if (!path_separator(p[i - 1]) || !drive_path_at(p + i, len - i)) continue;
+        if (i == 1 || is_cwd(p, i - 1)) return i;
+    }
+    return 0;
+}
+
 }  // namespace winapk

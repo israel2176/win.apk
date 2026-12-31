@@ -460,6 +460,23 @@ void shown_paths() {
         }
         DeleteFileW(host(c.path).c_str());
     }
+    // A join onto the working directory names the host path after it (SQLite's
+    // unixFullPathname), by the Android name the guest changed to as well, either spelling.
+    const auto g_chdir = shim<int (WINAPK_GUEST_ABI*)(const char*)>("chdir");
+    wchar_t before[MAX_PATH];
+    GetCurrentDirectoryW(MAX_PATH, before);
+    if (g_chdir("/data/user/0/com.example.app") != 0) {
+        ++g_failed;
+        std::fprintf(stderr, "FAIL chdir to the app's data directory\n");
+    }
+    check("Android cwd + drive", host("/data/user/0/com.example.app/C:\\data\\x.db"), L"C:\\data\\x.db");
+    check("Android cwd by its other name + drive", host("/data/data/com.example.app/C:\\data\\x.db"),
+          L"C:\\data\\x.db");
+    check("not below the cwd", host("/data/user/0/com.example.app/files/C:\\data\\x.db"),
+          dirs[3] + L"\\files\\C\xF03A\\data\\x.db");
+    char back[MAX_PATH * 3];
+    WideCharToMultiByte(CP_UTF8, 0, before, -1, back, sizeof back, nullptr, nullptr);
+    g_chdir(back);
     for (size_t i = std::size(dirs); i-- > 0;) RemoveDirectoryW(dirs[i].c_str());
 }
 
@@ -669,10 +686,28 @@ int main() {
     check("relative", host("files/sub"), L"files/sub");
     check("empty", host(""), L"");
 
-    // SQLite's unixFullPathname concatenation ("<cwd>/C:\\x" or "/C:\\x"): the
-    // last drive-letter path after a separator is the one meant.
-    check("concatenated cwd + drive", host("C:\\cwd/C:\\data\\x.db"), L"C:\\data\\x.db");
+    // SQLite's unixFullPathname concatenation ("/C:\\x", or "<cwd>/C:\\x" by either name of
+    // the working directory, the host's or the shim's getcwd): the host path is the one meant.
+    wchar_t cwd_w[MAX_PATH];
+    GetCurrentDirectoryW(MAX_PATH, cwd_w);
+    char cwd[MAX_PATH * 3];
+    WideCharToMultiByte(CP_UTF8, 0, cwd_w, -1, cwd, sizeof cwd, nullptr, nullptr);
+    std::string rooted = std::string("/") + cwd;
+    for (char& c : rooted)
+        if (c == '\\') c = '/';
+    check("concatenated cwd + drive", host((std::string(cwd) + "/C:\\data\\x.db").c_str()), L"C:\\data\\x.db");
+    check("concatenated getcwd + drive", host((rooted + "/C:\\data\\x.db").c_str()), L"C:\\data\\x.db");
     check("leading slash + drive", host("/C:\\data\\x.db"), L"C:\\data\\x.db");
+    // Only there. Under any other directory "C:" is a name, as on Android: a path an app builds
+    // from a directory of its own and a name it was given (a zip entry's "C:/Users/...") stays
+    // in that directory, and the app's check that it does holds.
+    check("drive-like name under another directory", host("C:\\not-the-cwd\\sub/C:\\data\\x.db"),
+          L"C:\\not-the-cwd\\sub/C:\\data\\x.db");
+    check("drive-like name in a relative path", host("dir/C:/Users/x"), L"dir/C:/Users/x");
+    check("drive-like name in the app's directory", host("/data/user/0/com.example.app/files/out/C:/Users/x"),
+          L"C:\\root\\data\\data\\sub-8.3\\files\\out\\C\xF03A\\Users\\x");
+    check("drive-like name in shared storage", host("/sdcard/Download/D:\\x"),
+          L"C:\\root\\sdcard\\Download\\D\xF03A\\x");
 
     // A generic Android absolute path with no special prefix nests under the root.
     check("generic /opt", host("/opt/thing"), L"C:\\root\\opt\\thing");
