@@ -777,6 +777,12 @@ struct Arm64EsrRecord {
 };
 constexpr uint32_t kEsrMagic = 0x45535201;
 constexpr size_t kTranslatedFrame = 64 * 1024;  // more than a translated function's guest frame takes
+// Left above an arm64 handler's first frame on the alternate stack, where the kernel's signal frame is on a
+// device. A call of the handler's to a host function copies stack words from above its sp, and one with a
+// va_list from above the list's stack area (32 words), without knowing where the arguments end: started at
+// the very top, a handler with a small frame had them read past the stack's end, which may be the end of
+// what is mapped. A thread's own arm64 stack has as much above it (arm64_guest.cpp's kStackSlack).
+constexpr uint64_t kArm64AltStackTop = 1024;
 
 // The handler of an arm64 library, for a signal that interrupted `r` (null: no arm64 code): called through
 // the bridge, as any callback is, on the alternate stack if the action asks for it, else on the thread's
@@ -821,7 +827,8 @@ bool run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, a
                          !already_on_alt && commit_own_altstack(ts);
     const uint64_t alt = use_alt ? reinterpret_cast<uint64_t>(ts.altstack.sp) : 0;
     arm64::Registers left;
-    if (!arm64::call_handler(act.handler, args, alt, use_alt ? alt + ts.altstack.size : 0, skip, &left)) {
+    if (!arm64::call_handler(act.handler, args, alt, use_alt ? alt + ts.altstack.size - kArm64AltStackTop : 0, skip,
+                             &left)) {
         if (r) *r = left;
         return false;
     }
