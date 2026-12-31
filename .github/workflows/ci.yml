@@ -221,9 +221,11 @@ jobs:
     # The software codecs, the picture conversions, the WebM reader and AMediaMuxer's writers need
     # no Windows call: their tests also run here under AddressSanitizer and
     # UndefinedBehaviorSanitizer, on the same libraries cmake/soft_codecs.cmake builds for Windows
-    # (the Windows build runs them too). First, with nothing to install, the check that every
-    # environment variable the code reads is in windows/README.md's table.
-    name: Linux checks (the environment table, ASan)
+    # (the Windows build runs them too). So do the unit tests of the code that decides with no
+    # Windows call, and a minute of libFuzzer over the app file parser Explorer runs
+    # (windows/test/sanitize). First, with nothing to install, the check that every environment
+    # variable the code reads is in windows/README.md's table.
+    name: Linux checks (the environment table, ASan, UBSan, fuzz)
     needs: changes
     if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
@@ -233,7 +235,22 @@ jobs:
       - name: Every environment variable read is in windows/README.md's table
         run: python3 windows/scripts/env_table_check.py
       - name: Install nasm, ninja and clang's sanitizer runtime
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ninja-build clang libclang-rt-18-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ninja-build clang libclang-rt-18-dev zlib1g-dev
+      - name: The Windows-free unit tests under ASan and UBSan, and the app file parser's fuzzer
+        run: windows/test/sanitize/run.sh "$RUNNER_TEMP/sanitize" 60
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          # A sanitizer's report, or the input the fuzzer found (crash-*, leak-*, timeout-*, oom-*).
+          name: sanitize
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/sanitize/*.log
+            ${{ runner.temp }}/sanitize/crash-*
+            ${{ runner.temp }}/sanitize/leak-*
+            ${{ runner.temp }}/sanitize/timeout-*
+            ${{ runner.temp }}/sanitize/oom-*
+          if-no-files-found: ignore
       - name: Build
         run: |
           cmake -S windows/test/soft_codecs -B "$RUNNER_TEMP/codecs" -G Ninja -DCMAKE_BUILD_TYPE=Release -DWINAPK_SANITIZE=ON
