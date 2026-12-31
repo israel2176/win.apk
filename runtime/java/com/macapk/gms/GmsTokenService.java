@@ -14,7 +14,11 @@
 // and the signing certificate are read from that file, as PackageManager has them on a
 // device. A token minted for an app (Sign in with Google: an ID token or a server auth
 // code, Google's `app` + `client_sig`) must name the caller's own package and certificate;
-// a cached token keyed by an app (`app:<package>:...`) is the caller's own only. A runtime
+// a token AccountManager.getAuthToken asks for is minted for the caller too (scopedForApp),
+// and a licence is asked about the caller's own package (TX_LICENSE: the googleplay token,
+// the Play Store's, stays here);
+// a cached token is kept under the caller's own package (`app:<package>:...`, storageKey),
+// for an account that is signed in, whatever the request names. A runtime
 // started without --apk is the account's own side (the system broker, `--gms`), trusted as
 // GmsStore's owner is.
 //
@@ -53,6 +57,7 @@ public class GmsTokenService extends Binder {
     static final int TX_APP_TOKEN = TX_MIGRATE + 6;
     static final int TX_ACCOUNT_ID = TX_MIGRATE + 7;
     static final int TX_SIGN_IN = TX_MIGRATE + 8;
+    static final int TX_LICENSE = TX_MIGRATE + 9;
 
     /** How long the service waits for a request before it exits. */
     static final long IDLE_MS = 5 * 60_000L;
@@ -65,7 +70,6 @@ public class GmsTokenService extends Binder {
     /** `--gms token-service`: serve until idle. 0 when it served (or another copy already
      *  does), 1 when it could not be published. */
     static int serve() {
-        GmsStore.becomeOwner();
         GmsTokenService s = new GmsTokenService();
         // Callers own no Android uid here; the pid is what identifies them.
         android.os.MacApkBinderTransport.setUidResolver(pid -> 0);
@@ -144,11 +148,75 @@ public class GmsTokenService extends Binder {
         }
     }
 
+    /** The token table's key for what the caller calls `key`. An app's tokens are kept per
+     *  calling package, as AccountManagerService keeps the tokens of an authenticator with
+     *  custom tokens (Play services' is one) by the caller's package and certificate: the
+     *  service puts the verified caller in front itself, so whatever an app sends as the
+     *  account and the key, the row is one of its own. The account's own side names the
+     *  row as it is. */
+    static String storageKey(String[] who, String key) {
+        checkKey(who, key);
+        if (who == null || key == null) return key;
+        String own = "app:" + who[0] + ":";
+        return key.startsWith(own) ? key : own + key;
+    }
+
+    /** Whether an app's request names a signed-in account, exactly: the table's rows are
+     *  token.<account>.<key>, and an "account" that is an account's name and more would
+     *  name another row of it. */
+    private static boolean knownAccount(String[] who, String account) {
+        return who == null || GmsStore.hasAccount(account);
+    }
+
+    /**
+     * AccountManager.getAuthToken from an app. On a device Play services' authenticator
+     * asks Google for a token for the calling package and its signing certificate, and
+     * Google gives one where the user has granted that app the scope (or the scope needs
+     * no grant); the app never gets a token minted for Play services or the Play Store.
+     * So the request is fetchAppToken's, under the identity read from the caller's APK,
+     * never fetchScopedToken's (Win.apk's own client, and the Play Store's for the
+     * googleplay scope: what the licence check asks, here, in TX_LICENSE).
+     *
+     * Where Win.apk differs: a device answers a scope the user has not granted yet with
+     * Play services' consent screen (KEY_INTENT); Win.apk has that screen only in its
+     * Sign in with Google flow, so here the answer is no token, with the reason.
+     */
+    private static String scopedForApp(String[] who, String account, String scope) {
+        if (account == null || scope == null) return null;
+        if (who[1] == null) {
+            GoogleAuthClient.setLastError(who[0] + "'s signature does not verify: Google has no certificate"
+                    + " to give it a token for");
+            return null;
+        }
+        // As fetchScopedToken's form: this is the AccountManager path.
+        Map<String, String> extra = new LinkedHashMap<>();
+        extra.put("is_called_from_account_manager", "1");
+        extra.put("_opt_is_called_from_account_manager", "1");
+        Map<String, String> resp = GoogleAuthClient.fetchAppToken(account, scope, who[0], who[1],
+                false, false, false, null, extra);
+        if (resp == null) return null;
+        String auth = resp.get("Auth");
+        if (auth == null) {
+            GoogleAuthClient.setLastError("Google gives " + who[0] + " no token for " + scope
+                    + " without the user's consent (issueAdvice=" + resp.get("issueAdvice") + ")");
+            return null;
+        }
+        // `Expiry` is absolute epoch seconds (GoogleAuthClient.fetchScopedToken).
+        long expirySeconds = 0L;
+        try {
+            long delta = Long.parseLong(resp.get("Expiry").trim()) - System.currentTimeMillis() / 1000L;
+            if (delta > 0) expirySeconds = delta;
+        } catch (RuntimeException ignored) {}
+        GmsStore.putAuthToken(account, storageKey(who, scope), auth, expirySeconds);
+        log("a token for " + scope + " minted for " + who[0]);
+        return auth;
+    }
+
     // ---- transactions --------------------------------------------------------------
 
     @Override
     protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-        if (code < TX_MIGRATE || code > TX_SIGN_IN) return super.onTransact(code, data, reply, flags);
+        if (code < TX_MIGRATE || code > TX_LICENSE) return super.onTransact(code, data, reply, flags);
         data.enforceInterface(DESCRIPTOR);
         inFlight.incrementAndGet();
         lastCallMs = System.currentTimeMillis();
@@ -161,17 +229,16 @@ public class GmsTokenService extends Binder {
                     return true;
                 }
                 case TX_PEEK: {
-                    String account = data.readString(), key = data.readString();
-                    checkKey(who, key);
-                    String t = GmsStore.authToken(account, key);
+                    String account = data.readString(), key = storageKey(who, data.readString());
+                    String t = knownAccount(who, account) ? GmsStore.authToken(account, key) : null;
                     reply.writeNoException();
                     reply.writeString(t);
                     return true;
                 }
                 case TX_PUT: {
-                    String account = data.readString(), key = data.readString(), token = data.readString();
+                    String account = data.readString(), key = storageKey(who, data.readString());
+                    String token = data.readString();
                     long expirySeconds = data.readLong();
-                    checkKey(who, key);
                     // A token is cached for a signed-in account only: no app fills the
                     // store with rows for accounts that are not there.
                     if (GmsStore.hasAccount(account)) GmsStore.putAuthToken(account, key, token, expirySeconds);
@@ -179,9 +246,8 @@ public class GmsTokenService extends Binder {
                     return true;
                 }
                 case TX_INVALIDATE: {
-                    String account = data.readString(), key = data.readString();
-                    checkKey(who, key);
-                    GmsStore.invalidateAuthToken(account, key);
+                    String account = data.readString(), key = storageKey(who, data.readString());
+                    if (knownAccount(who, account)) GmsStore.invalidateAuthToken(account, key);
                     reply.writeNoException();
                     return true;
                 }
@@ -192,7 +258,8 @@ public class GmsTokenService extends Binder {
                 }
                 case TX_SCOPED: {
                     String account = data.readString(), scope = data.readString();
-                    String t = GoogleAuthClient.fetchScopedToken(account, scope);
+                    String t = who == null ? GoogleAuthClient.fetchScopedToken(account, scope)
+                            : scopedForApp(who, account, scope);
                     reply.writeNoException();
                     reply.writeString(t);
                     reply.writeString(t == null ? GoogleAuthClient.lastError() : null);
@@ -235,6 +302,25 @@ public class GmsTokenService extends Binder {
                     reply.writeString(email == null ? GoogleAuthClient.lastError() : null);
                     if (email != null) log("signed in " + GoogleAuthenticator.redact(email)
                             + " for " + (who != null ? who[0] : "the account's own side"));
+                    return true;
+                }
+                case TX_LICENSE: {
+                    boolean v1 = data.readInt() != 0;
+                    String pkg = data.readString();
+                    int versionCode = data.readInt();
+                    long nonce = data.readLong();
+                    // The Play Store answers a licence check for the calling uid's own
+                    // package only, with this code for any other.
+                    PlayLicenseClient.Result r = who != null && !who[0].equals(pkg)
+                            ? PlayLicenseClient.Result.error(PlayLicenseClient.ERROR_NON_MATCHING_UID,
+                                    who[0] + " asked about " + pkg)
+                            : PlayLicenseClient.checkAsOwner(v1, pkg, versionCode, nonce);
+                    reply.writeNoException();
+                    reply.writeInt(r.responseCode);
+                    reply.writeString(r.jwt);
+                    reply.writeString(r.signedData);
+                    reply.writeString(r.signature);
+                    reply.writeString(r.detail);
                     return true;
                 }
                 default:

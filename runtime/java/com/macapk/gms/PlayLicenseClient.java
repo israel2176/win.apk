@@ -109,7 +109,38 @@ public final class PlayLicenseClient {
     }
 
     public static Result checkV2(String packageName, int versionCode) {
-        Prep p = prepare(packageName);
+        if (!GmsStore.owner()) return inService(false, packageName, versionCode, 0L);
+        return checkV2(packageName, versionCode, true);
+    }
+
+    /**
+     * An app's process does not ask Google itself. On a device the check runs in the Play
+     * Store's process, and the app gets the verdict, never the Play Store's googleplay
+     * token; here the token service (GmsTokenService, TX_LICENSE) asks, for the calling
+     * app's own package. What stays in the app's process is what needs its window: the
+     * offer to sign in when there is no account.
+     */
+    private static Result inService(boolean v1, String packageName, int versionCode, long nonce) {
+        if (packageName == null || packageName.isEmpty()) {
+            return Result.error(ERROR_INVALID_PACKAGE_NAME, "no package name");
+        }
+        if (GmsStore.primaryAccount() == null && promptForAccount() == null) {
+            return Result.error(ERROR_CONTACTING_SERVER,
+                    "no Google account is signed in -- cannot ask Google about ownership");
+        }
+        Result r = GmsTokens.license(v1, packageName, versionCode, nonce);
+        return r != null ? r : Result.error(ERROR_CONTACTING_SERVER,
+                "the token service did not answer: " + GoogleAuthClient.lastError());
+    }
+
+    /** The check where the account is held; the token service's entry (it has no window to
+     *  offer a sign-in in). */
+    static Result checkAsOwner(boolean v1, String packageName, int versionCode, long nonce) {
+        return v1 ? checkV1(packageName, versionCode, nonce, false) : checkV2(packageName, versionCode, false);
+    }
+
+    private static Result checkV2(String packageName, int versionCode, boolean mayPrompt) {
+        Prep p = prepare(packageName, mayPrompt);
         if (p.error != null) return p.error;
         String url = BASE + "checkLicenseServerFallback?pkgn=" + enc(packageName)
                    + "&vc=" + versionCode;
@@ -136,7 +167,12 @@ public final class PlayLicenseClient {
 
     /** The v1 (signedData + signature) check, for classic LVL clients. */
     public static Result checkV1(String packageName, int versionCode, long nonce) {
-        Prep p = prepare(packageName);
+        if (!GmsStore.owner()) return inService(true, packageName, versionCode, nonce);
+        return checkV1(packageName, versionCode, nonce, true);
+    }
+
+    private static Result checkV1(String packageName, int versionCode, long nonce, boolean mayPrompt) {
+        Prep p = prepare(packageName, mayPrompt);
         if (p.error != null) return p.error;
         String url = BASE + "checkLicense?pkgn=" + enc(packageName)
                    + "&vc=" + versionCode + "&nnc=" + nonce;
@@ -178,14 +214,14 @@ public final class PlayLicenseClient {
      *  make the call. Note the ordering: an absent ACCOUNT and an absent DEVICE
      *  REGISTRATION are different failures and are reported as such, because
      *  "sign in" and "checkin failed" need different fixes. */
-    private static Prep prepare(String packageName) {
+    private static Prep prepare(String packageName, boolean mayPrompt) {
         Prep p = new Prep();
         if (packageName == null || packageName.isEmpty()) {
             p.error = Result.error(ERROR_INVALID_PACKAGE_NAME, "no package name");
             return p;
         }
         String account = GmsStore.primaryAccount();
-        if (account == null) account = promptForAccount();
+        if (account == null && mayPrompt) account = promptForAccount();
         if (account == null) {
             p.error = Result.error(ERROR_CONTACTING_SERVER,
                     "no Google account is signed in -- cannot ask Google about ownership");

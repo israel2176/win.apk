@@ -66,6 +66,7 @@
 #include "aot_guard.h"
 #include "cds.h"
 #include "crash_report.h"
+#include "data_protection.h"
 #include "debug_agent.h"
 #include "guest_libs.h"
 #include "host_natives.h"
@@ -2654,6 +2655,11 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     if (!resolve_paths(&b.options)) return 2;
+    // Who holds the Google account (data_protection.h): the launcher's --gms verbs, the token service among
+    // them, and the system broker; never an app's run. A child-processes broker serves one app's child
+    // processes and holds no account either (SystemServer.CHILD_PROCESSES_ONLY).
+    winapk::host::data_protection::account_owner() =
+        b.options.gms || (b.options.system && env_var(L"MACAPK_BROKER_CHILD_PROCESSES") != L"1");
     // AOSP's graphics (aosp_gfx.h), for every JVM with the framework this runtime makes: an app's run,
     // --cds-prepare's key, the install's icon (AppMeta), --gms, --verify-apk and --system. The framework
     // has no other graphics, so a file missing or a DLL that does not load stops all of them here, with

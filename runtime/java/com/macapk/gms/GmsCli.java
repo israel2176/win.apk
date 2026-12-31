@@ -34,9 +34,6 @@ public final class GmsCli {
      */
     public static int run(String[] args) {
         if (args.length == 0) { usage(); return 2; }
-        // `--gms` is the account's own side (the launcher's Settings, its sign-in
-        // window, the token service): it reads the master token itself (GmsStore).
-        GmsStore.becomeOwner();
         // Before any HTTPS call: Boot.run does this for an app's process, but
         // `--gms` boots no app, and without the roots Windows trusts every
         // call to Google behind a filtering proxy failed with "PKIX path building failed".

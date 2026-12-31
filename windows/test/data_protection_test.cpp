@@ -81,6 +81,23 @@ int main() {
     if (opened_bare) LocalFree(plain.pbData);
     check("ours does not open without the entropy", !opened_bare);
 
+    std::printf("the Google account's files\n");
+    // Opened and sealed in the account's owner only, with their own entropy: what opens an app's
+    // own sealed files does not open them.
+    std::string acct, got;
+    bool older = true;
+    check("a process that is not the account's owner does not seal one", !dp::seal_account(secret, &acct));
+    dp::account_owner() = true;
+    check("the owner seals one", dp::seal_account(secret, &acct));
+    check("and opens it, not as an earlier Win.apk's", dp::unseal_account(acct, &got, &older) && got == secret && !older);
+    check("the sealing every process has does not open it", !dp::unseal(acct, &out));
+    check("a file an earlier Win.apk sealed opens in the owner, marked to be written again",
+          dp::unseal_account(sealed, &got, &older) && got == secret && older);
+    check("what is neither does not", !dp::unseal_account(secret, &got, &older) && !older);
+    dp::account_owner() = false;
+    check("a process that is not the owner opens neither", !dp::unseal_account(acct, &got, &older) && !older &&
+                                                           !dp::unseal_account(sealed, &got, &older));
+
     std::printf(g_failures ? "%d FAILED\n" : "ALL PASSED\n", g_failures);
     return g_failures ? 1 : 0;
 }

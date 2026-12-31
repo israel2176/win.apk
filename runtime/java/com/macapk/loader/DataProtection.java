@@ -4,8 +4,12 @@
 //
 // Used for the files that hold the Google account's master token and its tokens:
 // com.macapk.gms.GmsStore's gms\tokens.dat and the system broker's accounts table
-// (com.macapk.accounts.AccountStore.sealedAt). Only the processes that own the account
-// open them (GmsStore.owner()); an app's process never does.
+// (com.macapk.accounts.AccountStore.sealedAt). Those have their own pair, sealAccount and
+// unsealAccount, which the host answers only in a process that owns the account
+// (accountOwner(): decided by the host from how the process was started, the launcher's
+// `--gms` verbs and the system broker; nothing in Java makes a process one). An app's
+// process seals what is its own (its saved task, its shortcuts) with seal and unseal,
+// which do not open the account's files.
 //
 // What sealing does not do: stop code running as the same Windows user. Every app runs
 // with the user's rights and its native code is not confined, so in principle it can open
@@ -60,6 +64,60 @@ public final class DataProtection {
         return out;
     }
 
+    // ---- the Google account's files ------------------------------------------------
+
+    /** A plain JVM's test has no host to say who owns the account: it says so here. Counts
+     *  only where no host answers (accountOwner()). */
+    private static volatile boolean sOwnerForTest;
+
+    public static void setAccountOwnerForTest(boolean on) { sOwnerForTest = on; }
+
+    /** Whether this process holds the Google account, as Play services and system_server
+     *  do on a device: the host's answer, from how the process was started. */
+    public static boolean accountOwner() {
+        try {
+            return nativeAccountOwner();
+        } catch (UnsatisfiedLinkError e) {
+            return sOwnerForTest;   // no host: a test on a plain JVM
+        }
+    }
+
+    /** {@link #seal} for a file of the Google account's. Throws anywhere but in the
+     *  account's owner. */
+    public static byte[] sealAccount(byte[] plain) throws IOException {
+        if (!accountOwner()) throw new IOException("only the account's owner writes the account's files");
+        Codec c = sCodec;
+        if (c != null) return c.seal(plain);
+        byte[] out;
+        try {
+            out = nativeSealAccount(plain);
+        } catch (UnsatisfiedLinkError e) {
+            throw new IOException("no data protection in this process (" + e.getMessage() + ")");
+        }
+        if (out == null) throw new IOException("Windows refused to protect the data");
+        return out;
+    }
+
+    /** {@link #unseal} for a file of the Google account's. Throws anywhere but in the
+     *  account's owner. {@code older[0]} is set when the file is one an earlier Win.apk
+     *  sealed as every sealed file was: the caller writes it again, as the account's. */
+    public static byte[] unsealAccount(byte[] sealed, boolean[] older) throws IOException {
+        if (!accountOwner()) throw new IOException("only the account's owner opens the account's files");
+        Codec c = sCodec;
+        if (c != null) return c.unseal(sealed);
+        byte[] out;
+        try {
+            out = nativeUnsealAccount(sealed, older);
+        } catch (UnsatisfiedLinkError e) {
+            throw new IOException("no data protection in this process (" + e.getMessage() + ")");
+        }
+        if (out == null) throw new IOException("the data could not be opened (changed, or another user's)");
+        return out;
+    }
+
+    private static native boolean nativeAccountOwner();
+    private static native byte[] nativeSealAccount(byte[] plain);
+    private static native byte[] nativeUnsealAccount(byte[] sealed, boolean[] older);
     private static native byte[] nativeSeal(byte[] plain);
     private static native byte[] nativeUnseal(byte[] sealed);
 }

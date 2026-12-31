@@ -63,7 +63,8 @@ public final class AccountStore {
 
     /**
      * The system broker's store (Win.apk): the same rows sealed for the Windows user with
-     * DPAPI (com.macapk.loader.DataProtection) in {@code <name>.dat} beside {@code file}, because
+     * DPAPI (com.macapk.loader.DataProtection, as a file of the Google account's, which only
+     * the account's owner opens) in {@code <name>.dat} beside {@code file}, because
      * they hold the Google account's master token (Play services' password for the account) and
      * Play services' own tokens. An older install's plain {@code file} is read once, written
      * sealed and deleted.
@@ -119,8 +120,10 @@ public final class AccountStore {
         }
         if (mFile.isFile()) {
             Properties p = new Properties();
+            boolean[] older = new boolean[1];
             try {
-                byte[] plain = com.macapk.loader.DataProtection.unseal(Files.readAllBytes(mFile.toPath()));
+                byte[] plain = com.macapk.loader.DataProtection.unsealAccount(Files.readAllBytes(mFile.toPath()),
+                        older);
                 p.load(new java.io.ByteArrayInputStream(plain));
                 java.util.Arrays.fill(plain, (byte) 0);
             } catch (Throwable t) {
@@ -128,6 +131,9 @@ public final class AccountStore {
                 mUnreadable = true;
             }
             mRecs = parse(p);
+            // An earlier Win.apk sealed the file as any process's sealed file: written again
+            // now, it opens in the account's owner only (DataProtection.unsealAccount).
+            if (older[0]) save();
         } else if (mPlainFrom != null && mPlainFrom.isFile()) {
             // An older install's plain rows: sealed now, then the plain file goes.
             mRecs = load(mPlainFrom);
@@ -368,7 +374,7 @@ public final class AccountStore {
                 java.io.ByteArrayOutputStream text = new java.io.ByteArrayOutputStream();
                 p.store(text, null);
                 byte[] plain = text.toByteArray();
-                byte[] sealed = com.macapk.loader.DataProtection.seal(plain);
+                byte[] sealed = com.macapk.loader.DataProtection.sealAccount(plain);
                 java.util.Arrays.fill(plain, (byte) 0);
                 Files.write(tmp.toPath(), sealed);
             } else {

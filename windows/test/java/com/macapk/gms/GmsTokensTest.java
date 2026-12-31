@@ -15,12 +15,16 @@
 //                the clear: an app's process lists the account but cannot read the token; the
 //                owner's first read moves both into tokens.dat, sealed, and the public file keeps
 //                the account (signedIn) without them.
-//   owner        masterToken, putAccount and removeAccount in the owner; refused in an app.
+//   owner        masterToken, putAccount and removeAccount in the owner; refused in an app, which
+//                does not open or seal the account's files by DataProtection itself either.
 //   service      an app's peek / put / invalidate / scoped / app token through the service, the
 //                reasons coming back as lastError(); another app's cached ID token and a token
-//                minted for another package are refused.
+//                minted for another package are refused; a scoped token is asked under the
+//                caller's own certificate and a licence about its own package; a cached token's row is under the
+//                caller's package and a signed-in account, however the request splits its name.
 //   broker       AccountStore.sealedAt moves the broker's plain accounts table into its sealed file.
-//   sources      no app-side code reads the master token or the token files (a scan of the tree).
+//   sources      no app-side code reads the master token or the token files, and none declares its
+//                process the account's owner: the host says that (a scan of the tree).
 package com.macapk.gms;
 
 import android.os.Parcel;
@@ -181,6 +185,28 @@ public final class GmsTokensTest {
         check("an app may not remove one", refused(() -> GmsStore.removeAccount(A)));
         check("an app may not list the tokens", refused(() -> GmsStore.scopesFor(A)));
         check("an app may not read a token raw", refused(() -> GmsStore.authTokenRaw(A, SCOPE_X)));
+        // Calling the sealing itself gets an app's code nowhere: the account's files open and are
+        // written in the account's owner only (in the runtime the host refuses, data_protection.h).
+        byte[] file = Files.readAllBytes(new File(gms, "tokens.dat").toPath());
+        boolean opened;
+        try {
+            com.macapk.loader.DataProtection.unsealAccount(file, new boolean[1]);
+            opened = true;
+        } catch (IOException e) {
+            opened = false;
+        }
+        check("an app's code does not open tokens.dat by the sealing either", !opened);
+        boolean sealed;
+        try {
+            com.macapk.loader.DataProtection.sealAccount(new byte[] { 1 });
+            sealed = true;
+        } catch (IOException e) {
+            sealed = false;
+        }
+        check("nor seal a file as the account's", !sealed);
+        GmsStore.ownerForTest(true);
+        check("the owner opens it", com.macapk.loader.DataProtection.unsealAccount(file, new boolean[1]).length > 0);
+        GmsStore.ownerForTest(false);
     }
 
     static void service() throws Exception {
@@ -209,11 +235,50 @@ public final class GmsTokensTest {
                 String.valueOf(GoogleAuthClient.lastError()));
         GmsTokenService.sIdentity = pid -> new String[] { APP, APP_SIG };
 
+        // The table's row is the service's to name: the caller's package first, for an account
+        // that is signed in, whatever the request's account and key are.
+        check("an app is not given the account's own cached token", GmsStore.authToken(A, SCOPE_X) == null);
+        GmsStore.putAuthToken(A, "oauth2:test.row", "ya29.TEST-ROW", 3600);
+        GmsStore.ownerForTest(true);
+        check("an app's token is kept under its package",
+                "ya29.TEST-ROW".equals(GmsStore.authTokenRaw(A, "app:" + APP + ":oauth2:test.row"))
+                        && GmsStore.authTokenRaw(A, "oauth2:test.row") == null);
+        GmsStore.ownerForTest(false);
+        GmsTokenService.sIdentity = pid -> new String[] { OTHER_APP, APP_SIG };
+        check("another app asking by the same name gets none", GmsStore.authToken(A, "oauth2:test.row") == null);
+        // "<account>.app:<package>:oauth2:test" + "." + "row" is the first app's row when put together.
+        String split = A + ".app:" + APP + ":oauth2:test";
+        check("nor by an account that runs into the first app's key", GmsStore.authToken(split, "row") == null);
+        GmsStore.putAuthToken(split, "row", "ya29.TEST-FORGED", 3600);
+        GmsStore.invalidateAuthToken(split, "row");
+        GmsStore.invalidateAuthToken(A, "oauth2:test.row");
+        GmsTokenService.sIdentity = pid -> new String[] { APP, APP_SIG };
+        check("and neither writes nor drops it", "ya29.TEST-ROW".equals(GmsStore.authToken(A, "oauth2:test.row")),
+                String.valueOf(GmsStore.authToken(A, "oauth2:test.row")));
+        GmsStore.invalidateAuthToken(A, "oauth2:test.row");
+
         // Tokens Google would mint: for an account with no master token, so no request is made.
         check("a scoped token for an account that is not signed in is none",
                 GoogleAuthClient.fetchScopedToken(NOBODY, SCOPE_X) == null);
         check("with the service's reason", String.valueOf(GoogleAuthClient.lastError()).contains("no master token"),
                 String.valueOf(GoogleAuthClient.lastError()));
+        // AccountManager.getAuthToken from an app is minted for the app, by its certificate: one
+        // whose signature does not verify has none, whatever the scope, the Play Store's too.
+        GmsTokenService.sIdentity = pid -> new String[] { APP, null };
+        for (String scope : new String[] { SCOPE_X, GoogleAuthenticator.SCOPE_GOOGLEPLAY }) {
+            check("an app's scoped token is asked under its own certificate",
+                    GoogleAuthClient.fetchScopedToken(A, scope) == null
+                            && String.valueOf(GoogleAuthClient.lastError()).contains("does not verify"),
+                    String.valueOf(GoogleAuthClient.lastError()));
+        }
+        GmsTokenService.sIdentity = pid -> new String[] { APP, APP_SIG };
+        // The licence check is the service's, about the caller's own package.
+        PlayLicenseClient.Result lic = PlayLicenseClient.check(OTHER_APP, 1);
+        check("a licence check about another package is the Play Store's ERROR_NON_MATCHING_UID",
+                lic.responseCode == PlayLicenseClient.ERROR_NON_MATCHING_UID, lic.toString());
+        lic = PlayLicenseClient.checkV1(OTHER_APP, 1, 42L);
+        check("the v1 check too", lic.responseCode == PlayLicenseClient.ERROR_NON_MATCHING_UID, lic.toString());
+
         Map<String, String> r = GoogleAuthClient.fetchAppToken(NOBODY, "audience:server:client_id:1", APP, APP_SIG,
                 true, true, true, null, Collections.singletonMap("oauth2_prompt", "auto"), 0, 0);
         check("an app's own token request reaches the token exchange", r == null
@@ -254,6 +319,7 @@ public final class GmsTokensTest {
 
     static void broker(File scratch) throws Exception {
         System.out.println("the broker's accounts table");
+        GmsStore.ownerForTest(true);   // the broker holds the account
         File dir = new File(scratch, "system_ce");
         dir.mkdirs();
         File plain = new File(dir, "accounts_ce.properties");
@@ -270,6 +336,7 @@ public final class GmsTokensTest {
         check("which is sealed", !text(sealed).contains("TEST-MASTER-FIRST"));
         store.add(B, "com.google", "aas_et/TEST-MASTER-SECOND", null);
         check("a new row is sealed too", !text(sealed).contains("TEST-MASTER-SECOND"));
+        GmsStore.ownerForTest(false);
     }
 
     /** No app-side code reads the master token or the token files: the reads are in the owner's
@@ -283,7 +350,7 @@ public final class GmsTokensTest {
                 "runtime/java/com/macapk/gms/GmsTokenService.java",
                 "runtime/java/com/macapk/loader/AccountsService.java");
         String[] reads = { "GmsStore.masterToken(", "GmsStore.scopesFor(", "GmsStore.authTokenRaw(",
-                "GmsStore.putAccount(", "GmsStore.becomeOwner(", "\"tokens.dat\"", "\"gms_state.properties\"" };
+                "GmsStore.putAccount(", "\"tokens.dat\"", "\"gms_state.properties\"" };
         List<String> found = new ArrayList<>();
         for (String root : new String[] { "runtime/java", "windows/java" }) {
             File r = new File(repo, root);
@@ -298,11 +365,32 @@ public final class GmsTokensTest {
                 }
             }
         }
-        // SystemServer only declares the broker the owner.
-        String sys = new String(Files.readAllBytes(new File(repo, "runtime/java/com/macapk/loader/SystemServer.java")
-                .toPath()), StandardCharsets.UTF_8);
-        found.removeIf(f -> f.equals("runtime/java/com/macapk/loader/SystemServer.java: GmsStore.becomeOwner("));
-        check("the broker is the account's owner", sys.contains("GmsStore.becomeOwner()"));
+        // Who owns the account is the host's to say, from how the process was started: no Java
+        // source declares it, and only the runtime's main and the tests of the host's side set it.
+        List<String> declares = new ArrayList<>(), sets = new ArrayList<>();
+        for (String root : new String[] { "runtime/java", "windows/java", "windows/host", "windows/src",
+                "windows/launcher", "windows/test" }) {
+            File r = new File(repo, root);
+            if (!r.isDirectory()) continue;
+            try (java.util.stream.Stream<java.nio.file.Path> walk = Files.walk(r.toPath())) {
+                for (java.nio.file.Path f : (Iterable<java.nio.file.Path>) walk::iterator) {
+                    String name = f.toString();
+                    if (!name.endsWith(".java") && !name.endsWith(".cpp") && !name.endsWith(".h")) continue;
+                    String rel = repo.toPath().relativize(f).toString().replace('\\', '/');
+                    if (rel.endsWith("/GmsTokensTest.java")) continue;   // this file names what it looks for
+                    String src = new String(Files.readAllBytes(f), StandardCharsets.UTF_8);
+                    if (src.contains("becomeOwner(")) declares.add(rel);
+                    if (src.contains("setAccountOwnerForTest(") && !rel.endsWith("/DataProtection.java")
+                            && !rel.endsWith("/GmsStore.java")) declares.add(rel);
+                    if (src.contains("account_owner() =")) sets.add(rel);
+                }
+            }
+        }
+        check("no source declares its process the account's owner", declares.isEmpty(), declares.toString());
+        Collections.sort(sets);
+        check("the host alone says who owns the account",
+                sets.equals(List.of("windows/host/runtime_main.cpp", "windows/test/binder_test.cpp",
+                        "windows/test/data_protection_test.cpp")), sets.toString());
         check("no other code reads the master token or the token files", found.isEmpty(), found.toString());
         String auth = new String(Files.readAllBytes(new File(repo, "runtime/java/com/macapk/gms/GoogleAuthClient.java")
                 .toPath()), StandardCharsets.UTF_8);
