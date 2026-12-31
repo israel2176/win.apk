@@ -334,6 +334,8 @@ struct ThreadSignals {
     uint64_t np_addr = 0;
     int np_count = 0;
     uint64_t handlers_run = 0;  // what pause and sigsuspend wait on
+    // The handler about to run is one deliver_pending's loop runs, which looks for the next when it returns.
+    bool from_pending = false;
 };
 thread_local ThreadSignals t_sig{};
 
@@ -591,7 +593,9 @@ void deliver_pending() {
         int sig = 1;
         while (!(ready & bit(sig))) ++sig;
         ts.pending &= ~bit(sig);
+        ts.from_pending = true;
         raise_self(sig);
+        ts.from_pending = false;
     }
 }
 
@@ -757,6 +761,7 @@ bool run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, a
                        uint64_t skip = 0) {
     ThreadSignals& ts = t_sig;
     ++ts.handlers_run;
+    const bool from_pending = std::exchange(ts.from_pending, false);
     alignas(16) GuestArm64Ucontext uc;
     std::memset(&uc, 0, sizeof(uc));
     uc.sigmask = ts.mask;
@@ -807,7 +812,7 @@ bool run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, a
         }
     }
     set_mask(ts, uc.sigmask);
-    deliver_pending();
+    if (!from_pending) deliver_pending();
     return true;
 }
 
@@ -829,6 +834,7 @@ void run_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, CONTEXT
                  uint64_t err = 0) {
     ThreadSignals& ts = t_sig;
     ++ts.handlers_run;
+    const bool from_pending = std::exchange(ts.from_pending, false);
     alignas(16) GuestUcontext uc;
     std::memset(&uc, 0, sizeof(uc));
     context_to_ucontext(*ctx, &uc);
@@ -880,9 +886,12 @@ void run_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, CONTEXT
 
     ucontext_to_context(uc, ctx);
     // rt_sigreturn restores the frame's uc_sigmask, which the handler may
-    // have edited; untouched, it is the mask from before.
+    // have edited; untouched, it is the mask from before. What that unblocks
+    // is delivered next: by deliver_pending's loop when this handler is one
+    // of its own, not from here, or every real-time signal of a queue would
+    // run its handler a call deeper than the one before, until the stack ends.
     set_mask(ts, uc.sigmask);
-    deliver_pending();
+    if (!from_pending) deliver_pending();
 }
 
 // ---- faults -------------------------------------------------------------------------
