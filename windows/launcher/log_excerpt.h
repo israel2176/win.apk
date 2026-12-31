@@ -141,8 +141,12 @@ inline std::string redact_after(const std::string& line, const std::string& pref
         size_t end = pos + prefix.size();
         bool dot = false;
         while (end < line.size() && part(static_cast<unsigned char>(line[end]))) dot |= line[end++] == '.';
-        if (end - pos - prefix.size() < least || (dotted && !dot)) {
+        if (end - pos - prefix.size() < least) {
             ++pos;
+            continue;
+        }
+        if (dotted && !dot) {
+            pos = end;  // no start further in this run has a "." either: one pass, however long the run
             continue;
         }
         out.append(line, last, pos - last);
