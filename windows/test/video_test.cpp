@@ -90,6 +90,14 @@ void test_conversion() {
     const uint8_t y709[1] = {235}, uvn[2] = {128, 128};
     vd::yuv420_to_argb(y709, 1, uvn, 2, 1, 1, false, vd::ColorAspects::kBt709, false, 0, out);
     check("709 white", near_color(out[0], 255, 255, 255, 4), hex(out[0]));
+    // BT.2020's red (74, 97, 240), which BT.601's matrix would not give back.
+    const uint8_t y2020[1] = {74}, uv2020[2] = {97, 240};
+    vd::yuv420_to_argb(y2020, 1, uv2020, 2, 1, 1, false, vd::ColorAspects::kBt2020, false, 0, out);
+    check("2020 red", near_color(out[0], 255, 0, 0, 5), hex(out[0]));
+    // The same in P010, as an HDR stream's pictures are.
+    const uint8_t y2020p[2] = {0x00, 74}, uv2020p[4] = {0x00, 97, 0x00, 240};
+    vd::yuv420_to_argb(y2020p, 2, uv2020p, 4, 1, 1, true, vd::ColorAspects::kBt2020, false, 0, out);
+    check("2020 red, P010", near_color(out[0], 255, 0, 0, 5), hex(out[0]));
     const uint8_t yfull[1] = {0};
     vd::yuv420_to_argb(yfull, 1, uvn, 2, 1, 1, false, k601, true, 0, out);
     check("full-range black", near_color(out[0], 0, 0, 0, 2), hex(out[0]));

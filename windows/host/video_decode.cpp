@@ -93,12 +93,15 @@ bool read_layout(IMFMediaType* type, Layout* out) {
     out->stride = SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &v)) ? static_cast<int>(static_cast<INT32>(v)) : 0;
     if (out->stride < 0) out->stride = 0;  // NV12 is never bottom-up; a negative value is a type's confusion
     // Unsaid (no matrix, or Media Foundation's "unknown"), the standard follows the picture's size
-    // as Android's codecs choose it, the same as for the built-in decoders' pictures.
+    // as Android's codecs choose it, the same as for the built-in decoders' pictures. SMPTE 240M,
+    // which the conversion has no matrix for, is converted as BT.601.
     int named = 0;
     if (SUCCEEDED(type->GetUINT32(MF_MT_YUV_MATRIX, &v))) {
         switch (v) {
             case MFVideoTransferMatrix_Unknown: break;
             case MFVideoTransferMatrix_BT709: named = ColorAspects::kBt709; break;
+            case MFVideoTransferMatrix_BT2020_10:
+            case MFVideoTransferMatrix_BT2020_12: named = ColorAspects::kBt2020; break;
             default: named = ColorAspects::kBt601Ntsc; break;
         }
     }
