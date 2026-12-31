@@ -14,7 +14,8 @@
 // and the signing certificate are read from that file, as PackageManager has them on a
 // device. A token minted for an app (Sign in with Google: an ID token or a server auth
 // code, Google's `app` + `client_sig`) must name the caller's own package and certificate;
-// a cached token keyed by an app (`app:<package>:...`) is the caller's own only. A runtime
+// a cached token is kept under the caller's own package (`app:<package>:...`, storageKey),
+// for an account that is signed in, whatever the request names. A runtime
 // started without --apk is the account's own side (the system broker, `--gms`), trusted as
 // GmsStore's owner is.
 //
@@ -144,6 +145,26 @@ public class GmsTokenService extends Binder {
         }
     }
 
+    /** The token table's key for what the caller calls `key`. An app's tokens are kept per
+     *  calling package, as AccountManagerService keeps the tokens of an authenticator with
+     *  custom tokens (Play services' is one) by the caller's package and certificate: the
+     *  service puts the verified caller in front itself, so whatever an app sends as the
+     *  account and the key, the row is one of its own. The account's own side names the
+     *  row as it is. */
+    static String storageKey(String[] who, String key) {
+        checkKey(who, key);
+        if (who == null || key == null) return key;
+        String own = "app:" + who[0] + ":";
+        return key.startsWith(own) ? key : own + key;
+    }
+
+    /** Whether an app's request names a signed-in account, exactly: the table's rows are
+     *  token.<account>.<key>, and an "account" that is an account's name and more would
+     *  name another row of it. */
+    private static boolean knownAccount(String[] who, String account) {
+        return who == null || GmsStore.hasAccount(account);
+    }
+
     // ---- transactions --------------------------------------------------------------
 
     @Override
@@ -161,17 +182,16 @@ public class GmsTokenService extends Binder {
                     return true;
                 }
                 case TX_PEEK: {
-                    String account = data.readString(), key = data.readString();
-                    checkKey(who, key);
-                    String t = GmsStore.authToken(account, key);
+                    String account = data.readString(), key = storageKey(who, data.readString());
+                    String t = knownAccount(who, account) ? GmsStore.authToken(account, key) : null;
                     reply.writeNoException();
                     reply.writeString(t);
                     return true;
                 }
                 case TX_PUT: {
-                    String account = data.readString(), key = data.readString(), token = data.readString();
+                    String account = data.readString(), key = storageKey(who, data.readString());
+                    String token = data.readString();
                     long expirySeconds = data.readLong();
-                    checkKey(who, key);
                     // A token is cached for a signed-in account only: no app fills the
                     // store with rows for accounts that are not there.
                     if (GmsStore.hasAccount(account)) GmsStore.putAuthToken(account, key, token, expirySeconds);
@@ -179,9 +199,8 @@ public class GmsTokenService extends Binder {
                     return true;
                 }
                 case TX_INVALIDATE: {
-                    String account = data.readString(), key = data.readString();
-                    checkKey(who, key);
-                    GmsStore.invalidateAuthToken(account, key);
+                    String account = data.readString(), key = storageKey(who, data.readString());
+                    if (knownAccount(who, account)) GmsStore.invalidateAuthToken(account, key);
                     reply.writeNoException();
                     return true;
                 }

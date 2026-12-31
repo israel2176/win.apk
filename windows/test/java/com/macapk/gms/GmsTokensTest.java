@@ -18,7 +18,8 @@
 //   owner        masterToken, putAccount and removeAccount in the owner; refused in an app.
 //   service      an app's peek / put / invalidate / scoped / app token through the service, the
 //                reasons coming back as lastError(); another app's cached ID token and a token
-//                minted for another package are refused.
+//                minted for another package are refused; a cached token's row is under the
+//                caller's package and a signed-in account, however the request splits its name.
 //   broker       AccountStore.sealedAt moves the broker's plain accounts table into its sealed file.
 //   sources      no app-side code reads the master token or the token files (a scan of the tree).
 package com.macapk.gms;
@@ -208,6 +209,28 @@ public final class GmsTokensTest {
         check("and is told it was refused", String.valueOf(GoogleAuthClient.lastError()).contains("refused"),
                 String.valueOf(GoogleAuthClient.lastError()));
         GmsTokenService.sIdentity = pid -> new String[] { APP, APP_SIG };
+
+        // The table's row is the service's to name: the caller's package first, for an account
+        // that is signed in, whatever the request's account and key are.
+        check("an app is not given the account's own cached token", GmsStore.authToken(A, SCOPE_X) == null);
+        GmsStore.putAuthToken(A, "oauth2:test.row", "ya29.TEST-ROW", 3600);
+        GmsStore.ownerForTest(true);
+        check("an app's token is kept under its package",
+                "ya29.TEST-ROW".equals(GmsStore.authTokenRaw(A, "app:" + APP + ":oauth2:test.row"))
+                        && GmsStore.authTokenRaw(A, "oauth2:test.row") == null);
+        GmsStore.ownerForTest(false);
+        GmsTokenService.sIdentity = pid -> new String[] { OTHER_APP, APP_SIG };
+        check("another app asking by the same name gets none", GmsStore.authToken(A, "oauth2:test.row") == null);
+        // "<account>.app:<package>:oauth2:test" + "." + "row" is the first app's row when put together.
+        String split = A + ".app:" + APP + ":oauth2:test";
+        check("nor by an account that runs into the first app's key", GmsStore.authToken(split, "row") == null);
+        GmsStore.putAuthToken(split, "row", "ya29.TEST-FORGED", 3600);
+        GmsStore.invalidateAuthToken(split, "row");
+        GmsStore.invalidateAuthToken(A, "oauth2:test.row");
+        GmsTokenService.sIdentity = pid -> new String[] { APP, APP_SIG };
+        check("and neither writes nor drops it", "ya29.TEST-ROW".equals(GmsStore.authToken(A, "oauth2:test.row")),
+                String.valueOf(GmsStore.authToken(A, "oauth2:test.row")));
+        GmsStore.invalidateAuthToken(A, "oauth2:test.row");
 
         // Tokens Google would mint: for an account with no master token, so no request is made.
         check("a scoped token for an account that is not signed in is none",
