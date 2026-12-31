@@ -6,6 +6,7 @@
 // top half and blue in the bottom (so a flipped or mis-converted picture
 // fails), with a 440 Hz mono AAC tone; made with ffmpeg's color, drawbox and
 // sine sources. Checks: the YUV conversion on known values, in every rotation;
+// the list of audio decoders names the ones that open;
 // the source reader decodes the file to the right pictures and sound and
 // seeks; the elementary-stream decoder (MediaCodec's) decodes the file's
 // access units; the player paces pictures against the sound, seeks, loops and
@@ -726,6 +727,20 @@ void test_encoders(const std::wstring& out_path) {
 
 }  // namespace
 
+// The list MediaCodecList and createDecoderByType answer from names what AudioDecoder opens.
+void test_audio_decoders() {
+    const std::vector<std::string>& mimes = vd::supported_audio_mimes();
+    bool numbered = !mimes.empty();
+    for (const std::string& m : mimes) numbered = numbered && vd::audio_format_of(m) != 0;
+    check("every listed audio decoder has its format number", numbered);
+    check("Opus, built in, is listed", vd::audio_format_of("audio/opus") == 3);
+    check("a mime with no decoder is not listed",
+          vd::audio_format_of("audio/ac3") == 0 && vd::audio_format_of("audio/x-unknown") == 0);
+    // MP3 needs no codec data: it is listed exactly when its decoder opens.
+    check("audio/mpeg is listed when its decoder opens",
+          (vd::audio_format_of("audio/mpeg") == 2) == (vd::AudioDecoder::open(2, 44100, 2, {}) != nullptr));
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: winapk-video-test <dir with color.mp4>\n");
@@ -742,6 +757,8 @@ int main(int argc, char** argv) {
     if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) {
         std::printf("  [SKIP] source, decoder, player, demuxer and encoders (Wine)\n");
     } else {
+        std::printf("Audio decoders\n");
+        test_audio_decoders();
         std::printf("Graphics card\n");
         test_gpu_reader();
         std::printf("Source reader\n");

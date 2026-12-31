@@ -35,6 +35,12 @@ public final class HostMedia {
      *  dims = {width, height}; null when the file has no video. */
     public static native int[] nativeFrameAt(String path, long timeUs, int[] dims);
 
+    // ---- audio decoders (MediaCodec, MediaCodecList) ----
+    /** The audio mimes NativeMedia.nativeDecOpen has a decoder for on this
+     *  PC, probed once: the one list MediaCodecList's audio decoders and
+     *  MediaCodec.createDecoderByType answer from, and the NDK's AMediaCodec. */
+    public static native String[] nativeAudioDecoderMimes();
+
     // ---- encoders (MediaCodec) ----
     public static native boolean nativeEncAvailable(boolean video);
     /** H.264. profile: CodecProfileLevel.AVCProfile* (0 = the encoder's

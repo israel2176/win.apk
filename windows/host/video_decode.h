@@ -140,6 +140,14 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// The audio mimes (AOSP's names: "audio/mp4a-latm", "audio/mpeg", ...)
+// AudioDecoder::open has a decoder for on this machine, probed once. The one
+// list of them: MediaCodecList, MediaCodec.createDecoderByType and AMediaCodec
+// answer from it, so that none names a decoder start() cannot open.
+const std::vector<std::string>& supported_audio_mimes();
+// AudioDecoder::open's format_id for one of those mimes, 0 for any other.
+int audio_format_of(const std::string& mime);
+
 class AudioDecoder {
 public:
     // format_id as MediaCodec.java numbers them: 1 AAC (csd0 = the

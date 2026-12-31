@@ -297,7 +297,18 @@ public final class MediaCodecList {
      *  silently, the same safety net the video registry's own doc relies on
      *  for its resolution bounds. */
     private static final class VerifiedAudioDecoders implements HostCodecProvider {
+        /** Win.apk: upstream's entries below describe each format; which of
+         *  them are listed is the host's answer (MediaCodec.isAudioMimeSupported,
+         *  the mimes its audio decoder opens on this PC), so that the list
+         *  names no decoder whose start() throws. */
         public List<HostCodecCapability> getHostCodecCapabilities() {
+            List<HostCodecCapability> out = new ArrayList<HostCodecCapability>(13);
+            for (HostCodecCapability c : describedFormats()) {
+                if (MediaCodec.isAudioMimeSupported(c.mime)) out.add(c);
+            }
+            return out;
+        }
+        private static List<HostCodecCapability> describedFormats() {
             List<HostCodecCapability> out = new ArrayList<HostCodecCapability>(13);
             out.add(HostCodecCapability.audioDecoder(
                     MediaFormat.MIMETYPE_AUDIO_AAC,

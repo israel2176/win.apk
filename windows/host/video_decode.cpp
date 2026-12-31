@@ -587,6 +587,45 @@ struct AudioDecoder::Impl {
 AudioDecoder::AudioDecoder(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 AudioDecoder::~AudioDecoder() = default;
 
+namespace {
+
+// The audio decoders by MediaCodec.java's format numbers. subtype: Media
+// Foundation's decoder, which a Windows edition may lack; null: built in.
+struct AudioMime {
+    int id;
+    const char* mime;
+    const GUID* subtype;
+};
+const AudioMime kAudioMimes[] = {
+    {1, "audio/mp4a-latm", &MFAudioFormat_AAC},
+    {2, "audio/mpeg", &MFAudioFormat_MP3},
+    {3, "audio/opus", nullptr},
+};
+
+}  // namespace
+
+const std::vector<std::string>& supported_audio_mimes() {
+    static const std::vector<std::string> mimes = [] {
+        std::vector<std::string> found;
+        for (const AudioMime& m : kAudioMimes) {
+            Com<IMFTransform> mft;
+            if (!m.subtype || (mf_ready() && create_decoder(MFT_CATEGORY_AUDIO_DECODER, *m.subtype, &mft)))
+                found.push_back(m.mime);
+        }
+        return found;
+    }();
+    return mimes;
+}
+
+int audio_format_of(const std::string& mime) {
+    const std::vector<std::string>& mimes = supported_audio_mimes();
+    if (std::find(mimes.begin(), mimes.end(), mime) == mimes.end()) return 0;
+    for (const AudioMime& m : kAudioMimes) {
+        if (mime == m.mime) return m.id;
+    }
+    return 0;
+}
+
 std::unique_ptr<AudioDecoder> AudioDecoder::open(int format_id, int sample_rate, int channels,
                                                  const std::vector<uint8_t>& csd0) {
     if (format_id == 3) {  // Opus: always 48 kHz out, the channels its OpusHead (csd-0) names

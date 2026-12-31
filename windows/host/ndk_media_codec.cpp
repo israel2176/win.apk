@@ -106,13 +106,6 @@ F guest_fn(F fn) {
     return reinterpret_cast<F>(fn ? arm64::host_callable(reinterpret_cast<void*>(fn)) : nullptr);
 }
 
-// The audio decoders video_decode.h's AudioDecoder opens, by its format numbers.
-int audio_format_of(const std::string& mime) {
-    if (mime == "audio/mp4a-latm") return 1;
-    if (mime == "audio/mpeg") return 2;
-    if (mime == "audio/opus") return 3;
-    return 0;
-}
 bool video_decodes(const std::string& mime) {
     const auto& mimes = vd::supported_mimes();
     return std::find(mimes.begin(), mimes.end(), mime) != mimes.end();
@@ -446,7 +439,7 @@ void reset_buffers(Codec* c) {
 }
 
 Codec* create_decoder(const std::string& mime) {
-    const int audio = audio_format_of(mime);
+    const int audio = vd::audio_format_of(mime);  // the host's one list, MediaCodecList's too
     if (!audio && !(mime.rfind("video/", 0) == 0 && video_decodes(mime))) {
         log_once("AMediaCodec: no decoder for", mime);
         return nullptr;
