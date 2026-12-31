@@ -2794,6 +2794,7 @@ jobs:
           path: |
             sweep/report.md
             sweep/report.json
+            sweep/drew.txt
             sweep/logs/
             sweep/frames/
 

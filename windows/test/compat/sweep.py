@@ -6,7 +6,7 @@ blocks them, ranked by how many apps each problem affects.
              [--jdk <dir>] [--apps apps.txt] [--apks <cache dir>]
              [--frames 60] [--timeout 180] [--launcher wine] [--only pkg,...]
              [--shard I/N] [--only-from smoke.txt] [--require-drew]
-    sweep.py --merge <report dir>... --out <report dir>
+    sweep.py --merge <report dir>... --out <report dir> [--baseline drew.txt]
     sweep.py --check-budget smoke_budget.txt --out <report dir>
 
 --shard I/N runs only every Nth app starting at the Ith (1-based), so N
@@ -48,6 +48,26 @@ dir>/budget.txt gets the file with a line added for each such app, twice its
 seconds (rounded up) and 1.3 times its private bytes (rounded up to 10 MB), to
 copy over the budget file once the numbers are accepted. A budget is raised by
 hand, in the change that needs the room, as footprint_check.py's are.
+
+--merge also compares with a baseline (--baseline, drew.txt beside this file:
+the packages that drew in the last sweep that was accepted): the report names
+the apps that no longer drew and the ones that newly did, and <report
+dir>/drew.txt is the list as this sweep has it, to copy over the baseline when
+the sweep is accepted. With no baseline, or an empty one, only the list is
+written. It fails nothing: the sweep's machines draw a slow start or not by a
+few hundred ms.
+
+It then collects, per app, the host natives that were called while still
+stubbed, the exceptions Java logged, a HotSpot crash file if there was one,
+and for the app's own native code the system functions it called that the
+shim does not have yet and the libraries that could not be loaded, and writes
+report.json and report.md with the problems sorted by the number of apps they
+appear in. That ranking is what decides what to fix next:
+a fix to the framework or the host helps every app the problem shows up in.
+
+Paths given to the runtime are made Windows paths with `winepath -w` when
+--launcher is wine. MACAPK_JVM_OPTS from the environment is passed through
+(run_app_wine.sh explains the one Wine needs).
 """
 
 import argparse
@@ -332,7 +352,31 @@ def rank(results, key):
     return counter, sample
 
 
-def write_report(results, out):
+def read_baseline(path):
+    """The packages of a drew.txt, or None when there is no such file or it names none (no baseline yet)."""
+    if not path or not os.path.exists(path):
+        return None
+    return read_list(path) or None
+
+
+def baseline_sections(results, baseline):
+    """The report's lines on what changed since the baseline."""
+    status = {r["package"]: r["status"] for r in results}
+    drew = {p for p, s in status.items() if s == "drew"}
+    lost = sorted(p for p in baseline if p in status and p not in drew)
+    not_run = sorted(p for p in baseline if p not in status)
+    gained = sorted(drew - baseline)
+    lines = ["", f"## No longer drew ({len(lost)}), against the baseline's {len(baseline)} apps", ""]
+    lines += [f"- {p} ({status[p]})" for p in lost] or ["None."]
+    if not_run:
+        # A shard that did not report, or an app taken out of apps.txt: not a regression, and not a pass.
+        lines += ["", f"In the baseline and not run ({len(not_run)}): " + ", ".join(not_run)]
+    lines += ["", f"## Newly drew ({len(gained)})", ""]
+    lines += [f"- {p}" for p in gained] or ["None."]
+    return lines
+
+
+def write_report(results, out, baseline=None):
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
     by_status = collections.Counter(r["status"] for r in results)
@@ -362,6 +406,8 @@ def write_report(results, out):
         lines += ["", f"Memory: peak working set {peaks[0]}-{peaks[-1]} MB per app, median "
                       f"{peaks[len(peaks) // 2]} MB (the runtime's own process; the working set at the first "
                       "frame where no peak was sampled)."]
+    if baseline:
+        lines += baseline_sections(results, baseline)
     stubs, _ = rank(results, "stubbed_natives")
     lines += ["", "## Stubbed natives, by number of apps that called them", "",
               "| Apps | Native |", "|---|---|"]
@@ -387,7 +433,7 @@ def write_report(results, out):
     return "\n".join(lines)
 
 
-def merge(parts, out):
+def merge(parts, out, baseline_path):
     results = []
     for part in parts:
         path = os.path.join(part, "report.json")
@@ -399,7 +445,12 @@ def merge(parts, out):
             src = os.path.join(part, sub)
             if os.path.isdir(src):
                 shutil.copytree(src, os.path.join(out, sub), dirs_exist_ok=True)
-    print(write_report(results, out))
+    print(write_report(results, out, read_baseline(baseline_path)))
+    with open(os.path.join(out, "drew.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"# The packages that drew in a compatibility sweep of {len(results)} apps (sweep.py --merge): the\n"
+                "# baseline the next sweep's report is compared with, \"No longer drew\" and \"Newly drew\".\n"
+                "# Copy a sweep's drew.txt here when the sweep is accepted.\n")
+        f.writelines(p + "\n" for p in sorted(r["package"] for r in results if r["status"] == "drew"))
     return 0
 
 
@@ -489,6 +540,8 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--shard", default="1/1", help="I/N: every Nth app from the Ith (1-based)")
     ap.add_argument("--merge", nargs="+", metavar="DIR", help="join these report directories into --out")
+    ap.add_argument("--baseline", default=os.path.join(HERE, "drew.txt"), metavar="FILE",
+                    help="with --merge: the packages that drew in the last accepted sweep (default: drew.txt)")
     ap.add_argument("--check-budget", metavar="FILE",
                     help="compare --out's report.json with this budget file (smoke_budget.txt); exit 1 when over")
     ap.add_argument("--only-from", metavar="FILE", help="run only the packages this file lists (smoke.txt)")
@@ -499,7 +552,7 @@ def main():
     out = os.path.abspath(args.out)
     if args.merge:
         os.makedirs(out, exist_ok=True)
-        return merge(args.merge, out)
+        return merge(args.merge, out, args.baseline)
     if args.check_budget:
         return check_budget(args.check_budget, out)
     if not args.runtime:
