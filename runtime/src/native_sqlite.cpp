@@ -178,36 +178,31 @@ static bool is_wal_journal_pragma(const std::string& low) {
     return i >= low.size();
 }
 
-// The journal mode every connection is opened with, and the mode a WAL
-// request is answered with.
+// The journal mode every read-write connection to a file is opened with, and
+// the mode a WAL request is answered with.
 //
-// DEFAULT = "delete", which is what AOSP itself defaulted to before API 28.
-// This is a real divergence from a modern device: AOSP's SQLiteConnection
-// honors whatever the app/Room configured (usually WAL), and WAL is the mode
-// whose defining property is that readers do not block a concurrent writer.
-// We give that up process-wide because WAL's mmap'd `-shm` wal-index was
-// empirically implicated in Java-heap corruption inside this process (a wild
-// klass pointer -> SIGSEGV in unrelated code) when a database is used
-// concurrently with heavy main-thread work. That mechanism has never been
-// root-caused, so the coercion stays until it is.
+// "truncate" is AOSP 14's: SQLiteConnection.setJournalFromConfiguration sets
+// SQLiteDatabaseConfiguration.resolveJournalMode(), which for a database that
+// did not ask for WAL is SQLiteGlobal.getDefaultJournalMode(), the platform
+// resource config_db_default_journal_mode = TRUNCATE (frameworks/base/core/
+// res/res/values/config.xml). It was "delete", AOSP's before API 28, with an
+// environment variable to choose another; `PRAGMA journal_mode` answered
+// "delete" where a device answers "truncate", and a commit deleted the
+// `-journal` file where a device leaves it empty.
 //
-// MACAPK_SQLITE_JOURNAL_MODE is a GLOBAL knob, not a per-APK one: it does not
-// know or care which app is running. It exists so the WAL question can be
-// A/B'd without a rebuild (the coercion previously had no opt-out at all).
-// The value is whitelist-checked because it is concatenated into SQL.
+// Where this still differs from a device: AOSP honors a WAL request
+// (enableWriteAheadLogging, OpenParams.setJournalMode, Room's `PRAGMA
+// journal_mode=WAL`), and WAL is the mode in which readers do not block a
+// writer. Here a WAL request gets the default mode instead. Upstream found
+// WAL's mmap'd `-shm` wal-index implicated in Java-heap corruption inside the
+// process (a wild klass pointer -> SIGSEGV in unrelated code) when a database
+// is used concurrently with heavy main-thread work, on macOS; that has never
+// been root-caused there nor looked for on Windows, where the wal-index is a
+// file mapping of SQLite's Windows VFS, and the framework's SQLiteDatabase has
+// one connection per database, not the pool of readers WAL is for. The
+// coercion stays until WAL has been run under Windows.
 static const std::string& configured_journal_mode() {
-    static const std::string mode = []() -> std::string {
-        const char* e = std::getenv("MACAPK_SQLITE_JOURNAL_MODE");
-        if (!e || !*e) return std::string("delete");
-        const std::string v = lower_ascii(e);
-        if (v == "delete" || v == "truncate" || v == "persist"
-                || v == "memory" || v == "wal" || v == "off") {
-            return v;
-        }
-        std::fprintf(stderr, "[I] NativeSqlite: ignoring MACAPK_SQLITE_JOURNAL_MODE=\"%s\""
-                             " (not a SQLite journal mode); using delete\n", e);
-        return std::string("delete");
-    }();
+    static const std::string mode = "truncate";
     return mode;
 }
 
@@ -524,24 +519,39 @@ Java_com_macapk_loader_NativeSqlite_nativeOpen(JNIEnv* env, jclass,
     // 2.5s for the lock. General: every DB app with concurrent access benefits;
     // no behavioural divergence from a device (this is the device's own value).
     sqlite3_busy_timeout(db, 2500);
-    // Cap memory for the page cache so Room's WorkDatabase doesn't
-    // grow without bound on a server-class workload. 2MB suffices
-    // for WorkManager / F-Droid / standard small-app schemas.
     // AOSP registers these from nativeOpen before the connection is handed out,
     // so every statement compiled on it can name them.
     register_android_sqlite(db);
-    sqlite3_exec(db, "PRAGMA cache_size=-2048", nullptr, nullptr, nullptr);
-    // Journal mode: DELETE by default, NOT WAL. WAL maintains an mmap'd `-shm`
-    // shared-memory index; in this process (alongside the JVM heap + ANGLE +
-    // Cocoa) that mmap path corrupts the Java heap when a DB is accessed
-    // concurrently with heavy main-thread work -- empirically the Calculator,
-    // whose history DB (Expressions.db) is opened while the toolbar/history UI
-    // inflates, crashed ~100% with WAL (a wild klass pointer 0x4_000000xx -> a
-    // SIGSEGV in an unrelated MaterialButton.<init>) vs the ~baseline rate with
-    // DELETE. See configured_journal_mode() for the full rationale, what this
-    // costs relative to AOSP, and the MACAPK_SQLITE_JOURNAL_MODE override.
-    const std::string open_jm = "PRAGMA journal_mode=" + configured_journal_mode();
-    sqlite3_exec(db, open_jm.c_str(), nullptr, nullptr, nullptr);
+    // No `PRAGMA cache_size` here: AOSP sets none, so a device answers SQLite's
+    // default (-2000, 2 MB), which is what the -2048 this used to set was for.
+    //
+    // What AOSP 14's SQLiteConnection.open() sets on a connection after
+    // nativeOpen, with the values of its platform resources (frameworks/base/
+    // core/res/res/values/config.xml, read through SQLiteGlobal):
+    //   setJournalFromConfiguration   journal_mode       db_default_journal_mode = TRUNCATE
+    //   setSyncModeFromConfiguration  synchronous        db_default_sync_mode = FULL
+    //   setJournalSizeLimit           journal_size_limit db_journal_size_limit = 524288
+    //   setAutoCheckpointInterval     wal_autocheckpoint db_wal_autocheckpoint = 100
+    // and it sets none of them on a read-only connection (SQLite would have to
+    // write the file's header or take its lock) nor the journal's three on an
+    // in-memory database, whose journal is in memory whatever is asked.
+    // `synchronous` is not written here because FULL is what SQLite opens a
+    // connection with (SQLITE_DEFAULT_SYNCHRONOUS 2, which this build does not
+    // change), so `PRAGMA synchronous` already answers a device's 2; on Windows
+    // FULL is a FlushFileBuffers of the journal and of the database at each
+    // commit, as it is an fsync on a device. Memory-mapped I/O stays off
+    // (SQLITE_DEFAULT_MMAP_SIZE 0), as in Android's build of SQLite.
+    //
+    // The journal mode is never WAL here: see configured_journal_mode() for why
+    // and for what that costs against a device.
+    const bool read_only = (static_cast<int>(flags) & SQLITE_OPEN_READONLY) != 0;
+    const bool in_memory = lower_ascii(path) == ":memory:";  // isInMemoryDb()
+    if (!read_only && !in_memory) {
+        const std::string open_jm = "PRAGMA journal_mode=" + configured_journal_mode();
+        sqlite3_exec(db, open_jm.c_str(), nullptr, nullptr, nullptr);
+        sqlite3_exec(db, "PRAGMA journal_size_limit=524288", nullptr, nullptr, nullptr);
+        sqlite3_exec(db, "PRAGMA wal_autocheckpoint=100", nullptr, nullptr, nullptr);
+    }
     // NO unconditional "PRAGMA foreign_keys=ON" here. AOSP leaves foreign-key
     // ENFORCEMENT OFF at open and exposes SQLiteDatabase.setForeignKeyConstraints
     // Enabled(boolean) for an app that wants it (SQLiteDatabase.java:893 on our
@@ -578,9 +588,8 @@ Java_com_macapk_loader_NativeSqlite_nativeExec(JNIEnv* env, jclass,
                                                   jlong db, jstring sql_j) {
     if (!db) return SQLITE_MISUSE;
     std::string sql = j2s(env, sql_j);
-    // Neutralize an app/Room request to switch the connection to WAL -- WAL's
-    // mmap'd -shm corrupts the Java heap in-process (see nativeOpen /
-    // configured_journal_mode). ONLY an actual `PRAGMA journal_mode = WAL`
+    // An app's or Room's request to switch the connection to WAL is answered
+    // with the default mode (see configured_journal_mode). ONLY an actual `PRAGMA journal_mode = WAL`
     // statement is answered with the configured mode; SQL that merely mentions
     // the words is executed verbatim (the previous substring test replaced the
     // caller's whole statement, which was silent data loss).
