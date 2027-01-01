@@ -20,6 +20,8 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - **The mouse pointer** takes the shape the app gives it.
 - **Bluetooth headsets** connected to Windows are seen by apps.
 - **An on-screen keyboard** for an app that needs one, turned on in its App details.
+- **Dark mode**: apps follow Windows' dark or light mode for apps, also while they run.
+- **Sound in more videos**: Vorbis sound plays in apps that decode video themselves.
 - **Smoother movement**: apps draw at your monitor's refresh rate, and screens and dialogs open and close with Android's animations.
 
 ### Stability
@@ -27,6 +29,10 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - Apps start faster.
 - An app opened maximized starts at its full size.
 - **Remove**, with "Also remove accounts and data", deletes all of the app's data.
+- **Remove** with data deletes only that app's folders, never another app's whose name starts the same.
+- **Clear storage** keeps special access you gave the app, such as All files access, and neither it nor Clear cache follows a link out of the app's folders.
+- An app's `.apk` files opened together install only when one developer signed them all.
+- After updating from 1.1, an app's device-protected storage starts empty once; most apps keep nothing there.
 - Finished downloads and interrupted installs no longer take up disk space.
 
 <div dir="rtl">
@@ -49,6 +55,8 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - **סמן העכבר** מקבל את הצורה שהאפליקציה קובעת.
 - **אוזניות Bluetooth** שמחוברות ל-Windows מזוהות באפליקציות.
 - **מקלדת על המסך** לאפליקציה שצריכה אותה. מפעילים אותה בפרטי האפליקציה.
+- **מצב כהה**: אפליקציות עוקבות אחרי המצב הכהה או הבהיר של Windows לאפליקציות, גם בזמן שהן פועלות.
+- **קול בעוד סרטונים**: קול בפורמט Vorbis מתנגן באפליקציות שמפענחות וידאו בעצמן.
 - **תנועה חלקה יותר**: אפליקציות מציירות בקצב הרענון של המסך, ומסכים וחלונות דו-שיח נפתחים ונסגרים עם האנימציות של אנדרואיד.
 
 ### יציבות
@@ -56,6 +64,10 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - **אפליקציות נפתחות מהר יותר**.
 - **אפליקציה שנפתחת מוגדלת** עולה מיד בגודל המלא.
 - **הסרת אפליקציה** עם "להסיר גם חשבונות ונתונים" מוחקת את כל הנתונים שלה.
+- **הסרת אפליקציה** עם הנתונים מוחקת רק את התיקיות שלה, ולא של אפליקציה אחרת ששמה מתחיל אותו דבר.
+- **ניקוי אחסון** משאיר גישה מיוחדת שנתתם לאפליקציה, למשל גישה לכל הקבצים, והוא וניקוי המטמון לא יוצאים דרך קישור אל מחוץ לתיקיות של האפליקציה.
+- **קובצי `.apk` של אפליקציה** שנפתחים יחד מותקנים רק כשמפתח אחד חתם על כולם.
+- **אחרי עדכון מגרסה 1.1** האחסון המוגן-מכשיר של אפליקציה מתחיל ריק פעם אחת; רוב האפליקציות לא שומרות בו דבר.
 - **הורדות שהסתיימו והתקנות שנקטעו** כבר לא תופסות מקום בדיסק.
 
 </div>

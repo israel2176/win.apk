@@ -53,7 +53,9 @@ in the log: a split on its own ("Full install must include a base package"),
 a base that requires its splits without them, such as a Play app's
 `base.apk` without its `config.arm64_v8a` part
 (`INSTALL_FAILED_MISSING_SPLIT`), and parts of another app or another
-version. The app's install from before is then left as it was.
+version. Loose files whose parts are not all signed by the same developer are
+not installed either (**App not installed.**, naming the part). The app's
+install from before is then left as it was.
 
 Any of these starts an install:
 
@@ -321,10 +323,13 @@ In an app:
 | An input method (Chinese, Japanese, Korean, handwriting, dictation, the emoji panel) | Text. The text being composed shows in the field itself, as on a phone; the input method can also reread and change text already typed (reconversion, corrections), and it is told what the field is for (a number, a phone number, an e-mail address, a web address, a search). In a password field no input method composes: what you type goes in as typed. A field that is not a text field the app draws itself shows it in a small window of Windows' until it is final |
 | Touch a text field on a PC with a touchscreen | Windows' touch keyboard opens, where a phone would open its keyboard (with digits for a number field, the @ key for an e-mail address, as Windows lays it out for its own fields), and closes when the app closes its keyboard or the field goes. Windows decides as for its own programs: with a keyboard attached it may not open (Settings > Time & language > Typing > Touch keyboard) |
 | An app's **On-screen keyboard** on (its details page) | A keyboard at the bottom of the app's window when it asks for one, and the app's screen made shorter for it, as on a phone: digits for a number field, English and (with Hebrew among Windows' languages) Hebrew letters for the rest. Back or ▾ closes it. Your own keyboard types as before |
-| **Escape**, **Alt+Left**, the mouse's back button | Android's Back |
+| **Escape** | Android's Escape key. An app that does nothing with it gets Back, as on a phone with a keyboard: the screen goes back, a dialog closes |
+| **Alt+Left**, the mouse's back button, a keyboard's Back key | Android's Back |
+| A controller's buttons in an app that reads none | As on a phone: **B** goes back, **A** presses what has the focus |
+| Switch to another program (Alt+Tab, a click elsewhere) | The app's window loses the focus, as when a phone's notification shade is pulled over it: the app keeps running (it is not paused), a game may pause itself, and keys held down are released. Coming back gives the focus back |
 | **Ctrl+Shift+F12** | A snapshot of the display for a problem report: the app's picture as it drew it and the window as you see it, in the logs folder (`snapshot-<app>-<time>-frame.png` and `-window.png`), with a line in the app's log giving its density and the scale it is shown at. A short sound says it is saved |
 | Close the window | The app quits as an Android app leaves the screen: the window goes at once, the app is paused, stopped and destroyed (so it saves what it saves on a phone), and then it ends. An app that does not answer is ended after two seconds |
-| Minimize the window | The app goes to the background (paused and stopped), and comes back when you restore the window |
+| Minimize the window | The app goes to the background (paused and stopped, and told to free what only its screens need), and comes back when you restore the window. A screen the app marked as not kept (`noHistory`) is closed when left, as on a phone |
 | Resize or snap the window | A display of the new size; the app lays itself out again |
 | Maximize the window | The phone turned on its side, as large as the screen: the app lays itself out for landscape. An app that only works upright stays upright, as tall as the screen |
 
@@ -414,7 +419,7 @@ when the dialog opens. Esc or the window's ✕ closes a dialog without an answer
 | Shortcut | **Desktop shortcut**: adds or removes the app's desktop shortcut. The Start menu one is always there |
 | Performance | Only for an app with only ARM code: **Optimizing for this PC…** while its translation runs in the background (with the parts done so far), and **This app has only ARM code** when a library is too large to translate whole, so an x86_64 build of the app, if one exists, runs faster. See [ARM apps](arm-apps.md) |
 | Troubleshooting | **Log** (View the app's recent logs): **Show log** opens the log window on the app's last run (or its install, before the first run). **Report a problem** (sends the app's details and errors to the project, no GitHub account needed, or opens GitHub's form): for a problem met inside the app; see [Reporting a problem](troubleshooting.md#reporting-a-problem). With **Debug mode** on in Settings, **Threads** opens the [Threads window](#debug-mode-the-threads-window) on this app |
-| Storage | **The app's file** (**The app's files** for one that came as a bundle: its `.apk` and splits): its size, and **Show** opens Explorer on it. **Run files**: what Win.apk prepared to run the app, its folder under `apps\`, and **Open**. **User data**: **Clear storage…** asks, then stops the app and deletes everything it saved; the app opens as if it was just installed and asks for its permissions again. **Cache**: **Clear cache** deletes its temporary files (a file a running app has open stays). Both are as on a phone |
+| Storage | **The app's file** (**The app's files** for one that came as a bundle: its `.apk` and splits): its size, and **Show** opens Explorer on it. **Run files**: what Win.apk prepared to run the app, its folder under `apps\`, and **Open**. **User data**: **Clear storage…** asks, then stops the app and deletes everything it saved; the app opens as if it was just installed and asks for its permissions again (special access you gave it, such as All files access, stays; the InfoBar says so if the permissions could not be reset). **Cache**: **Clear cache** deletes its temporary files (a file a running app has open stays). Both are as on a phone. The sizes are measured after the page opens and say **Calculating…** until then. A folder that is a junction or a link to somewhere else is neither counted nor emptied |
 | Manage | **Stop** (while it runs) and **Remove** |
 
 Each action has one place: the details page, plus the right-click menu for
@@ -430,7 +435,7 @@ its own. Each setting takes effect the next time an app opens unless noted.
 
 | Section | Setting | What it does |
 |---|---|---|
-| Appearance | **Theme** | Follow Windows (the default), Light or Dark. Applies at once |
+| Appearance | **Theme** | The library's: Follow Windows (the default), Light or Dark. Applies at once. Apps have a phone's dark theme when Windows' mode for apps is dark (Windows Settings > Personalization > Colors > Choose your mode), and follow a change while they run: an app with a dark theme of its own switches to it |
 | Appearance | **Language** | Follow Windows (the default), Hebrew (עברית) or English. Applies at once; see [Hebrew and right-to-left](#hebrew-and-right-to-left) |
 | Apps | **App window size** | The size apps open at, in dp (density-independent pixels, as on a phone). **Auto** is 360 × 800 dp. Presets range from 320 × 480 to a 10-inch tablet. An app whose window you resized opens at its saved size |
 | Apps | **Default orientation** | Portrait or landscape, for every app that has no choice of its own. The default is portrait, the shape of a phone, which is what apps are laid out for. Apps that require an orientation always open in it; an app's details page changes it for that app |
@@ -764,7 +769,11 @@ on (the default), the library checks about once a day when it opens and every
 hour while it stays open, once a day has passed since the last check. The
 check downloads only GitHub's list of releases and sends nothing about you or
 your apps (the request names itself `Win.apk-updater`). Versions are compared
-by their numbers: `v1.1.0-rc1` is newer than 1.0.0.
+by their numbers: `v1.1.0-rc1` is newer than 1.0.0. A check that fails says
+why: GitHub could not be reached (with Windows' error number: check the
+internet connection), GitHub answered with a status (403 or 429 usually means
+too many requests from your network: try again in an hour), or its answer
+could not be read.
 
 When a newer version is out, the InfoBar says so with **What's new**, which
 opens Settings at Updates: the new version's row with **Update**, and its
@@ -949,7 +958,8 @@ nothing is started in the apps: no agent, no pipe.
   where it left off, unless you tick **Also remove accounts and data saved by the app**:
   then its data folders (`android\data\data\<package>` and `android\data\user_de\0\<package>`) and its folders in
   shared storage (`Android\data` and `Android\obb`) go too, as uninstalling
-  does on a phone. Your own files in your Windows folders are never touched.
+  does on a phone: the app's own folders only, never another app's whose name
+  starts the same. Your own files in your Windows folders are never touched.
 - **Settings > Troubleshooting > Clear library** uninstalls every app of the
   library and removes its shortcuts (app data is kept). An app whose files are
   in use (it is still running and could not be closed) is left whole, and the

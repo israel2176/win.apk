@@ -53,6 +53,19 @@ at the same place, report it with the log.
 **The install failed.** The install window says why in a sentence; **Show log**
 opens the install log and **Copy details** copies what a report needs.
 
+**"App not installed." when opening several `.apk` files together.** One of
+the parts is not signed by the same developer as the others (the message names
+it), or its signature could not be verified, so none is installed, as Android
+refuses such a set. Download the app's files again from one place, or install
+its bundle (`.apkm`, `.xapk`, `.apks`).
+
+**"Couldn't check for updates".** The message in Settings > Updates says which
+kind: GitHub could not be reached (with Windows' error number: check the
+internet connection or a proxy), GitHub answered with a status (403 or 429
+usually means too many requests from your network, which GitHub counts per
+address: try again in an hour), or its answer could not be read (try again
+later).
+
 **The app is slow.** If it has only ARM64 code, it runs on the JIT until its
 translation is ready; on a busy PC a large app's first translation can take an
 hour or more. Leave the PC alone for a while, or install an x86_64 build.
@@ -66,12 +79,12 @@ get (an effect, a MIDI player), and report it with the log.
 **A video does not play, or plays silent.** Windows decodes the video: H.264
 with AAC always; HEVC only with Microsoft's codec pack from the Microsoft Store.
 In apps that decode for themselves (ExoPlayer and others), VP8, VP9 and AV1
-video and Opus sound play without any codec pack, on decoders built into
+video and Opus and Vorbis sound play without any codec pack, on decoders built into
 Win.apk; they are slower than the codec packs, so a 1080p VP9 or AV1 video can
 stutter on a slow PC (the log says `decoding with libvpx VP9` or `dav1d AV1`).
 A video played by `MediaPlayer` or `VideoView` still needs the codec packs for
-VP9 and AV1, and does not play from a WebM file. A stream whose audio is Vorbis
-or FLAC plays silent in an ExoPlayer app. An app's native code (`AMediaCodec`)
+VP9 and AV1, and does not play from a WebM file. A stream whose audio is FLAC
+plays silent in an ExoPlayer app. An app's native code (`AMediaCodec`)
 gets the same decoders and the same H.264 and AAC encoders; a native recorder
 that draws its pictures on an encoder's input surface finds none and says the
 format is not supported.
@@ -161,6 +174,9 @@ before it is `run-<app>.1.log`). The most useful lines:
 | `Exception` | An error the app reported; it may have handled it |
 | `Win.apk.InputTimeout: ANR:` | The app did not take the input it was given for five seconds; the launcher asked **Wiz isn't responding**, and the next line says the answer (`Close app` or `Wait`) |
 | `[win.apk] crash:` and `crash dump:` | The app's native code crashed. A minidump was written next to the log (`crash-<app>-<time>.dmp`): attach it too |
+| `[win.apk] open: an app may not reach the permission store (appops); the path names nothing to it` | The app named a file in the folder where Win.apk keeps the permissions you granted. It is told there is no such file; once per run |
+| `[pairip-gate] recovered access violation in libpairipcore @<address> -> null` | An app protected by Google Play's pairip crashed inside its own protection library and Win.apk let the call return nothing instead of ending the app; what the app does next may still fail |
+| `[win.apk] guest FORTIFY: %n not allowed on Android` | The app's native code used `%n` in a `printf` format, which Android refuses too: the app ends, as on a phone |
 | `[win.apk] guest called abort(); abort message: <text>` | The app's native code ended the app on purpose, and the text says why (what Android shows as "Abort message" in a crash report): `terminating due to uncaught exception of type ...` is a C++ error nothing caught. A `crash dump:` line follows |
 | `[win.apk] arm64 AOT: off for this app` | An ARM-only app crashed twice with its translation, so it runs on the JIT ([details](arm-apps.md#if-an-arm-app-crashes)) |
 | `[win.apk] arm64: a guest library's mprotect would make ... host code` | An ARM library tried to patch or hook Win.apk's own code, as libraries do to libc on a phone; Win.apk refuses it (the library is told `EACCES`). Most libraries carry on without their hook; if the app stops right after, report it with the log |
@@ -191,7 +207,8 @@ error lines (below) go to the project's report server, which opens a **public**
 issue on GitHub; **See what is sent** shows the text first. The same error, while
 its issue is open, joins that issue. Your address is not in the issue; the server
 keeps a scrambled form of it for the day, to limit how many reports one sender
-opens (five a day). Replies are on the issue's page, whose link you get.
+opens (five a day; the server also takes a hundred a day and twenty an hour
+from everyone, and the message says which limit was met). Replies are on the issue's page, whose link you get.
 
 **Open on GitHub** is for those with an account, who can then answer and attach
 files:
@@ -203,7 +220,10 @@ files:
   what failed: the Java exception and its causes, a native crash and its
   stack, how the run ended, and the log's last lines. Your Windows user name
   (in `C:\Users\<name>\` and on its own), e-mail addresses and phone numbers
-  are replaced first;
+  are replaced first, and so is what signs someone in: the values in a web
+  address's query, `Authorization` and `Cookie` header values, bearer and
+  Google tokens, JWTs, passwords and long values named as a key, a token or a
+  secret;
 - Explorer opens the logs folder with the app's log selected, and its newest
   crash dump when there is one, ready to drag into the form.
 

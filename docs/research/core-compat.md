@@ -602,8 +602,10 @@ folder and `expected-stdout.txt`; no native library, smali, second DEX or
 build script of their own), 411 of them, and sends each the way an app's code
 goes: `javac`, `d8` to DEX, the converter, then `java` over the staged
 framework, standard output against ART's. On Linux, about 7 minutes on six
-cores. An informational CI job on pull requests, with `pass.txt` beside the
-script as the list a change must not shorten.
+cores. A CI job on pull requests and every night, with `pass.txt` beside the
+script as the list a change must not shorten: how many pass is informational,
+but a test of `pass.txt` that no longer passes fails the job and "CI result"
+(a timeout only warns).
 
 Run as the runtime runs an app's code (no bytecode verification, the serial
 collector, the argument ART's own runner gives every test), measured
@@ -665,9 +667,10 @@ one process per suite, marks a test that ends the process as CRASH and one
 that does not end as TIMEOUT, and runs the rest of its suite again; a test
 that fails runs once more in a process of its own, as on a device. Death
 tests are left out: they need `fork`, which the shim does not have (#117).
-Two informational CI jobs on pull requests: the program built on Ubuntu, run
+Two CI jobs on pull requests and every night: the program built on Ubuntu, run
 on Windows; `pass.txt` beside the script is the list a change must not
-shorten. The tests are compiled with `-fno-builtin`, as AOSP compiles them:
+shorten, and a test of it that no longer passes fails the job and "CI result"
+(`TIMEOUT` and `NOTRUN` only warn). The tests are compiled with `-fno-builtin`, as AOSP compiles them:
 without it the compiler answers `creal`, `copysignl` or `aligned_alloc(...) ==
 nullptr` itself and the shim's function is never called.
 
@@ -734,7 +737,7 @@ themselves. By Bionic's suite:
 | `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `brk`; `pathconf`, `sysconf(_SC_ARG_MAX)` (since fixed) |
 | Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
-| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (since done, #391) |
+| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (since done, #391; `getrlimit(RLIMIT_SIGPENDING)` still answers unlimited, while the queue has the kernel's limit) |
 | `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |
 | `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (since Bionic's own, below; two are left: `fork`, a parent process's clock) |
 | `stdlib` | 22 | pseudo-terminals, `system`, `realpath` (below) |
@@ -792,7 +795,9 @@ in place of its instrumentation. `run.sh` runs it and compares each test with
 - A system library opened by any path that ended in its name, so
   `/system/lib64/libicuuc.so`, which no phone has since Android 10, opened,
   and a library an app ships under a system library's name was not loaded from
-  its own path.
+  its own path. (Since: once the app has loaded its own, a `DT_NEEDED` entry of
+  that name is the app's library too; the walk asks the loaded libraries first,
+  as `dlopen` does.)
 - `libnativehelper.so` (public since Android 12) was not found:
   `JNI_GetCreatedJavaVMs` and `AFileDescriptor_*`.
 

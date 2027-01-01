@@ -291,7 +291,10 @@ time (`LazyDexSource`, as the app's own DEX): ART reads a DEX in place, and a
 protector writes the method bodies it extracted back into its buffers after
 handing them over. `DexFile` has ART's `mCookie` (a `long[]` naming the
 `DexFile`), `getClassNameList(cookie)` and `defineClassNative`, which native
-code reaches by name. `windows/test/java/InMemoryDexElementsTest.java`.
+code reaches by name. `windows/test/java/InMemoryDexElementsTest.java`, which
+also loads through the `InMemoryDexClassLoader` itself (its jar unlinked and
+still read, held open by the loader), makes an interface call across loaders
+and checks that a cookie goes with its `DexFile`.
 
 A `DexFile` made from buffers also copies them when it is made, as ART's
 `openInMemoryDexFiles` does. A buffer that is gone or holds another DEX by the
