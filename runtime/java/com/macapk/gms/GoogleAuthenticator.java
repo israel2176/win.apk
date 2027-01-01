@@ -180,6 +180,40 @@ public final class GoogleAuthenticator {
         return b;
     }
 
+    /**
+     * As {@link #getAuthTokenBundle}, for the account's owner side answering an app
+     * (the system broker's AccountManagerService): the token is the one Google gives
+     * that app, {package, certificate SHA-1} as GmsTokenService reads them, and is kept
+     * under the app's own package. It is the token service's rule (TX_PEEK, then
+     * TX_SCOPED for an app), so an app gets the same answer with Google services on
+     * or off, and never a token minted for Win.apk's own client or the Play Store.
+     */
+    public static Bundle getAuthTokenBundleForApp(Account account, String authTokenType, String[] app)
+            throws AuthenticatorException {
+        if (!handles(account)) {
+            throw new AuthenticatorException("no authenticator for account type "
+                    + (account == null ? "null" : account.type));
+        }
+        if (authTokenType == null || authTokenType.isEmpty()) {
+            throw new AuthenticatorException("no auth token type requested");
+        }
+        if (app == null || app[0] == null || !GmsStore.hasAccount(account.name)) {
+            throw new AuthenticatorException("no token for an unknown app or account");
+        }
+        String token = GmsStore.authToken(account.name, GmsTokenService.storageKey(app, authTokenType));
+        if (token == null) token = GmsTokenService.scopedForApp(app, account.name, authTokenType);
+        if (token == null) {
+            throw new AuthenticatorException("could not obtain a token for "
+                    + authTokenType + " on " + redact(account.name) + " for " + app[0]
+                    + ": " + GoogleAuthClient.lastError());
+        }
+        Bundle b = new Bundle();
+        b.putString(android.accounts.AccountManager.KEY_ACCOUNT_NAME, account.name);
+        b.putString(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, ACCOUNT_TYPE);
+        b.putString(android.accounts.AccountManager.KEY_AUTHTOKEN, token);
+        return b;
+    }
+
     /** Our own services call this rather than going through AccountManager, so
      *  a licence check does not depend on the guest having an account object. */
     public static String tokenForScope(String scope) {

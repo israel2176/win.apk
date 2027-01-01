@@ -22,7 +22,8 @@
 //                minted for another package are refused; a scoped token is asked under the
 //                caller's own certificate and a licence about its own package; a cached token's row is under the
 //                caller's package and a signed-in account, however the request splits its name.
-//   broker       AccountStore.sealedAt moves the broker's plain accounts table into its sealed file.
+//   broker       AccountStore.sealedAt moves the broker's plain accounts table into its sealed file;
+//                its getAuthToken for an app answers the app's own row and no token of the account's.
 //   sources      no app-side code reads the master token or the token files, and none declares its
 //                process the account's owner: the host says that (a scan of the tree).
 package com.macapk.gms;
@@ -336,6 +337,39 @@ public final class GmsTokensTest {
         check("which is sealed", !text(sealed).contains("TEST-MASTER-FIRST"));
         store.add(B, "com.google", "aas_et/TEST-MASTER-SECOND", null);
         check("a new row is sealed too", !text(sealed).contains("TEST-MASTER-SECOND"));
+
+        // Its getAuthToken for an app (AccountsService.runSession) is the token service's rule in
+        // the owner's own process: the app's row, else a token minted for the app's certificate,
+        // and never the account's own token. No request is made: the app has no certificate.
+        android.accounts.Account account = new android.accounts.Account(A, GoogleAuthenticator.ACCOUNT_TYPE);
+        check("the account's own token is cached", TOKEN_X.equals(GmsStore.authToken(A, SCOPE_X)));
+        String why = "";
+        try {
+            GoogleAuthenticator.getAuthTokenBundleForApp(account, SCOPE_X, new String[] { APP, null });
+        } catch (android.accounts.AuthenticatorException e) {
+            why = String.valueOf(e.getMessage());
+        }
+        check("the broker gives an app no token of the account's own", why.contains("does not verify"), why);
+        GmsStore.putAuthToken(A, "app:" + APP + ":" + SCOPE_X, "ya29.TEST-APP-ROW", 3600);
+        android.os.Bundle got =
+                GoogleAuthenticator.getAuthTokenBundleForApp(account, SCOPE_X, new String[] { APP, null });
+        check("it answers the app's own row", "ya29.TEST-APP-ROW".equals(got.getString("authtoken")));
+        why = "";
+        try {
+            GoogleAuthenticator.getAuthTokenBundleForApp(account, SCOPE_X, new String[] { OTHER_APP, null });
+        } catch (android.accounts.AuthenticatorException e) {
+            why = String.valueOf(e.getMessage());
+        }
+        check("and not to another app", why.contains("does not verify"), why);
+        why = "";
+        try {
+            GoogleAuthenticator.getAuthTokenBundleForApp(account, "app:" + APP + ":" + SCOPE_X,
+                    new String[] { OTHER_APP, null });
+        } catch (SecurityException e) {
+            why = String.valueOf(e.getMessage());
+        }
+        check("nor by the first app's key", why.contains("another app's cached token"), why);
+        GmsStore.invalidateAuthToken(A, "app:" + APP + ":" + SCOPE_X);
         GmsStore.ownerForTest(false);
     }
 

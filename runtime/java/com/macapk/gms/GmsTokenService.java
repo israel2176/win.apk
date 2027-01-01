@@ -122,7 +122,7 @@ public class GmsTokenService extends Binder {
     /** PackageInfo.signatures[0] as AOSP reports it (PackageInfoUtils, GET_SIGNATURES): the
      *  oldest certificate of a rotation lineage, else the signer. Its SHA-1, as Google's
      *  client_sig wants it. */
-    static String certSha1(com.macapk.loader.ApkVerification.Result r) {
+    public static String certSha1(com.macapk.loader.ApkVerification.Result r) {
         if (r == null || !r.verified || r.signers.isEmpty()) return null;
         byte[] der = r.past != null && !r.past.isEmpty() ? r.past.get(0) : r.signers.get(0);
         try {
@@ -180,8 +180,11 @@ public class GmsTokenService extends Binder {
      * Where Win.apk differs: a device answers a scope the user has not granted yet with
      * Play services' consent screen (KEY_INTENT); Win.apk has that screen only in its
      * Sign in with Google flow, so here the answer is no token, with the reason.
+     *
+     * The system broker's AccountManagerService answers an app the same way
+     * (GoogleAuthenticator.getAuthTokenBundleForApp), in its own process.
      */
-    private static String scopedForApp(String[] who, String account, String scope) {
+    static String scopedForApp(String[] who, String account, String scope) {
         if (account == null || scope == null) return null;
         if (who[1] == null) {
             GoogleAuthClient.setLastError(who[0] + "'s signature does not verify: Google has no certificate"
