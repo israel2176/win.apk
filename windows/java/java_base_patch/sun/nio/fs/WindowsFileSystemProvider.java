@@ -4,7 +4,10 @@
  * Android's file attributes: the "posix" and "unix" views and PosixFileAttributes
  * (WinApkPosixFileAttributeView), the "owner" view over the posix one, a create's
  * posix:permissions taken (without owner-write: the read-only attribute), and a
- * read-only file deleted as unlink(2) deletes it.
+ * read-only file deleted as unlink(2) deletes it. And a file an app's process may
+ * not change (the permission store, jdk.internal.util.WinApkPaths.refused) is not
+ * opened for writing, made, copied onto, moved, linked to or deleted: each call
+ * throws AccessDeniedException, as for EACCES on a device (refuseChange).
  */
 /*
  * Copyright (c) 2008, 2023, Oracle and/or its affiliates. All rights reserved.
@@ -115,6 +118,8 @@ class WindowsFileSystemProvider
         if (!(path instanceof WindowsPath))
             throw new ProviderMismatchException();
         WindowsPath file = (WindowsPath)path;
+        if (changes(options))
+            refuseChange(file);
 
         boolean readOnly = createsReadOnly(file, options, attrs);
         WindowsSecurityDescriptor sd =
@@ -149,6 +154,8 @@ class WindowsFileSystemProvider
         if (!(path instanceof WindowsPath))
             throw new ProviderMismatchException();
         WindowsPath file = (WindowsPath)path;
+        if (changes(options))
+            refuseChange(file);
         ThreadPool pool = (executor == null) ? null : ThreadPool.wrap(executor, 0);
         boolean readOnly = createsReadOnly(file, options, attrs);
         WindowsSecurityDescriptor sd =
@@ -248,6 +255,8 @@ class WindowsFileSystemProvider
          throws IOException
     {
         WindowsPath file = WindowsPath.toWindowsPath(obj);
+        if (changes(options))
+            refuseChange(file);
         boolean readOnly = createsReadOnly(file, options, attrs);
         WindowsSecurityDescriptor sd =
             WindowsSecurityDescriptor.fromAttribute(WinApkPosixFileAttributeView.withoutMode(attrs));
@@ -266,6 +275,33 @@ class WindowsFileSystemProvider
         } finally {
             sd.release();
         }
+    }
+
+    /**
+     * Win.apk: EACCES for a file an app's process may not change. The path is the one
+     * Windows is given (an Android path's host file, a relative path in full).
+     */
+    private static void refuseChange(WindowsPath file) throws AccessDeniedException {
+        String path;
+        try {
+            path = file.getPathForWin32Calls();
+        } catch (WindowsException x) {
+            path = file.toString();
+        }
+        if (jdk.internal.util.WinApkPaths.refused(path))
+            throw new AccessDeniedException(file.getPathForExceptionMessage());
+    }
+
+    /** Win.apk: whether an open with these options can change the file, or remove it. */
+    private static boolean changes(Set<? extends OpenOption> options) {
+        for (OpenOption option : options) {
+            if (option == StandardOpenOption.WRITE || option == StandardOpenOption.APPEND
+                || option == StandardOpenOption.CREATE || option == StandardOpenOption.CREATE_NEW
+                || option == StandardOpenOption.TRUNCATE_EXISTING
+                || option == StandardOpenOption.DELETE_ON_CLOSE)
+                return true;
+        }
+        return false;
     }
 
     /**
@@ -288,6 +324,7 @@ class WindowsFileSystemProvider
     boolean implDelete(Path obj, boolean failIfNotExists) throws IOException {
         WindowsPath file = WindowsPath.toWindowsPath(obj);
         file.checkDelete();
+        refuseChange(file);
 
         WindowsFileAttributes attrs = null;
         try {
@@ -331,6 +368,7 @@ class WindowsFileSystemProvider
         throws IOException
     {
         WindowsPath to = WindowsPath.toWindowsPath(target);
+        refuseChange(to);
         // Win.apk: a read-only file replaced as rename(2) and unlink(2) replace one.
         boolean wasReadOnly = WinApkPosixFileAttributeView.replacingReadOnly(to, options);
         try {
@@ -347,6 +385,8 @@ class WindowsFileSystemProvider
         throws IOException
     {
         WindowsPath to = WindowsPath.toWindowsPath(target);
+        refuseChange(WindowsPath.toWindowsPath(source));
+        refuseChange(to);
         // Win.apk: a read-only file replaced as rename(2) replaces one.
         boolean wasReadOnly = WinApkPosixFileAttributeView.replacingReadOnly(to, options);
         try {
@@ -577,6 +617,7 @@ class WindowsFileSystemProvider
     {
         WindowsPath dir = WindowsPath.toWindowsPath(obj);
         dir.checkWrite();
+        refuseChange(dir);
         // Win.apk: a directory's mode is checked and not kept (WinApkPosixFileAttributeView).
         WinApkPosixFileAttributeView.initialMode(attrs);
         WindowsSecurityDescriptor sd =
@@ -651,6 +692,10 @@ class WindowsFileSystemProvider
         } else {
             resolvedTarget = link.resolve(target);
         }
+        // Win.apk: no link in the store, and none that leads into it: what is opened through
+        // a link has the link's name, which says nothing of where it leads.
+        refuseChange(link);
+        refuseChange(resolvedTarget);
         int flags = 0;
         try {
             WindowsFileAttributes wattrs = WindowsFileAttributes.get(resolvedTarget, false);
@@ -687,6 +732,10 @@ class WindowsFileSystemProvider
             link.checkWrite();
             existing.checkWrite();
         }
+
+        // Win.apk: a second name of a file of the store would write it under that name.
+        refuseChange(link);
+        refuseChange(existing);
 
         // create hard link
         try {

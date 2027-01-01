@@ -273,8 +273,20 @@ std::wstring long_name(const std::wstring& dir) {
 //
 // Its limit, as upstream states its own: this is the wall for native code and for
 // Android paths. The runtime's own Java reads the store in the same process by its host
-// path, so java.io refuses only a write there (java_io_open.cpp), and java.nio and
-// File.delete on a host path do not come this way at all.
+// path, so by a host path Java is refused only what changes it: java.io's write opens
+// (java_io_open.cpp), and File's and java.nio's calls that make, write, move, link or
+// delete a file (the java.base overlay, jdk.internal.util.WinApkPaths.refused). What that
+// leaves to an app's Java: a read of the store, java.io's private natives called by
+// reflection (java.io is opened to the class path), and a Windows program it starts.
+//
+// Only this folder. The others beside the android root that an app should not write are
+// not refused here, each for a reason of its own: gms (gms_state.properties and the
+// platform certificate), staging (PackageInstaller's sessions), run (the run lock, through
+// the shim's open) and another package's data directory (the in-process providers) are
+// written by the runtime's own Java in the app's process, which no path tells from the
+// app's; system_ce is not, but its 8.3 name is not its name (SYSTEM~1), and the data
+// directory is itself handed out by its short name, so no test of a path's text ends
+// there cheaply as may_name does for "appops", whose short name is its own.
 
 // `path` in full: relative to the working directory no more, ".." folded.
 std::wstring full_path(const std::wstring& path) {

@@ -71,6 +71,25 @@ public final class WinApkPaths {
         }
     }
 
+    /**
+     * Whether the file `p` names (a host path or an Android one, relative to the working
+     * directory too) is one an app's process may not change: the permission store, the data
+     * folder's appops, by any spelling (paths.cpp, in_permission_store, the table's rule).
+     * java.io's opens are refused by the host (java_io_open.cpp); this is for every other
+     * call of java.io.File and java.nio that makes, writes, moves, links or deletes a file,
+     * which answer as a device answers for a file of another uid's: EACCES. The runtime's own
+     * Java reads the store in the same process, so a read is not refused. False in a process
+     * that runs no app, and in a JVM without winapk-runtime's table.
+     */
+    public static boolean refused(String p) {
+        if (p == null || !enabled()) return false;
+        try {
+            return refused0(p);
+        } catch (UnsatisfiedLinkError unbound) {
+            return false;
+        }
+    }
+
     // Whether Windows refuses `c` in a file name wherever it stands (NUL is never a name's).
     private static boolean forbidden(int c) {
         return (c < 0x20 && c != 0) || "<>:\"|?*".indexOf(c) >= 0;
@@ -175,4 +194,5 @@ public final class WinApkPaths {
     }
 
     private static native String host0(String p);
+    private static native boolean refused0(String p);
 }

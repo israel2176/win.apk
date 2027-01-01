@@ -80,6 +80,14 @@ jstring JNICALL winapk_host_path(JNIEnv* env, jclass, jstring path) {
     return env->NewString(reinterpret_cast<const jchar*>(h.c_str()), static_cast<jsize>(h.size()));
 }
 
+// jdk.internal.util.WinApkPaths.refused0(String): whether the file a path names is one an app's
+// process may not change (the permission store, paths.cpp). java.io's opens ask below; File's
+// and java.nio's calls that make, change, move or delete a file ask through this, so that the
+// store is no more writable by Files.write or File.delete than by a FileOutputStream.
+jboolean JNICALL winapk_refused(JNIEnv* env, jclass, jstring path) {
+    return path && winapk::refused_to_app(host_of(wide(env, path))) ? JNI_TRUE : JNI_FALSE;
+}
+
 // The JDK's pathToNTPath: a path near the Win32 limit is opened by the long-path
 // (\\?\) form of its full path; a shorter one as given.
 std::wstring win32_path(const std::wstring& p) {
@@ -154,7 +162,8 @@ void open_file(JNIEnv* env, jobject self, jfieldID fd_field, jstring path, DWORD
     // The permission store by its host path: the runtime's own Java reads it in an app's process
     // (SpecialAccessStore), and only the launcher writes it. A write from here is the app's, and
     // is refused as a device refuses a file of another uid's (EACCES). By an Android path the
-    // store is not there at all (paths.cpp), for a read as well.
+    // store is not there at all (paths.cpp), for a read as well. File's and java.nio's own
+    // calls are refused the same way in the java.base overlay (winapk_refused).
     if (((access & GENERIC_WRITE) || (flags & FILE_FLAG_DELETE_ON_CLOSE)) && winapk::refused_to_app(host)) {
         throw_not_found(env, p, ERROR_ACCESS_DENIED);
         return;
@@ -393,8 +402,11 @@ constexpr DWORD kFileRenameFlagIgnoreReadOnly = 0x40;  // FILE_RENAME_FLAG_IGNOR
 
 jint JNICALL rename_replace(JNIEnv* env, jclass, jstring from, jstring to) {
     if (!from || !to) return ERROR_INVALID_PARAMETER;
-    const std::wstring src = win32_path(host_of(wide(env, from)));
+    const std::wstring source = host_of(wide(env, from));
     std::wstring dst = host_of(wide(env, to));
+    // Neither out of the permission store nor into it (open_file): rename(2)'s EACCES.
+    if (winapk::refused_to_app(source) || winapk::refused_to_app(dst)) return ERROR_ACCESS_DENIED;
+    const std::wstring src = win32_path(source);
     const DWORD n = GetFullPathNameW(dst.c_str(), 0, nullptr, nullptr);
     if (n == 0) return GetLastError();
     std::wstring full(n, L'\0');
@@ -459,6 +471,10 @@ bool java_io_open_init(JNIEnv* env) {
         JNINativeMethod m{const_cast<char*>("host0"), const_cast<char*>("(Ljava/lang/String;)Ljava/lang/String;"),
                           reinterpret_cast<void*>(&winapk_host_path)};
         if (env->RegisterNatives(paths, &m, 1) != JNI_OK) env->ExceptionClear();
+        // On its own: an overlay without it keeps its Android paths.
+        JNINativeMethod r{const_cast<char*>("refused0"), const_cast<char*>("(Ljava/lang/String;)Z"),
+                          reinterpret_cast<void*>(&winapk_refused)};
+        if (env->RegisterNatives(paths, &r, 1) != JNI_OK) env->ExceptionClear();
     } else {
         env->ExceptionClear();
     }
