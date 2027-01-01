@@ -6,7 +6,8 @@ blocks them, ranked by how many apps each problem affects.
              [--jdk <dir>] [--apps apps.txt] [--apks <cache dir>]
              [--frames 60] [--timeout 180] [--launcher wine] [--only pkg,...]
              [--shard I/N] [--only-from smoke.txt] [--require-drew]
-    sweep.py --merge <report dir>... --out <report dir> [--baseline drew.txt]
+             [--screens SECONDS] [--backlog-top 25]
+    sweep.py --merge <report dir>... --out <report dir> [--baseline drew.txt] [--backlog-top 25]
     sweep.py --check-budget smoke_budget.txt --out <report dir>
 
 --shard I/N runs only every Nth app starting at the Ith (1-based), so N
@@ -65,6 +66,24 @@ report.json and report.md with the problems sorted by the number of apps they
 appear in. That ranking is what decides what to fix next:
 a fix to the framework or the host helps every app the problem shows up in.
 
+A run ends at the app's first screen, so what only a later screen reaches is
+never seen. --screens SECONDS goes on, for an app that drew: each other
+activity its manifest exports (one another app may start; screens_crawl.py
+reads the manifest) is started headless in the app's data directory as the
+first run left it, through MACAPK_LAUNCH_ACTIVITY as `am start -n` would, for
+--frames frames, until SECONDS have passed for the app. A bundle's manifest is
+not read: its screens are skipped. Each screen's log is
+logs/<package>.screens/<n>-<class>.log and its status (drew, blank, no-frame,
+crashed, or finished: it closed itself and nothing took its place) is in the
+app's "screens" in report.json; what they reached is in the backlog, not in
+the tables of the first screen.
+
+The report ends with the backlog (backlog.py): the stubs reached, the crash
+signatures and what the framework said it does not implement, read from all
+the logs together and ranked by the number of apps, the first --backlog-top of
+each list; backlog.json has every row. A merged report's backlog is over every
+shard's logs.
+
 Paths given to the runtime are made Windows paths with `winepath -w` when
 --launcher is wine. MACAPK_JVM_OPTS from the environment is passed through
 (run_app_wine.sh explains the one Wine needs).
@@ -72,6 +91,7 @@ Paths given to the runtime are made Windows paths with `winepath -w` when
 
 import argparse
 import collections
+import glob
 import json
 import os
 import re
@@ -81,9 +101,12 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import backlog  # noqa: E402
 
 STUB_RE = re.compile(r"native not implemented on Windows yet, returning 0: (\S+)")
 # "[W] Win.apk.ActivityHost: onCreate threw java.lang.Foo: msg -- continuing"
@@ -101,6 +124,8 @@ GUEST_MISSING_RE = re.compile(
 GUEST_LOAD_RE = re.compile(r"\[win\.apk\] cannot load (\S+?\.so): (?:cannot load \"[^\"]*\": )?(.*)$")
 # The time run_app puts in front of each log line.
 STAMP_RE = re.compile(r"^ *\d+\.\d{3} ", re.M)
+# Boot's line when the last activity of the task finished (screens_crawl.py's TASK_EMPTY).
+TASK_EMPTY = "task is empty (last activity finished)"
 
 
 def read_list(path):
@@ -234,11 +259,22 @@ class MemoryWatch:
             self._k32.CloseHandle(self._ctypes.c_void_p(self._h))
 
 
-def run_app(pkg, apk, args, out, frames=None):
+def run_app(pkg, apk, args, out, frames=None, screen=None, timeout=None):
+    """One headless run. screen is (n, activity class) for a run past the first (--screens): that
+    activity is the one started, in the data directory the first run left, with a log of its own."""
     log_path = os.path.join(out, "logs", f"{pkg}.log")
     frame_path = os.path.join(out, "frames", f"{pkg}.bmp")
     data_dir = os.path.join(out, "data", pkg)
-    shutil.rmtree(data_dir, ignore_errors=True)
+    if screen:
+        log_path = os.path.join(out, "logs", f"{pkg}.screens", f"{screen[0]:02d}-{screen[1].rsplit('.', 1)[-1]}.log")
+        frame_path = os.path.join(out, "data", f"{pkg}.screen.bmp")  # only looked at: frames/ keeps the first screen's
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        # The task the run before left (apps\<name>\task-state.parcel) would come back under this
+        # activity: each screen is the root of its own task, so one that closes itself empties it.
+        for kept in glob.glob(os.path.join(data_dir, "apps", "*", "task-state.parcel")):
+            os.remove(kept)
+    else:
+        shutil.rmtree(data_dir, ignore_errors=True)
     os.makedirs(data_dir, exist_ok=True)
     exe = os.path.join(args.runtime, "bin", "winapk-runtime.exe")
     cmd = ([args.launcher] if args.launcher else []) + [
@@ -253,7 +289,12 @@ def run_app(pkg, apk, args, out, frames=None):
     env["WINAPK_HEADLESS_EXIT_AFTER_FRAMES"] = str(frames or args.frames)
     env["WINAPK_HEADLESS_FRAME"] = win_path(frame_path, args.launcher)
     env.setdefault("WINEDEBUG", "-all")
+    if screen: env["MACAPK_LAUNCH_ACTIVITY"] = screen[1]
     start = time.time()
+    # A screen that closed itself, or whose main thread died, has nothing more to show: the reader
+    # sets when to stop waiting for its frames (screens_crawl.py's rule).
+    done_at = [None]
+    task_empty, fatal = [False], [False]
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
 
@@ -263,23 +304,34 @@ def run_app(pkg, apk, args, out, frames=None):
         def copy():
             try:
                 for raw in proc.stdout:
-                    log.write(f"{time.time() - start:8.3f} " + raw.decode("utf-8", "replace"))
+                    line = raw.decode("utf-8", "replace")
+                    log.write(f"{time.time() - start:8.3f} " + line)
                     log.flush()
+                    if screen and TASK_EMPTY in line:
+                        task_empty[0] = True
+                        done_at[0] = time.time() + 3
+                    elif screen and "FATAL EXCEPTION: main" in line and done_at[0] is None:
+                        fatal[0] = True
+                        done_at[0] = time.time() + 8  # long enough for the trace
             except (OSError, ValueError):
                 pass  # the log was closed under a pipe something else still held
 
         reader = threading.Thread(target=copy, daemon=True)
         reader.start()
         memory = MemoryWatch(proc.pid)
-        try:
-            code = proc.wait(timeout=args.timeout)
-            timed_out = False
-        except subprocess.TimeoutExpired:
-            memory.stop()  # before the kill: a killed process's counters are gone
-            proc.kill()
-            proc.wait()
-            code = None
-            timed_out = True
+        code, timed_out = None, False
+        while True:
+            try:
+                code = proc.wait(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                now = time.time()
+                if now - start > (timeout or args.timeout) or (done_at[0] is not None and now > done_at[0]):
+                    memory.stop()  # before the kill: a killed process's counters are gone
+                    proc.kill()
+                    proc.wait()
+                    timed_out = True
+                    break
         memory.stop()
         # A process the runtime started may still hold the pipe; never wait on it.
         reader.join(timeout=10)
@@ -290,7 +342,41 @@ def run_app(pkg, apk, args, out, frames=None):
     text = STAMP_RE.sub("", open(log_path, encoding="utf-8", errors="replace").read())
     r = analyze(pkg, text, code, timed_out, seconds, frame_path, out)
     r["peak_working_set_mb"], r["peak_private_mb"] = memory.peak_ws, memory.peak_private
+    if screen:
+        if r["status"] == "no-frame" and (task_empty[0] or fatal[0]):
+            r["status"] = "finished" if task_empty[0] else "crashed"  # stopped here, not at the timeout
+        for path in (frame_path, frame_path + ".part"):  # .part: a frame being written when the run was stopped
+            if os.path.exists(path):
+                os.remove(path)
     return r
+
+
+def exported_activities(apk):
+    """The activities of the APK another app may start, the launcher activity left out (the first
+    run was it); none for a file whose manifest is not at its root (a bundle) or cannot be read."""
+    import screens_crawl  # here: it imports this module
+    try:
+        _, activities = screens_crawl.apk_activities(apk)
+    except Exception:
+        return []
+    return [a["class"] for a in activities if a["exported"] and a["enabled"] is not False and not a["launcher"]]
+
+
+def run_screens(pkg, apk, args, out, budget, run=run_app):
+    """--screens: each exported activity as a run of its own until `budget` seconds have passed; a
+    screen's run gets the time that is left, at most --timeout. What report.json keeps of each."""
+    screens = []
+    start = time.time()
+    for n, activity in enumerate(exported_activities(apk), 1):
+        left = budget - (time.time() - start)
+        if left < 5:
+            print(f"[sweep] {pkg}: {budget} s of screens used, {activity} and what follows not started", flush=True)
+            break
+        r = run(pkg, apk, args, out, screen=(n, activity), timeout=min(args.timeout, left))
+        print(f"[sweep] {pkg} screen {n} {activity}: {r['status']} in {r['seconds']} s", flush=True)
+        screens.append({"activity": activity, **{k: r[k] for k in (
+            "status", "exit_code", "seconds", "jvm_crash", "stubbed_natives", "guest_missing", "exceptions")}})
+    return screens
 
 
 def analyze(pkg, text, code, timed_out, seconds, frame_path, out):
@@ -376,7 +462,7 @@ def baseline_sections(results, baseline):
     return lines
 
 
-def write_report(results, out, baseline=None):
+def write_report(results, out, baseline=None, top=25):
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
     by_status = collections.Counter(r["status"] for r in results)
@@ -400,6 +486,12 @@ def write_report(results, out, baseline=None):
                      f"{mb(r.get('first_frame_working_set_mb'))} | {mb(r.get('first_frame_private_mb'))} | "
                      f"{mb(r.get('peak_working_set_mb'))} | {mb(r.get('peak_private_mb'))} | "
                      f"{len(r['stubbed_natives'])} | {len(r['exceptions'])} |")
+    screens = collections.Counter(s["status"] for r in results for s in r.get("screens", ()))
+    if screens:
+        lines += ["", f"Screens past the first (--screens): {sum(screens.values())} started in "
+                      f"{sum(1 for r in results if r.get('screens'))} apps: "
+                      + ", ".join(f"{n} {status}" for status, n in screens.most_common())
+                      + ". Their logs are logs/<package>.screens/; what they reached is in the backlog."]
     peaks = [r.get("peak_working_set_mb") or r.get("first_frame_working_set_mb") for r in results]
     peaks = sorted(p for p in peaks if p)
     if peaks:
@@ -428,12 +520,19 @@ def write_report(results, out, baseline=None):
         pkg, msg = sample[name]
         detail = f"{pkg}: {msg}" if msg else pkg
         lines.append(f"| {n} | `{name}` | {detail.replace('|', '/')} |")
+    # Last, and over the logs rather than the results: it also reads what the runs' own analysis
+    # does not keep (the calls counted at exit, where a crash was).
+    try:
+        lines += ["", backlog.write(out, top)]
+    except Exception as e:  # the tables above are the report; a log the backlog cannot read must not cost them
+        traceback.print_exc()
+        lines += ["", f"## Backlog\n\nNot made: {type(e).__name__}: {e}"]
     with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return "\n".join(lines)
 
 
-def merge(parts, out, baseline_path):
+def merge(parts, out, baseline_path, top=25):
     results = []
     for part in parts:
         path = os.path.join(part, "report.json")
@@ -445,7 +544,7 @@ def merge(parts, out, baseline_path):
             src = os.path.join(part, sub)
             if os.path.isdir(src):
                 shutil.copytree(src, os.path.join(out, sub), dirs_exist_ok=True)
-    print(write_report(results, out, read_baseline(baseline_path)))
+    print(write_report(results, out, read_baseline(baseline_path), top))
     with open(os.path.join(out, "drew.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write(f"# The packages that drew in a compatibility sweep of {len(results)} apps (sweep.py --merge): the\n"
                 "# baseline the next sweep's report is compared with, \"No longer drew\" and \"Newly drew\".\n"
@@ -545,6 +644,10 @@ def main():
     ap.add_argument("--check-budget", metavar="FILE",
                     help="compare --out's report.json with this budget file (smoke_budget.txt); exit 1 when over")
     ap.add_argument("--only-from", metavar="FILE", help="run only the packages this file lists (smoke.txt)")
+    ap.add_argument("--screens", type=int, default=0, metavar="SECONDS",
+                    help="for an app that drew, start each other exported activity too, for at most SECONDS per app")
+    ap.add_argument("--backlog-top", type=int, default=25, metavar="N",
+                    help="rows of each list of the backlog the report ends with (backlog.py)")
     ap.add_argument("--require-drew", action="store_true",
                     help="exit 1 when an app does not draw, after one more try")
     args = ap.parse_args()
@@ -552,7 +655,7 @@ def main():
     out = os.path.abspath(args.out)
     if args.merge:
         os.makedirs(out, exist_ok=True)
-        return merge(args.merge, out, args.baseline)
+        return merge(args.merge, out, args.baseline, args.backlog_top)
     if args.check_budget:
         return check_budget(args.check_budget, out)
     if not args.runtime:
@@ -595,9 +698,11 @@ def main():
             shutil.rmtree(os.path.join(out, "data", pkg), ignore_errors=True)
             r = run_app(pkg, apk, args, out, frames=3 * args.frames)
             print(f"[sweep] {pkg}: {r['status']} in {r['seconds']} s", flush=True)
+        if args.screens > 0 and r["status"] == "drew":
+            r["screens"] = run_screens(pkg, apk, args, out, args.screens)
         results.append(r)
         shutil.rmtree(os.path.join(out, "data", pkg), ignore_errors=True)
-    print(write_report(results, out))
+    print(write_report(results, out, top=args.backlog_top))
     if args.require_drew:
         failed = [f"{r['package']} ({r['status']})" for r in results if r["status"] != "drew"]
         missing = len(apps[index - 1::count]) - len(results)
