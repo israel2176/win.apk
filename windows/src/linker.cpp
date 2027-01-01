@@ -563,6 +563,13 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     if (flags & kRtldGlobal) root->global = true;
     if (flags & kRtldNoDelete) root->nodelete = true;
     root->ref_count = 1;  // the dependencies are held by root's DT_NEEDED alone
+    // Only now, when nothing can fail the load any more: a tree that was dropped loaded nothing.
+    if (config_.stubbed_imports) {
+        for (const auto& l : fresh) {
+            const std::vector<StubbedImport>& imports = l->image->stubbed_imports();
+            if (!imports.empty()) config_.stubbed_imports(file_name_of(l->file), imports);
+        }
+    }
     for (auto& l : fresh) {
         debug_map_add(l.get());
         libs_.push_back(std::move(l));

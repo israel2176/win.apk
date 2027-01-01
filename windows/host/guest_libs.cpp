@@ -124,6 +124,34 @@ void* missing_object(const char* name) {
     return block;
 }
 
+// A library was loaded with imports nobody defines, bound to the two stand-ins
+// above. On Android its load would have failed ("cannot locate symbol"), so
+// the app is past a point it never reaches on a device: one line names the
+// imports, each with the system library its symbol version names when it has
+// one, whether or not the app ever calls them. Counted for the total at exit.
+void report_stubbed_imports(const std::string& library, const std::vector<winapk::StubbedImport>& imports) {
+    size_t variables = 0;
+    std::string list;
+    for (const winapk::StubbedImport& i : imports) {
+        if (i.object) ++variables;
+        if (!list.empty()) list += ", ";
+        list += i.name;
+        if (i.object && !i.from.empty()) {
+            list += " (variable, " + i.from + ")";
+        } else if (i.object) {
+            list += " (variable)";
+        } else if (!i.from.empty()) {
+            list += " (" + i.from + ")";
+        }
+    }
+    winapk::host::stub_imports_bound(imports.size() - variables, variables);
+    std::fprintf(stderr,
+                 "[win.apk] %s loaded with %zu imports not implemented on Windows yet, bound to a stub (Android "
+                 "would not load it): %s\n",
+                 library.c_str(), imports.size(), list.c_str());
+    std::fflush(stderr);
+}
+
 // A guest library is being unloaded (dlclose brought its last reference
 // down): the thunks HotSpot was handed for its functions and the stub-module
 // entry that named it must not outlive it. A library the JVM System.load()ed
@@ -618,6 +646,7 @@ bool guest_libs_init(JNIEnv* env, jvmtiEnv* jvmti) {
     config.host = resolve_system;
     config.load.unresolved = missing_stub;
     config.load.unresolved_object = missing_object;
+    config.stubbed_imports = report_stubbed_imports;
     g_linker = std::make_unique<winapk::GuestLinker>(config);
     g_linker->add_unload_hook(on_guest_unload, nullptr);
 

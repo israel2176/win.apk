@@ -8,6 +8,11 @@
 // a screen that stays empty, then comes with the list of what the app asked for
 // and did not get, in the log the user attaches to a report.
 //
+// The stubs a run never reaches are known too: a library's imports are bound
+// when it is loaded, and Bionic would not have loaded one with an import nobody
+// defines ("cannot locate symbol"). guest_libs.cpp logs each such library's
+// imports at its load and counts them here; the log ends with the run's total.
+//
 // Header only, so that both binders share one list without a new source file.
 
 #pragma once
@@ -38,10 +43,29 @@ inline std::vector<StubHit*> g_all;  // never freed: a stub may run until the pr
 constexpr size_t kMaxListed = 40;
 
 inline std::atomic<bool> g_printed{false};
+inline bool g_at_exit = false;  // under g_lock
+
+// Imports bound to a stub at load, and the libraries that had any. A library
+// unloaded and loaded again counts again: it was bound again.
+inline std::atomic<uint64_t> g_import_functions{0}, g_import_variables{0}, g_import_libraries{0};
+
+inline void print_imports() {
+    const uint64_t functions = g_import_functions.load(std::memory_order_relaxed);
+    const uint64_t variables = g_import_variables.load(std::memory_order_relaxed);
+    if (!functions && !variables) return;
+    std::fprintf(stderr,
+                 "[win.apk] imports not implemented on Windows yet, bound to a stub at load this run: %llu "
+                 "(%llu functions, %llu variables) in %llu libraries\n",
+                 static_cast<unsigned long long>(functions + variables), static_cast<unsigned long long>(functions),
+                 static_cast<unsigned long long>(variables),
+                 static_cast<unsigned long long>(g_import_libraries.load(std::memory_order_relaxed)));
+    std::fflush(stderr);
+}
 
 inline void print_summary() {
     // Once: from atexit, or from an exit path that skips it (TerminateProcess).
     if (g_printed.exchange(true)) return;
+    print_imports();
     std::vector<std::pair<uint64_t, const StubHit*>> hit;
     {
         std::lock_guard<std::mutex> hold(g_lock);
@@ -61,15 +85,21 @@ inline void print_summary() {
     std::fflush(stderr);
 }
 
+// The summary at the process's end, asked for once. Under g_lock.
+inline void summary_at_exit() {
+    // HotSpot ends the process through exit(), which runs this; a process
+    // killed outright has no summary, only the lines logged as it ran.
+    if (!g_at_exit) std::atexit(print_summary);
+    g_at_exit = true;
+}
+
 }  // namespace stub_hits_detail
 
 // A new stub's record, listed for the summary at exit. Thread safe.
 inline StubHit* stub_hit_register(std::string name, const char* kind) {
     auto* h = new StubHit{std::move(name), kind};
     std::lock_guard<std::mutex> hold(stub_hits_detail::g_lock);
-    // HotSpot ends the process through exit(), which runs this; a process
-    // killed outright has no summary, only the first-call lines.
-    if (stub_hits_detail::g_all.empty()) std::atexit(stub_hits_detail::print_summary);
+    stub_hits_detail::summary_at_exit();
     stub_hits_detail::g_all.push_back(h);
     return h;
 }
@@ -77,6 +107,16 @@ inline StubHit* stub_hit_register(std::string name, const char* kind) {
 // Counts one call. True on the first, when the caller logs it.
 inline bool stub_hit(StubHit* h) {
     return h->calls.fetch_add(1, std::memory_order_relaxed) == 0;
+}
+
+// Counts one loaded library's imports that were bound to a stub, for the total
+// at exit. Thread safe.
+inline void stub_imports_bound(size_t functions, size_t variables) {
+    stub_hits_detail::g_import_functions.fetch_add(functions, std::memory_order_relaxed);
+    stub_hits_detail::g_import_variables.fetch_add(variables, std::memory_order_relaxed);
+    stub_hits_detail::g_import_libraries.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> hold(stub_hits_detail::g_lock);
+    stub_hits_detail::summary_at_exit();
 }
 
 }  // namespace winapk::host

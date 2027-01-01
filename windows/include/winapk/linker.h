@@ -72,6 +72,10 @@ struct LinkerConfig {
     // return System V callable addresses (or data addresses).
     SymbolResolver host;
     LoadOptions load;
+    // Told of each library loaded with imports bound to `load`'s stand-ins (a library Bionic
+    // would not have loaded), once its whole tree is linked and before its constructors run:
+    // the library's file name and those imports. The runtime logs them.
+    std::function<void(const std::string& library, const std::vector<StubbedImport>& imports)> stubbed_imports;
 };
 
 // One loaded library, or a system library answered by the host. Its address is

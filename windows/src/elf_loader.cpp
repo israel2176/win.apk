@@ -36,6 +36,21 @@ uint64_t page_up(uint64_t v) { return (v + kPage - 1) & ~(kPage - 1); }
 constexpr Sxword kDtAndroidRelr = 0x6fffe000;
 constexpr Sxword kDtAndroidRelrSz = 0x6fffe001;
 
+// Symbol versions (DT_VERSYM, DT_VERNEED, DT_VERNEEDNUM), read only to name the library an
+// import was expected from.
+constexpr Sxword kDtVerSym = 0x6ffffff0;
+constexpr Sxword kDtVerNeed = 0x6ffffffe;
+constexpr Sxword kDtVerNeedNum = 0x6fffffff;
+struct Verneed {
+    Half vn_version, vn_cnt;
+    Word vn_file, vn_aux, vn_next;
+};
+struct Vernaux {
+    Word vna_hash;
+    Half vna_flags, vna_other;
+    Word vna_name, vna_next;
+};
+
 std::string hex(uint64_t v) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(v));
@@ -363,6 +378,34 @@ bool ElfImage::map_segments(const std::vector<uint8_t>& file, std::string* error
     return true;
 }
 
+// The library an undefined symbol's version belongs to (its Verneed's vn_file), "" when the
+// symbol has no version or the tables do not say. The NDK's system libraries version their
+// symbols (LIBC, LIBLOG, LIBMEDIANDK...), so this names the one the app was built against.
+std::string ElfImage::import_provider(uint32_t sym) const {
+    if (!versym_ || !verneed_ || !in_image(versym_ + uint64_t{sym} * sizeof(Half), sizeof(Half))) return {};
+    const Half version = at<const Half>(versym_)[sym] & 0x7fff;
+    if (version < 2) return {};  // VER_NDX_LOCAL, VER_NDX_GLOBAL: no version
+    uint64_t need = verneed_;
+    for (uint64_t n = 0; n < verneednum_ && in_image(need, sizeof(Verneed)); ++n) {
+        const Verneed* vn = at<const Verneed>(need);
+        uint64_t aux = need + vn->vn_aux;
+        for (Half a = 0; a < vn->vn_cnt && in_image(aux, sizeof(Vernaux)); ++a) {
+            const Vernaux* va = at<const Vernaux>(aux);
+            if ((va->vna_other & 0x7fff) == version) {
+                const char* strtab = at<const char>(strtab_);
+                return vn->vn_file < strsz_
+                           ? std::string(strtab + vn->vn_file, strnlen(strtab + vn->vn_file, strsz_ - vn->vn_file))
+                           : std::string();
+            }
+            if (!va->vna_next) break;
+            aux += va->vna_next;
+        }
+        if (!vn->vn_next) break;
+        need += vn->vn_next;
+    }
+    return {};
+}
+
 bool ElfImage::read_dynamic(std::string* error) {
     std::vector<uint64_t> needed_offsets;
     uint64_t soname_offset = UINT64_MAX;
@@ -401,6 +444,9 @@ bool ElfImage::read_dynamic(std::string* error) {
             case kDtInitArraySz: init_arraysz_ = v; break;
             case kDtFiniArray: fini_array_ = v; break;
             case kDtFiniArraySz: fini_arraysz_ = v; break;
+            case kDtVerSym: versym_ = v; break;
+            case kDtVerNeed: verneed_ = v; break;
+            case kDtVerNeedNum: verneednum_ = v; break;
             default: break;
         }
     }
@@ -489,6 +535,13 @@ bool ElfImage::apply_relocations(const SymbolResolver& resolve, const TlsSymbolR
             st_type(s.st_info) == kSttObject ? options_.unresolved_object : options_.unresolved;
         if (stand_in_for) {
             if (void* stand_in = stand_in_for(name)) {
+                // Bionic would have refused the library here; whoever loads it is told which
+                // imports it runs without (stubbed_imports).
+                const bool listed = std::any_of(stubbed_imports_.begin(), stubbed_imports_.end(),
+                                                [&](const StubbedImport& i) { return i.name == name; });
+                if (!listed) {
+                    stubbed_imports_.push_back({name, import_provider(idx), st_type(s.st_info) == kSttObject});
+                }
                 *out = reinterpret_cast<uint64_t>(stand_in);
                 return true;
             }
