@@ -91,6 +91,11 @@ src "$W/api-jdk" java/util/NoSuch.java <<'EOF'
 package java.util;
 public class NoSuch {}
 EOF
+# A package of a JDK module other than java.*: a class the JDK lacks there is no jar's to give.
+src "$W/api-jdk" javax/crypto/OnlyInJar.java <<'EOF'
+package javax.crypto;
+public class OnlyInJar {}
+EOF
 
 # --- the stage ----------------------------------------------------------------------------------
 # aosp-app.jar, first: Thing (abstract, so that viaInterface is found in its interface alone), and a
@@ -147,6 +152,10 @@ src "$W/later-jdk" java/util/NoSuch.java <<'EOF'
 package java.util;
 public class NoSuch {}
 EOF
+src "$W/later-jdk" javax/crypto/OnlyInJar.java <<'EOF'
+package javax.crypto;
+public class OnlyInJar {}
+EOF
 src "$W/patch" java/util/Patched.java <<'EOF'
 package java.util;
 public class Patched { public void here() {} }
@@ -182,6 +191,7 @@ C android/t/Absent
 C android/t/NotPublic !access
 C android/t/Orphan !loads android/t/Gone
 C java/util/NoSuch
+C javax/crypto/OnlyInJar
 F android/t/Thing.goneField:J
 F android/t/Thing.retyped:I
 M android/t/Shadowed.onlyInLaterJar()V

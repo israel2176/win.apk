@@ -11,8 +11,9 @@
 // <stage>/lib holds the jars the host gives an app's JVM (host/runtime_main.cpp, jvm_options), taken
 // in its order, first jar first, and the classes patched into the JDK (java_base_patch,
 // jdk_unsupported_patch), which with the JDK's own come before every jar, as the class loader asks
-// its parent first (a java.* class comes from there or from nowhere). The JDK is the one at --jdk (the
-// stage's jre), else the one running this.
+// its parent first (a class of java.* or of any other package a JDK module has, javax.crypto or
+// org.w3c.dom, comes from there or from nowhere). The JDK is the one at --jdk (the stage's jre), else
+// the one running this.
 //
 // The out file, one line each, sorted:
 //
@@ -156,6 +157,10 @@ public class ApiSurface {
                 Path p = jrt.getPath("/modules", m.getFileName().toString(), name + ".class");
                 if (Files.isRegularFile(p)) return Files.readAllBytes(p);
             }
+            // A package of a JDK module is that module's alone: the class loader sends the name there
+            // and never looks on the class path (BuiltinClassLoader.loadClassOrNull), so a jar's
+            // javax.crypto or org.w3c.dom class the JDK lacks is a NoClassDefFoundError all the same.
+            return null;
         }
         // No class loader defines a class of java.* from the class path ("Prohibited package name").
         if (name.startsWith("java/")) return null;
@@ -294,9 +299,15 @@ public class ApiSurface {
         }
         if (known == null) return;
         Set<String> list = new TreeSet<>();
-        for (String line : Files.readAllLines(Path.of(known), StandardCharsets.UTF_8)) {
-            line = line.strip();
-            if (!line.isEmpty() && !line.startsWith("#")) list.add(line);
+        try {
+            for (String line : Files.readAllLines(Path.of(known), StandardCharsets.UTF_8)) {
+                line = line.strip();
+                if (!line.isEmpty() && !line.startsWith("#")) list.add(line);
+            }
+        } catch (IOException e) {
+            // Not status 1, which says a member was lost.
+            System.err.println("[apicheck] " + e);
+            System.exit(2);
         }
         int fresh = 0, gone = 0;
         for (String m : missing) if (!list.contains(m)) { System.out.println("NEW " + m); fresh++; }

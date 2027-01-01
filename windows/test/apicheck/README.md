@@ -16,7 +16,9 @@ name its code may use, and on a device each one resolves. In Win.apk the class o
 whichever jar of the class path has it first (`lib/aosp-app.jar`, `aosp-views.jar`,
 `aosp-resources.jar`, `aosp-graphics.jar`, `android-framework.jar`, `macapk-loader.jar`, bcprov: the
 order of `host/runtime_main.cpp`'s `jvm_options`), after the JDK and the classes patched into it
-(`lib/java_base_patch`, `lib/jdk_unsupported_patch`). A member that class lacks is a
+(`lib/java_base_patch`, `lib/jdk_unsupported_patch`). A class of a package some JDK module has
+(`java.*`, and `javax.crypto`, `org.w3c.dom` and the like) is the JDK's or nobody's: the class loader
+never looks for it in a jar. A member that class lacks is a
 `NoSuchMethodError`, a `NoSuchFieldError` or a `NoClassDefFoundError` in the app, and only when its
 code gets there: a user finds it, not a build.
 
