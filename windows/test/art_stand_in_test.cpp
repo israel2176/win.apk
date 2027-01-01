@@ -156,8 +156,8 @@ void libc_stand_in_checks(winapk::GuestLinker* linker) {
 
 // What an app gets of the platform's libraries through the linker, the same whatever the app is: the public
 // ones open, ART's own file does not open by any name, and no handle an app can hold answers one of ART's
-// private symbols. Called once before the stand-in is loaded, when only
-// another app's run could have left its file, and once after.
+// private symbols. Called once before the stand-in is loaded, when only another app's run could have left its
+// file, and once after.
 void platform_library_checks(winapk::GuestLinker* linker) {
     std::string error;
     void* helper = linker->open("libnativehelper.so", winapk::GuestLinker::kRtldNow, &error);

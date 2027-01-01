@@ -396,9 +396,9 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     const std::string name = android_library_name(requested);
 
     if (inaccessible_platform_file(name)) {
-        // bionic's message. A device names the calling library in it, which is not known here, and the
-        // app's namespace, "clns-" and a number that counts the process's namespaces: 4 is a common one
-        // for an app's own class loader.
+        // bionic's message (load_library). A device names the calling library in it, which is not known
+        // here ("(unknown)" is bionic's own word for that), and the app's class loader namespace, "clns-"
+        // and a number that differs from process to process: here always the same one.
         *error = "library \"" + name + "\" needed or dlopened by \"(unknown)\" is not accessible for the " +
                  "namespace \"clns-4\"";
         return nullptr;
