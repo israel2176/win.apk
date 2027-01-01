@@ -88,6 +88,10 @@ class ScreensTest(unittest.TestCase):
             pkg, apk = "com.example", os.path.join(tmp, "app.apk")
             first = sweep.run_app(pkg, apk, args, out)
             self.assertEqual(first["status"], "drew")
+            # The task the first run left: no screen starts over it.
+            kept = os.path.join(out, "data", pkg, "apps", "app", "task-state.parcel")
+            os.makedirs(os.path.dirname(kept))
+            open(kept, "w").close()
             real = sweep.exported_activities
             try:
                 sweep.exported_activities = lambda apk: ["com.example.Settings", "com.example.Share",
@@ -103,6 +107,7 @@ class ScreensTest(unittest.TestCase):
                              [("com.example.Settings", "drew"), ("com.example.Share", "finished"),
                               ("com.example.Slow", "no-frame")])
             self.assertLess(took, 20)
+            self.assertFalse(os.path.exists(kept))
             self.assertEqual(screens[0]["stubbed_natives"], ["a.Settings.n()V"])
             # One data directory, left by the first run, for every screen.
             with open(os.path.join(out, "data", pkg, "runs.txt")) as f:

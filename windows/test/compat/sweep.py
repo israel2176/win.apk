@@ -70,6 +70,7 @@ Paths given to the runtime are made Windows paths with `winepath -w` when
 
 import argparse
 import collections
+import glob
 import json
 import os
 import re
@@ -79,6 +80,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -245,6 +247,10 @@ def run_app(pkg, apk, args, out, frames=None, screen=None, timeout=None):
         log_path = os.path.join(out, "logs", f"{pkg}.screens", f"{screen[0]:02d}-{screen[1].rsplit('.', 1)[-1]}.log")
         frame_path = os.path.join(out, "data", f"{pkg}.screen.bmp")  # only looked at: frames/ keeps the first screen's
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        # The task the run before left (apps\<name>\task-state.parcel) would come back under this
+        # activity: each screen is the root of its own task, so one that closes itself empties it.
+        for kept in glob.glob(os.path.join(data_dir, "apps", "*", "task-state.parcel")):
+            os.remove(kept)
     else:
         shutil.rmtree(data_dir, ignore_errors=True)
     os.makedirs(data_dir, exist_ok=True)
@@ -460,7 +466,11 @@ def write_report(results, out, top=25):
         lines.append(f"| {n} | `{name}` | {detail.replace('|', '/')} |")
     # Last, and over the logs rather than the results: it also reads what the runs' own analysis
     # does not keep (the calls counted at exit, where a crash was).
-    lines += ["", backlog.write(out, top)]
+    try:
+        lines += ["", backlog.write(out, top)]
+    except Exception as e:  # the tables above are the report; a log the backlog cannot read must not cost them
+        traceback.print_exc()
+        lines += ["", f"## Backlog\n\nNot made: {type(e).__name__}: {e}"]
     with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return "\n".join(lines)

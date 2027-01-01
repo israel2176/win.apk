@@ -24,7 +24,9 @@ DREW = """\
    0.512 [win.apk] native not implemented on Windows yet, returning 0: android.media.Foo.native_setup()V
    0.913 [win.apk] guest called a system function not implemented on Windows yet, returning 0: AMidi_open
    0.914 [win.apk] guest uses a system variable not implemented on Windows yet, bound to zeroed memory: __sF2
-   1.100 [win.apk] stubbed imports: libgame.so: AMidi_open, AMidi_close, ASensor_getName
+   1.100 [win.apk] stub-imports: library=libgame.so count=4 loaded with imports not implemented on Windows yet, \
+bound to a stub (Android would not load it): AMidi_open (libamidi.so), AMidi_close, ASensor_getName (libandroid.so), \
+__sF3 (variable, libc.so)
    2.000 [W] Win.apk.ActivityHost: onCreate threw java.lang.IllegalStateException: boom -- continuing
    2.000 java.lang.RuntimeException: Unable to start activity
    2.000 \tat android.app.ActivityThread.performLaunchActivity(ActivityThread.java:3645)
@@ -52,9 +54,9 @@ SCREEN = """\
 # Killed before its summary; a fault in its own library, then the same fault unhandled.
 CRASHED = """\
 [win.apk] native not implemented on Windows yet, returning 0: android.media.Foo.native_setup()V
-[win.apk] stubbed imports (2) of libengine.so:
-[win.apk]   ASensor_getName
-[win.apk]   AMidi_open
+[win.apk] stub-imports: library=libengine.so count=2 loaded with imports not implemented on Windows yet, \
+bound to a stub (Android would not load it): ASensor_getName, AMidi_open
+[win.apk] stub-imports: total=2 functions=2 variables=0 libraries=1
 [win.apk] first frame presented
 [win.apk] crash: access violation reading 0x18 at libengine.so+0x1f20 (Engine_tick+0x10) (rip 0x7ff612341f20, thread 42)
 [win.apk]   stack[+8]: libengine.so+0x2000
@@ -109,8 +111,10 @@ class BacklogTest(unittest.TestCase):
         # Called ranks over imported, however many import it.
         names = [r["name"] for r in self.backlog["stubs"]]
         self.assertLess(names.index("__sF2"), names.index("ASensor_getName"))
-        self.assertNotIn("libgame.so", rows)
-        self.assertNotIn("libengine.so", rows)
+        self.assertEqual((rows["__sF3"]["kind"], rows["__sF3"]["imported_by"]),
+                         ("system variable", ["com.example.one"]))
+        # The libraries and the run's total name no import.
+        self.assertEqual(len(rows), 6, rows.keys())
 
     def test_crashes(self):
         rows = {r["signature"]: r for r in self.backlog["crashes"]}

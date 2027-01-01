@@ -12,8 +12,9 @@ sweep.py --screens, <package>.screens/*.log -- and makes three lists:
     stubs            what the app reached that Windows has no implementation
                      of: the first-call lines ("not implemented on Windows
                      yet") and the counts of the summary a run prints at exit
-                     (host/stub_hits.h), and the names of "stubbed imports"
-                     lines, which a library was bound to without calling yet.
+                     (host/stub_hits.h), and the names of the "stub-imports:"
+                     line of a library's load (host/guest_libs.cpp), which it
+                     was bound to whether or not the app ever calls them.
                      Ranked by the apps that called a stub, then by the apps
                      that only import it, then by calls.
     crashes          one signature per way a run broke. Java: the innermost
@@ -52,11 +53,11 @@ GUEST_STUB_RE = re.compile(
     r"guest (?:called a system function|uses a system variable) not implemented on Windows yet, [^:]*: (\S+)")
 # host/stub_hits.h, at exit: "[win.apk]   12x native method <name>".
 SUMMARY_RE = re.compile(r"^\[win\.apk\]\s+(\d+)x (native method|system function) (\S+)")
-# "[win.apk] stubbed imports: libfoo.so: a, b, c", the names on the line or one per line after it
-# ("[win.apk]   <name>"), a count and the library wherever the line has them.
-IMPORTS_RE = re.compile(r"^\[win\.apk\] stubbed imports\b(.*)$")
-IMPORT_ITEM_RE = re.compile(r"^\[win\.apk\]\s{2,}(?:\d+x )?([A-Za-z_][\w$.@]*)$")
-IMPORT_NAME_RE = re.compile(r"^[A-Za-z_][\w$.@]*$")
+# host/guest_libs.cpp, at a library's load: "[win.apk] stub-imports: library=libfoo.so count=3 loaded with
+# imports not implemented on Windows yet, bound to a stub (Android would not load it): a, b (libc.so),
+# c (variable, liblog.so)". The run's "stub-imports: total=" line at exit (host/stub_hits.h) names none.
+IMPORTS_RE = re.compile(r"^\[win\.apk\] stub-imports: library=.*? count=\d+ [^:]*: (.*)$")
+IMPORT_ITEM_RE = re.compile(r"([^\s,()]+)(?: \(([^)]*)\))?(?:, |$)")
 
 # host/crash_report.cpp. "<lib>+0x<offset>" is where; "?" when no module holds the address.
 FAULT_RE = re.compile(r"^\[win\.apk\] crash: (?:unhandled )?([a-z][a-z -]*?)(?: \(0x[0-9a-f]+\))?"
@@ -79,7 +80,8 @@ VOLATILE = [(re.compile(r"0x[0-9a-fA-F]+"), "0x#"), (re.compile(r"@[0-9a-f]{5,8}
 
 def _crawl():
     # Not at import: screens_crawl imports sweep, which imports this.
-    sys.path.insert(0, HERE)
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
     import screens_crawl
     return screens_crawl
 
@@ -96,28 +98,19 @@ def _module(where):
 
 
 def extract(text):
-    """What one run's log says: {"stubs": {name: [kind, calls]}, "imports": {name}, "crashes": {signature: line},
+    """What one run's log says: {"stubs": {name: [kind, calls]}, "imports": {name: kind}, "crashes": {signature: line},
     "not_implemented": {message: line}}. calls is 0 for a stub only named by its first-call line."""
     crawl = _crawl()
     lines = [STAMP_RE.sub("", line) for line in text.splitlines()]
-    stubs, imports = {}, set()
+    stubs, imports = {}, {}
     crashes, unsupported = collections.OrderedDict(), collections.OrderedDict()
-    listing = False  # inside a "stubbed imports" list, one name per line
     hs_error = None
     for i, raw in enumerate(lines):
         line = raw.strip()
-        m = IMPORT_ITEM_RE.match(line) if listing else None
-        if m:
-            imports.add(m.group(1))
-            continue
-        listing = False
         m = IMPORTS_RE.match(line)
         if m:
-            rest = re.sub(r"\.\.\. and \d+ more", "", m.group(1))
-            names = [n for n in re.split(r"[,\s]+", rest.rsplit(":", 1)[-1]) if n] if ":" in rest else []
-            names = [n for n in names if IMPORT_NAME_RE.match(n) and not n.endswith(".so")]
-            imports.update(names)
-            listing = not names
+            for name, note in IMPORT_ITEM_RE.findall(m.group(1)):
+                imports.setdefault(name, "system variable" if note.split(",")[0] == "variable" else "system function")
             continue
         m = SUMMARY_RE.match(line)
         if m:
@@ -210,7 +203,7 @@ def aggregate(apps, read=None):
     stubs, crashes, unsupported = {}, {}, {}
     logs = 0
     for pkg in sorted(apps):
-        called, imported = {}, set()
+        called, imported = {}, {}
         seen = {"crashes": {}, "not_implemented": {}}
         for path in apps[pkg]:
             logs += 1
@@ -218,7 +211,8 @@ def aggregate(apps, read=None):
             for name, (kind, calls) in found["stubs"].items():
                 # Each run counts its own calls; a run that was killed has only the first-call line.
                 called[name] = (kind, called.get(name, (kind, 0))[1] + max(calls, 1))
-            imported |= found["imports"]
+            for name, kind in found["imports"].items():
+                imported.setdefault(name, kind)
             for key in seen:
                 for sig, line in found[key].items():
                     seen[key].setdefault(sig, (os.path.basename(path), line))
@@ -226,8 +220,8 @@ def aggregate(apps, read=None):
             row = stubs.setdefault(name, {"kind": kind, "name": name, "apps": [], "imported_by": [], "calls": 0})
             row["apps"].append(pkg)
             row["calls"] += calls
-        for name in imported - set(called):
-            row = stubs.setdefault(name, {"kind": "system function", "name": name, "apps": [], "imported_by": [],
+        for name in sorted(set(imported) - set(called)):
+            row = stubs.setdefault(name, {"kind": imported[name], "name": name, "apps": [], "imported_by": [],
                                           "calls": 0})
             row["imported_by"].append(pkg)
         for key, table in (("crashes", crashes), ("not_implemented", unsupported)):
