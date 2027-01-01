@@ -2,6 +2,8 @@
 
 #include "media_encode.h"
 
+#include "video_decode.h"  // effective_standard
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -116,13 +118,23 @@ bool bytes_of(IMFSample* sample, std::vector<uint8_t>* out) {
     return true;
 }
 
-// ARGB ints to NV12, limited range, with the matrix decoders assume for a
-// stream that names none: BT.709 from 720 lines up, BT.601 below.
+// ARGB ints to NV12, limited range, with the matrix decoders take for a stream that names
+// none, which the encoder's is: the standard of effective_standard for a picture of this
+// size (Android's rule: BT.601 up to PAL's size, BT.2020 from 4K, BT.709 between), the one
+// yuv_convert.cpp converts such a stream back by, so that a clip recorded here plays here
+// in its own colours. The coefficients are each standard's, in 1/256.
 void argb_to_nv12(const uint32_t* argb, int w, int h, uint8_t* out) {
-    const bool hd = h >= 720;
-    const int yr = hd ? 47 : 66, yg = hd ? 157 : 129, yb = hd ? 16 : 25;
-    const int ur = hd ? -26 : -38, ug = hd ? -87 : -74, ub = 112;
-    const int vr = 112, vg = hd ? -102 : -94, vb = hd ? -10 : -18;
+    struct Matrix {
+        int yr, yg, yb, ur, ug, ub, vr, vg, vb;
+    };
+    static const Matrix kBt601 = {66, 129, 25, -38, -74, 112, 112, -94, -18};
+    static const Matrix kBt709 = {47, 157, 16, -26, -87, 112, 112, -102, -10};
+    static const Matrix kBt2020 = {58, 149, 13, -31, -81, 112, 112, -103, -9};
+    const int standard = effective_standard(0, w, h);
+    const Matrix& m = standard == ColorAspects::kBt709 ? kBt709 : standard == ColorAspects::kBt2020 ? kBt2020 : kBt601;
+    const int yr = m.yr, yg = m.yg, yb = m.yb;
+    const int ur = m.ur, ug = m.ug, ub = m.ub;
+    const int vr = m.vr, vg = m.vg, vb = m.vb;
     uint8_t* uv = out + static_cast<size_t>(w) * h;
     for (int row = 0; row < h; ++row) {
         const uint32_t* src = argb + static_cast<size_t>(row) * w;
