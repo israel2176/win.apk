@@ -32,6 +32,7 @@ export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}"
 
 # "<test>[ <more sources, relative to windows/>...][ -l<library>]"
 TESTS=(
+    "android_paths_test"
     "aot_stamp_test"
     "apk_icon_test shell/apk_icon.cpp -lz"
     "applink_match_test"
