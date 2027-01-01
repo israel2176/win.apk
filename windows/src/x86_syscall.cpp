@@ -115,6 +115,18 @@ int64_t answer(const Call& c, const int64_t a[6]) {
                 }
                 return 0;
             }
+            // faccessat(dirfd, path, mode) and fchmodat(dirfd, path, mode): the kernel's take no flags, which
+            // libc's fourth argument is (Bionic makes its own of them, and faccessat2 and fchmodat2 came
+            // later). The fourth register is whatever the caller left there: read as flags, the call
+            // failed with EINVAL.
+            case Code::kFaccessat: {
+                const auto f = shim<int(WINAPK_GUEST_ABI*)(int, const char*, int, int)>("faccessat");
+                return f(static_cast<int>(a[0]), reinterpret_cast<const char*>(a[1]), static_cast<int>(a[2]), 0);
+            }
+            case Code::kFchmodat: {
+                const auto f = shim<int(WINAPK_GUEST_ABI*)(int, const char*, unsigned, int)>("fchmodat");
+                return f(static_cast<int>(a[0]), reinterpret_cast<const char*>(a[1]), static_cast<unsigned>(a[2]), 0);
+            }
             default:
                 break;
         }

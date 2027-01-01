@@ -997,6 +997,12 @@ EXPORT int arm64_raw_syscalls3(const char* dir) {
         bits |= 2;
     }
     if (svc6(43, (long)dir, (long)&dfs, 0, 0, 0, 0) == 0 && dfs.bsize > 0 && dfs.namelen > 0) bits |= 4;
+    // faccessat 48 and fchmodat 53 take three arguments: what x3 holds is no flags (libc's fourth argument).
+    if (fd >= 0 && svc6(48, dfd, (long)"raw3.txt", 0 /* F_OK */, 0x7fffffff, 0, 0) == 0 &&
+        svc6(53, dfd, (long)"raw3.txt", 0644, 0x7fffffff, 0, 0) == 0 &&
+        svc6(48, dfd, (long)"raw3-none.txt", 0, 0, 0, 0) == -2) {
+        bits |= 128;
+    }
     if (fd >= 0) svc6(57, fd, 0, 0, 0, 0, 0);
     if (dfd >= 0) {
         svc6(35, dfd, (long)"raw3.txt", 0, 0, 0, 0);
