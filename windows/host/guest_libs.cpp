@@ -128,7 +128,8 @@ void* missing_object(const char* name) {
 // above. On Android its load would have failed ("cannot locate symbol"), so
 // the app is past a point it never reaches on a device: one line names the
 // imports, each with the system library its symbol version names when it has
-// one, whether or not the app ever calls them. Counted for the total at exit.
+// one, whether or not the app ever calls them. Counted for the total at exit;
+// the line's start and its count= are what the sweep reads (stub_hits.h).
 void report_stubbed_imports(const std::string& library, const std::vector<winapk::StubbedImport>& imports) {
     size_t variables = 0;
     std::string list;
@@ -146,8 +147,8 @@ void report_stubbed_imports(const std::string& library, const std::vector<winapk
     }
     winapk::host::stub_imports_bound(imports.size() - variables, variables);
     std::fprintf(stderr,
-                 "[win.apk] %s loaded with %zu imports not implemented on Windows yet, bound to a stub (Android "
-                 "would not load it): %s\n",
+                 "[win.apk] stub-imports: library=%s count=%zu loaded with imports not implemented on Windows yet, "
+                 "bound to a stub (Android would not load it): %s\n",
                  library.c_str(), imports.size(), list.c_str());
     std::fflush(stderr);
 }
@@ -647,6 +648,7 @@ bool guest_libs_init(JNIEnv* env, jvmtiEnv* jvmti) {
     config.load.unresolved = missing_stub;
     config.load.unresolved_object = missing_object;
     config.stubbed_imports = report_stubbed_imports;
+    winapk::host::stub_imports_counted();
     g_linker = std::make_unique<winapk::GuestLinker>(config);
     g_linker->add_unload_hook(on_guest_unload, nullptr);
 

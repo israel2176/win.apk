@@ -12,6 +12,10 @@
 // when it is loaded, and Bionic would not have loaded one with an import nobody
 // defines ("cannot locate symbol"). guest_libs.cpp logs each such library's
 // imports at its load and counts them here; the log ends with the run's total.
+// Both lines begin "[win.apk] stub-imports: " and the total is key=value, for
+// the sweep to read: "stub-imports: total=" is in the log of every run that
+// could load a library and ended by itself, zero included, so a log without
+// it is a run that was killed and not a run with nothing missing.
 //
 // Header only, so that both binders share one list without a new source file.
 
@@ -49,13 +53,14 @@ inline bool g_at_exit = false;  // under g_lock
 // unloaded and loaded again counts again: it was bound again.
 inline std::atomic<uint64_t> g_import_functions{0}, g_import_variables{0}, g_import_libraries{0};
 
+inline std::atomic<bool> g_imports_counted{false};  // this process loads guest libraries
+
 inline void print_imports() {
+    if (!g_imports_counted.load(std::memory_order_relaxed)) return;
     const uint64_t functions = g_import_functions.load(std::memory_order_relaxed);
     const uint64_t variables = g_import_variables.load(std::memory_order_relaxed);
-    if (!functions && !variables) return;
-    std::fprintf(stderr,
-                 "[win.apk] imports not implemented on Windows yet, bound to a stub at load this run: %llu "
-                 "(%llu functions, %llu variables) in %llu libraries\n",
+    // The sweep reads this line (test/compat): the prefix and the keys stay as they are.
+    std::fprintf(stderr, "[win.apk] stub-imports: total=%llu functions=%llu variables=%llu libraries=%llu\n",
                  static_cast<unsigned long long>(functions + variables), static_cast<unsigned long long>(functions),
                  static_cast<unsigned long long>(variables),
                  static_cast<unsigned long long>(g_import_libraries.load(std::memory_order_relaxed)));
@@ -109,14 +114,20 @@ inline bool stub_hit(StubHit* h) {
     return h->calls.fetch_add(1, std::memory_order_relaxed) == 0;
 }
 
+// The process is one that loads guest libraries: its log ends with the total of
+// their imports bound to a stub, zero too. Thread safe.
+inline void stub_imports_counted() {
+    stub_hits_detail::g_imports_counted.store(true, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> hold(stub_hits_detail::g_lock);
+    stub_hits_detail::summary_at_exit();
+}
+
 // Counts one loaded library's imports that were bound to a stub, for the total
 // at exit. Thread safe.
 inline void stub_imports_bound(size_t functions, size_t variables) {
     stub_hits_detail::g_import_functions.fetch_add(functions, std::memory_order_relaxed);
     stub_hits_detail::g_import_variables.fetch_add(variables, std::memory_order_relaxed);
     stub_hits_detail::g_import_libraries.fetch_add(1, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> hold(stub_hits_detail::g_lock);
-    stub_hits_detail::summary_at_exit();
 }
 
 }  // namespace winapk::host
