@@ -170,6 +170,9 @@ public class SensorManager {
         // The list and what PackageManager advertises (macapkSensorFeatures)
         // are both HostSensors' catalog, so an advertised sensor is never one
         // getDefaultSensor answers null for.
+        // A subclass is the manager of another device (InputDevice.getSensorManager():
+        // a touchscreen, a keyboard), which has none of the PC's sensors.
+        if (getClass() != SensorManager.class) return;
         int[] catalog = com.macapk.loader.HostSensors.catalog();
         for (int i = 0; i + 2 < catalog.length; i += 3) {
             int type = catalog[i];

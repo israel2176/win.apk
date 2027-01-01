@@ -489,10 +489,11 @@ int enable(SensorEventQueue* queue, const void* sensor, int requested_us) {
 WINAPK_GUEST_ABI int ASensorEventQueue_enableSensor(SensorEventQueue* queue, const void* sensor) {
     return enable(queue, sensor, sensors::kDefaultPeriodUs);
 }
-// The batching latency is a hint a sensor without a FIFO has no use for.
+// The batching latency is a hint a sensor without a FIFO has no use for; a negative one is
+// refused, as a negative period is (ASensorEventQueue_registerSensor's own checks).
 WINAPK_GUEST_ABI int ASensorEventQueue_registerSensor(SensorEventQueue* queue, const void* sensor, int32_t period_us,
-                                                      int64_t) {
-    if (period_us < 0) return -kEinval;
+                                                      int64_t latency_us) {
+    if (period_us < 0 || latency_us < 0) return -kEinval;
     return enable(queue, sensor, period_us);
 }
 // The rate of a sensor this queue has enabled; of another, an error.

@@ -62,7 +62,10 @@ public final class HostSensors {
         return n != null ? n : "";
     }
 
-    /** The sensor's reading now, in SensorEvent's units and axes; null when it has none (yet). */
+    /** The sensor's reading now, in SensorEvent's units and axes; null when it has none (yet).
+     *  Three values long for each of the three types, as SensorEvent.values is on a device
+     *  (Sensor.getMaxLengthValuesArray: 3 for the light sensor too, whose lux is values[0] and the
+     *  rest 0). */
     public static float[] read(int type) {
         float[] v = new float[3];
         int n;
@@ -71,8 +74,7 @@ public final class HostSensors {
         } catch (UnsatisfiedLinkError e) {
             return null;
         }
-        if (n <= 0) return null;
-        return n == v.length ? v : java.util.Arrays.copyOf(v, n);
+        return n > 0 ? v : null;
     }
 
     // Who listens to which sensor, and how often: the host keeps the sensor at the shortest period
