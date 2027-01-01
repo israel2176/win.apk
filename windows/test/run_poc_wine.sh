@@ -16,6 +16,7 @@ WIN_DIR="$(cd -- "$HERE/.." >/dev/null 2>&1 && pwd)"
 BUILD="${WINAPK_BUILD:-$WIN_DIR/build}"
 
 "$HERE/build_guest.sh" "$BUILD/guest"
+"$HERE/build_stub_guest.sh" "$BUILD/guest/stubbed"
 
 cmake -S "$WIN_DIR" -B "$BUILD/host" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$WIN_DIR/cmake/clang-mingw-x86_64.cmake" >/dev/null
@@ -26,6 +27,7 @@ WINEDEBUG=-all "$WINE" "$BUILD/host/winapk-elfrun.exe" \
     "$BUILD/guest/libwinapk_poc_guest.so" \
     "$BUILD/guest/libwinapk_poc_guest_packed.so"
 WINEDEBUG=-all "$WINE" "$BUILD/host/winapk-linker-test.exe" "$BUILD/guest/link"
+WINEDEBUG=-all "$WINE" "$BUILD/host/winapk-stubbed-imports-test.exe" "$BUILD/guest/stubbed"
 WINEDEBUG=-all "$WINE" "$BUILD/host/winapk-syscall-test.exe" "$BUILD/guest"
 # Translate the arm64 test libraries ahead of time, as CI's step does on Windows; without the
 # translations the test's AOT engine has nothing to load and three of its checks fail. The flags

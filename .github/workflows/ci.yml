@@ -166,7 +166,10 @@ jobs:
       - name: Install clang + lld
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
       - name: Build guest .so files
-        run: windows/test/build_guest.sh "$RUNNER_TEMP/guest"
+        run: |
+          windows/test/build_guest.sh "$RUNNER_TEMP/guest"
+          # winapk-stubbed-imports-test's: a library with imports nobody defines, and one with none.
+          windows/test/build_stub_guest.sh "$RUNNER_TEMP/guest/stubbed"
       - name: Build end-to-end guest library and Java class
         run: windows/test/build_e2e.sh "$JAVA_HOME/include" "$JAVA_HOME/bin/javac" "$RUNNER_TEMP/guest/e2e"
       # Its native library needs clang, which the runtime tests' job has none of.
@@ -182,6 +185,7 @@ jobs:
             ${{ runner.temp }}/guest/link/*.so
             ${{ runner.temp }}/guest/link/dlext_container.bin
             ${{ runner.temp }}/guest/link/arm64/*.so
+            ${{ runner.temp }}/guest/stubbed/*.so
             ${{ runner.temp }}/guest/arm64/*.so
             ${{ runner.temp }}/guest/e2e/libwinapk_jni_guest.so
             ${{ runner.temp }}/guest/e2e/arm64/libwinapk_jni_guest.so
@@ -240,6 +244,22 @@ jobs:
       - uses: actions/checkout@v7
       - name: Every environment variable read is in windows/README.md's table
         run: python3 windows/scripts/env_table_check.py
+      - name: The device's property list, the system call table, the sensor model and the sweep's backlog
+        # Nothing to install either, and no Windows call in any of them; -Werror here on a second compiler, the
+        # unit tests run the Windows build's. DeviceProps.java is generated from device_props.inc
+        # (windows/tools/gen_device_props.py): a stale one would tell Java another device than native code.
+        # The system calls' numbers against this machine's kernel headers.
+        run: |
+          python3 windows/tools/gen_device_props.py --check
+          g++ -std=c++17 -Wall -Wextra -Werror -Iwindows/include windows/test/device_props_test.cpp -o "$RUNNER_TEMP/device-props-test"
+          "$RUNNER_TEMP/device-props-test"
+          g++ -std=c++17 -Wall -Wextra -Werror -Iwindows/include windows/test/linux_syscalls_test.cpp -o "$RUNNER_TEMP/linux-syscalls-test"
+          "$RUNNER_TEMP/linux-syscalls-test" /usr/include/x86_64-linux-gnu/asm/unistd_64.h /usr/include/asm-generic/unistd.h
+          g++ -std=c++17 -Wall -Wextra -Werror windows/test/sensor_model_test.cpp -o "$RUNNER_TEMP/sensor-model-test"
+          "$RUNNER_TEMP/sensor-model-test"
+          # The sweep's backlog over made-up logs, and --screens over a stand-in for the runtime.
+          python3 windows/test/compat/backlog_test.py
+          python3 windows/test/compat/sweep_screens_test.py
       - name: Install nasm, ninja and clang's sanitizer runtime
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ninja-build clang libclang-rt-18-dev zlib1g-dev
       - name: Build
@@ -513,10 +533,16 @@ jobs:
         run: ./build/winapk-exec-test.exe guest/winapk_exec_guest
       - name: Run the guest linker test
         run: ./build/winapk-linker-test.exe guest/link
+      - name: Run the stubbed imports test (the imports of a library Bionic would have refused, as the log names them)
+        run: ./build/winapk-stubbed-imports-test.exe guest/stubbed
       - name: Run the libart.so stand-in test (the hook site of ART's LoadClass)
         run: ./build/winapk-art-stand-in-test.exe
       - name: Run the raw system call test (SYSCALL in x86_64 guest code)
         run: ./build/winapk-syscall-test.exe guest
+      - name: Run the system call table test (x86_64's and arm64's numbers, what answers each)
+        run: ./build/winapk-linux-syscalls-test.exe
+      - name: Run the device properties test (the one list the shim and SystemProperties start from)
+        run: ./build/winapk-device-props-test.exe
       - name: Run the crash report test (a guest handler declines, a minidump is written)
         run: |
           mkdir -p crash-scratch
@@ -608,6 +634,8 @@ jobs:
         run: ./build/winapk-user-folders-test.exe "$(cygpath -w "$PWD")"
       - name: Run the notification toast test
         run: ./build/winapk-toast-xml-test.exe
+      - name: Run the sensor model test (the PC's readings in Android's units and axes, when an event is due)
+        run: ./build/winapk-sensor-model-test.exe
       - name: Run the print layout test
         run: ./build/winapk-print-layout-test.exe
       - name: Run the window geometry test
@@ -1189,6 +1217,21 @@ jobs:
           mkdir -p "$RUNNER_TEMP/device-name"
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/device-name-test)" android.provider.DeviceNameTest             "$(cygpath -w "$RUNNER_TEMP/device-name")" | tee device-name-test.log
           grep -q "ALL PASSED" device-name-test.log
+      - name: Run the device properties test
+        run: |
+          # android.os.SystemProperties answers the list the shim's property store is compiled from
+          # (include/winapk/device_props.inc), and android.os.Build says what the properties say, as on
+          # a device (#85, #432, #496). A plain JVM with no app and no window; then as an app shown an
+          # arm64 device is told (WINAPK_ARM64_DEVICE).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/device-props-test windows/test/java/com/macapk/loader/DevicePropsTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/device-props-test)" com.macapk.loader.DevicePropsTest \
+            | tee device-props-test.log
+          grep -q "ALL PASSED" device-props-test.log
+          WINAPK_ARM64_DEVICE=1 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/device-props-test)" \
+            com.macapk.loader.DevicePropsTest | tee device-props-arm64-test.log
+          grep -q "ALL PASSED" device-props-arm64-test.log
       - name: Run the run files test
         run: |
           # Win.apk's run files in apps\<name>\ (the saved task, applinks.txt, host-urls) stay there:
@@ -2070,6 +2113,8 @@ jobs:
           path: |
             smoke/report.md
             smoke/report.json
+            smoke/backlog.md
+            smoke/backlog.json
             smoke/budget.txt
             smoke/logs/
             smoke/frames/
@@ -2111,6 +2156,24 @@ jobs:
         with:
           name: winapk-binaries
           path: build
+      # Android 14's public API, member by member, against the stage as shipped (windows/test/apicheck):
+      # every public and protected class, method and field of the SDK's android.jar resolved on the
+      # staged class path, over the stage's own jre. Before the steps below, which build into the
+      # stage. Informational: missing.txt beside run.sh is the list a change may not add to; while it
+      # is not checked in, the run writes it and passes, and apicheck-out/missing.txt in the
+      # artifact is the file to check in.
+      - name: The API check's own test (informational)
+        continue-on-error: true
+        run: bash windows/test/apicheck/selftest.sh "$RUNNER_TEMP/apicheck-selftest"
+      - name: Android's public API in the stage (informational)
+        continue-on-error: true
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [[ -f "$ANDROID_HOME/platforms/android-34/android.jar" ]] || yes | "$sdk" "platforms;android-34" > /dev/null
+          rc=0
+          bash windows/test/apicheck/run.sh "$ANDROID_HOME/platforms/android-34/android.jar" stage apicheck-out || rc=$?
+          cat apicheck-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       # android-all 14, Robolectric's native runtime for Linux and the ASM jars build_aosp_app.sh fetches.
       - uses: actions/cache@v6
         with:
@@ -2196,6 +2259,7 @@ jobs:
             a11y.log
             a11y-out/snapshot.txt
             manifest-out/manifest-compare.txt
+            apicheck-out/
             stage/.build/aosp-app.links.txt
 
   art-tests:
@@ -2279,7 +2343,7 @@ jobs:
         id: program
         with:
           path: bionic-tests-out
-          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc', 'windows/test/jnicts/**') }}
+          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc', 'windows/test/jnicts/**', 'windows/test/bionictests/ndksymbols/**', 'windows/test/bionictests/symbols.py') }}
       - name: Build
         if: steps.program.outputs.cache-hit != 'true'
         run: |
@@ -2293,6 +2357,11 @@ jobs:
           # CtsJniTestCases as an app (windows/test/jnicts), on the same NDK.
           ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/jnicts/build.sh "$RUNNER_TEMP/jnicts"
           cp "$RUNNER_TEMP/jnicts/jnicts.apk" bionic-tests-out/
+          # The NDK's other libraries' names at API 34 and the app that asks the runtime for each
+          # (windows/test/bionictests/ndksymbols), from the same NDK.
+          ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/bionictests/ndksymbols/build.sh "$RUNNER_TEMP/ndksymbols"
+          mkdir -p bionic-tests-out/ndksymbols
+          cp -r "$RUNNER_TEMP/ndksymbols/ndk" "$RUNNER_TEMP/ndksymbols/ndksymbols.apk" bionic-tests-out/ndksymbols/
       - uses: actions/cache@v6
         id: ctesque
         with:
@@ -2378,6 +2447,18 @@ jobs:
           windows/test/jnicts/run.sh ./stage/bin/winapk-runtime.exe bionic-tests-out/jnicts.apk jnicts-results || rc=$?
           cat jnicts-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - name: The NDK's symbols in Win.apk
+        continue-on-error: true
+        run: |
+          # The names of the NDK's libraries other than Bionic's (x86_64, API 34) that dlsym finds in a
+          # running app (symbols.py --ndk), against ndk_missing.txt, which may only shrink. While that
+          # list has only its header every missing name is new: ndk-symbols/missing.txt in the
+          # artifact is what to fill it from.
+          rc=0
+          python windows/test/bionictests/symbols.py --ndk "$(cygpath -w "$PWD/stage/bin/winapk-runtime.exe")" \
+            "$(cygpath -w "$PWD/bionic-tests-out/ndksymbols")" "$(cygpath -w "$PWD/ndk-symbols")" || rc=$?
+          cat ndk-symbols/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       - uses: actions/download-artifact@v8
         id: ctesque
         continue-on-error: true
@@ -2425,6 +2506,9 @@ jobs:
             bionic-results/logs/**
             jnicts-results/*.txt
             jnicts-results/run.log
+            ndk-symbols/summary.md
+            ndk-symbols/missing.txt
+            ndk-symbols/run.log
             ctesque-results/summary.md
             ctesque-results/*/results.txt
             ctesque-results/*/run.log
@@ -2772,7 +2856,7 @@ jobs:
     needs: [changes, build]
     if: needs.changes.outputs.full_sweep == 'true'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
@@ -2796,6 +2880,8 @@ jobs:
       # few hundred ms at 150, on main as on branches (LocalSend: its UI thread
       # waits ~1.7 s for Flutter's GL setup on the runner's software GPU, then
       # Dart does its first-run setup before the first Flutter frame).
+      # --screens: for an app that drew, each other activity another app may start, for at most four
+      # minutes an app; what they reach is in the report's backlog. Not in the smoke test.
       - name: Run the sweep
         shell: pwsh
         run: |
@@ -2804,7 +2890,7 @@ jobs:
           ./stage/bin/winapk-runtime.exe --cds-prepare --data "$PWD\cds-prepare"
           if ($LASTEXITCODE -ne 0) { Get-Content cds/dump.log -Tail 50; exit 1 }
           python windows/test/compat/sweep.py --runtime stage `
-            --apks apk-cache --out sweep --frames 300 --timeout 180 --shard ${{ matrix.shard }}/4
+            --apks apk-cache --out sweep --frames 300 --timeout 180 --screens 240 --shard ${{ matrix.shard }}/4
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2837,6 +2923,8 @@ jobs:
           path: |
             sweep/report.md
             sweep/report.json
+            sweep/backlog.md
+            sweep/backlog.json
             sweep/drew.txt
             sweep/logs/
             sweep/frames/

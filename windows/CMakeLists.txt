@@ -144,6 +144,11 @@ target_link_libraries(winapk-thunk-test PRIVATE winapk_loader)
 add_executable(winapk-linker-test test/linker_test.cpp)
 target_link_libraries(winapk-linker-test PRIVATE winapk_loader)
 
+# What the linker tells whoever loads a library Bionic would have refused (LinkerConfig::stubbed_imports):
+# the imports bound to a stand-in. Its libraries are test/build_stub_guest.sh's.
+add_executable(winapk-stubbed-imports-test test/stubbed_imports_test.cpp)
+target_link_libraries(winapk-stubbed-imports-test PRIVATE winapk_loader)
+
 # The libart.so stand-in for protectors that hook ART's class loading
 # (include/winapk/art_stand_in.h): no guest library needed.
 add_executable(winapk-art-stand-in-test test/art_stand_in_test.cpp)
@@ -204,6 +209,17 @@ add_dependencies(winapk-aot-cache-test winapk-aot-test-dll)
 add_executable(winapk-aot-stamp-test test/aot_stamp_test.cpp)
 target_include_directories(winapk-aot-stamp-test PRIVATE include)
 
+# The table of Linux system calls both architectures' numbers go by (include/winapk/linux_syscalls.h). No
+# Windows call in it. test/linux_syscalls_test.cpp.
+add_executable(winapk-linux-syscalls-test test/linux_syscalls_test.cpp)
+target_include_directories(winapk-linux-syscalls-test PRIVATE include)
+
+# The device's one list of system properties (include/winapk/device_props.inc), which the shim's store is
+# compiled from and com.macapk.loader.DeviceProps is generated from (tools/gen_device_props.py). No Windows
+# call in it. test/device_props_test.cpp.
+add_executable(winapk-device-props-test test/device_props_test.cpp)
+target_include_directories(winapk-device-props-test PRIVATE include)
+
 # What the fingerprint's and Windows Hello's answers mean to BiometricPrompt (host/user_verification.h). No
 # Windows call in it. test/user_verification_test.cpp.
 add_executable(winapk-user-verification-test test/user_verification_test.cpp)
@@ -261,6 +277,10 @@ target_include_directories(winapk-machine-load-test PRIVATE host)
 
 # The toast an Android notification becomes and the clicks that come back (test/toast_xml_test.cpp).
 add_executable(winapk-toast-xml-test test/toast_xml_test.cpp)
+
+# The PC's sensors as Android's (host/sensor_model.h): units, axes, ASensorEvent, when an event is due. No
+# Windows call in it. test/sensor_model_test.cpp.
+add_executable(winapk-sensor-model-test test/sensor_model_test.cpp)
 
 # Joining a Wi-Fi network for an app (host/wifi_profile.h, host/wifi_session.h): the temporary WLAN
 # profile, and the network before joined again when the app lets go, over a stand-in for Windows' WLAN
@@ -327,6 +347,7 @@ if(MINGW)
   target_link_options(winapk-exec-test PRIVATE -static)
   target_link_options(winapk-thunk-test PRIVATE -static)
   target_link_options(winapk-linker-test PRIVATE -static)
+  target_link_options(winapk-stubbed-imports-test PRIVATE -static)
   target_link_options(winapk-bionic-test PRIVATE -static)
   target_link_options(winapk-resolver-test PRIVATE -static)
   target_link_options(winapk-syscall-test PRIVATE -static)
