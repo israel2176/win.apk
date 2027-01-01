@@ -1844,7 +1844,10 @@ std::string extension_name() {
     using Get = int(GUEST*)(const char*, char*);
     auto get = reinterpret_cast<Get>(mini_bionic_resolve("__system_property_get"));
     char sdk[92] = {};
-    if (!get || get("ro.build.version.sdk", sdk) <= 0) std::strcpy(sdk, device_prop("ro.build.version.sdk"));
+    // With no store to ask, the level is the device's list's, which the store starts as.
+    static constexpr const char* kListed = device_prop("ro.build.version.sdk");
+    static_assert(kListed != nullptr, "device_props.inc lists ro.build.version.sdk");
+    if (!get || get("ro.build.version.sdk", sdk) <= 0) std::strcpy(sdk, kListed);
     return std::string("ANDROID_SDK_LEVEL_") + sdk;
 }
 
