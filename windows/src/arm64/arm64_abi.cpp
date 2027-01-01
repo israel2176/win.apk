@@ -19,6 +19,7 @@
 
 #include "winapk/guest_abi.h"
 #include "winapk/host_code.h"
+#include "winapk/linux_syscalls.h"
 #include "winapk/linker.h"
 #include "winapk/mini_bionic.h"
 
@@ -361,80 +362,20 @@ WINAPK_GUEST_ABI int a64_munmap(void* addr, size_t len) {
 // The shim's syscall() takes x86_64's numbers (futex 202, gettid 186...), and
 // arm64 uses asm-generic's (futex 98, gettid 178...): an arm64 library's
 // syscall(SYS_futex, ...) named another call. Both its syscall() import and
-// its raw SVCs come here, are renumbered for the shim, and the calls the
-// shim's syscall() does not take go to its libc functions, or to the shim's
-// raw entry points where the kernel's interface differs from libc's
-// (rt_sigaction's struct, set_tid_address, getpriority's 20 - nice, getcwd's
-// length, clock_nanosleep's error number). A call nothing here answers is
-// ENOSYS, as from a kernel without it. The numbers are asm-generic's
-// (include/uapi/asm-generic/unistd.h, which arch/arm64 uses), and each raw
+// its raw SVCs come here and are answered by the call linux_syscalls.h's table
+// gives the number, as for x86_64 code (syscalls::answer: the shim's syscall(),
+// its libc functions, or the kernel's interface where it differs from libc's),
+// but for the calls whose structures or flag values arm64 has its own of, or
+// that the bridge must hear of, which are answered below (syscalls::arm64_own).
+// Protection and runtime libraries make these as raw SVCs so that nothing
+// hooking libc sees them (Leumi's libe689.so maps its memory with SVC 222).
+// A call nothing answers is ENOSYS, as from a kernel without it. Each raw
 // call returns as the kernel does, -errno in x0, with the results its man
 // page's "C library/kernel differences" give where libc's differ.
 
-using Syscall = int64_t(WINAPK_GUEST_ABI*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-using Fn3 = int64_t(WINAPK_GUEST_ABI*)(int64_t, int64_t, int64_t);
-using Fn4 = int64_t(WINAPK_GUEST_ABI*)(int64_t, int64_t, int64_t, int64_t);
-
-// Calls answered by the shim's libc function of the same name, whose arguments
-// arm64 lays out as x86_64 does (the shim's functions take x86_64's structs,
-// so only calls whose structs are the same on both are here). Protection and
-// runtime libraries make these as raw SVCs so that nothing hooking libc sees
-// them (Leumi's libe689.so maps its memory with SVC 222). `wide`: the function
-// returns a long (ssize_t); the others return an int, whose upper half of rax
-// the System V ABI leaves undefined, so only the low half is the result
-// (read whole, -1 came back as 4294967295 and its errno was lost).
-struct LibcCall {
-    uint64_t nr;
-    const char* name;
-    bool wide;
-};
-constexpr LibcCall kLibcCalls[] = {
-    {5, "setxattr", false},        {6, "lsetxattr", false},        {7, "fsetxattr", false},
-    {8, "getxattr", true},         {9, "lgetxattr", true},         {10, "fgetxattr", true},
-    {11, "listxattr", true},       {12, "llistxattr", true},       {13, "flistxattr", true},
-    {14, "removexattr", false},    {15, "lremovexattr", false},    {16, "fremovexattr", false},
-    {19, "eventfd", false},        {20, "epoll_create1", false},   {23, "dup", false},
-    {24, "dup3", false},           {25, "fcntl", false},           {26, "inotify_init1", false},
-    {27, "inotify_add_watch", false}, {28, "inotify_rm_watch", false}, {29, "ioctl", false},
-    {32, "flock", false},          {34, "mkdirat", false},         {35, "unlinkat", false},
-    {38, "renameat", false},       {46, "ftruncate", false},       {59, "pipe2", false},
-    {65, "readv", true},           {66, "writev", true},           {67, "pread64", true},
-    {68, "pwrite64", true},        {74, "signalfd4", false},      {75, "vmsplice", true},
-    {76, "splice", true},          {77, "tee", true},             {78, "readlinkat", true},       {82, "fsync", false},
-    {83, "fdatasync", false},      {85, "timerfd_create", false},  {86, "timerfd_settime", false},
-    {87, "timerfd_gettime", false}, {101, "nanosleep", false},     {114, "clock_getres", false},
-    {117, "ptrace", true},         {132, "sigaltstack", false},    {140, "setpriority", false},
-    {160, "uname", false},         {163, "getrlimit", false},      {165, "getrusage", false},
-    {167, "prctl", false},         {169, "gettimeofday", false},   {173, "getppid", false},
-    {174, "getuid", false},        {175, "geteuid", false},        {176, "getgid", false},
-    {177, "getegid", false},       {179, "sysinfo", false},        {198, "socket", false},
-    {203, "connect", false},       {227, "msync", false},          {228, "mlock", false},
-    {229, "munlock", false},       {230, "mlockall", false},       {231, "munlockall", false},
-    {232, "mincore", false},       {261, "prlimit64", false},      {279, "memfd_create", false},
-    {284, "mlock2", false},        {285, "copy_file_range", true},
-};
-
-const LibcCall* libc_call(uint64_t nr) {
-    for (const auto& c : kLibcCalls) {
-        if (c.nr == nr) return mini_bionic_resolve(c.name) ? &c : nullptr;
-    }
-    return nullptr;
-}
-
 bool known_syscall(uint64_t nr) {
-    switch (nr) {
-        case 98: case 178: case 172: case 124: case 278: case 113: case 233: case 283:   // via the shim's syscall()
-        case 123: case 138: case 240:
-        case 56: case 57: case 62: case 63: case 64: case 79: case 80: case 93: case 94:  // via libc functions
-        case 96: case 134: case 135:  // set_tid_address, rt_sigaction, rt_sigprocmask
-        case 17: case 115: case 141: case 168:  // getcwd, clock_nanosleep, getpriority, getcpu
-        case 21: case 22:  // epoll_ctl, epoll_pwait (arm64's struct epoll_event)
-        case 48: case 129: case 130: case 131:  // faccessat; kill, tkill, tgkill
-        case 222: case 215: case 226: case 216:  // mmap, munmap, mprotect, mremap
-            return true;
-        default:
-            return libc_call(nr) != nullptr;
-    }
+    const syscalls::Call* c = syscalls::by_arm64(nr);
+    return c && (syscalls::arm64_own(c->code) || syscalls::answered(*c));
 }
 
 // open(2)'s flags where arm64's differ from x86_64's, which the shim takes: O_DIRECTORY, O_NOFOLLOW,
@@ -532,137 +473,53 @@ WINAPK_GUEST_ABI void* a64_mremap(void* old_addr, size_t old_len, size_t new_len
     return p;
 }
 
-// getcpu(cpu, node, cache): the processor the thread runs on now, its NUMA node; the cache argument is
-// unused since Linux 2.6.24.
-int64_t a64_getcpu(uint32_t* cpu, uint32_t* node) {
-    PROCESSOR_NUMBER pn{};
-    GetCurrentProcessorNumberEx(&pn);
-    if (cpu) *cpu = static_cast<uint32_t>(pn.Group) * 64 + pn.Number;
-    if (node) {
-        USHORT n = 0;
-        *node = GetNumaProcessorNodeEx(&pn, &n) ? n : 0;
-    }
-    return 0;
-}
-
 // libc's convention: -1 and errno on failure.
 int64_t do_syscall(uint64_t nr, const uint64_t a[6]) {
-    static const auto shim_syscall = shim<Syscall>("syscall");
-    auto via = [&](int64_t x86) {
-        return shim_syscall(x86, static_cast<int64_t>(a[0]), static_cast<int64_t>(a[1]), static_cast<int64_t>(a[2]),
-                            static_cast<int64_t>(a[3]), static_cast<int64_t>(a[4]));
-    };
-    auto fn3 = [&](const char* name) {
-        const auto f = shim<Fn3>(name);
-        return f(static_cast<int64_t>(a[0]), static_cast<int64_t>(a[1]), static_cast<int64_t>(a[2]));
-    };
-    switch (nr) {
-        case 98: return via(202);   // futex
-        case 178: return via(186);  // gettid
-        case 172: return via(39);   // getpid
-        case 124: return via(24);   // sched_yield
-        case 123: return via(204);  // sched_getaffinity
-        case 278: return via(318);  // getrandom
-        case 113: return via(228);  // clock_gettime
-        case 233: return via(28);   // madvise
-        case 283: return via(324);  // membarrier
-        case 138: return via(129);  // rt_sigqueueinfo
-        case 240: return via(297);  // rt_tgsigqueueinfo
-        case 96: return set_tid_address(reinterpret_cast<uint32_t*>(a[0]));  // cleared and woken at thread end
-        case 134:  // rt_sigaction(sig, act, old, sigsetsize): the kernel's struct sigaction
-            return raw_rt_sigaction(static_cast<int>(a[0]), reinterpret_cast<const void*>(a[1]),
-                                    reinterpret_cast<void*>(a[2]), static_cast<size_t>(a[3]));
-        case 135:  // rt_sigprocmask(how, set, old, sigsetsize)
-            return raw_rt_sigprocmask(static_cast<int>(a[0]), reinterpret_cast<const uint64_t*>(a[1]),
-                                      reinterpret_cast<uint64_t*>(a[2]), static_cast<size_t>(a[3]));
-        case 17: {  // getcwd: the kernel returns the length, with the terminating NUL; libc returns the buffer
-            const auto f = shim<char*(WINAPK_GUEST_ABI*)(char*, size_t)>("getcwd");
-            char* buf = reinterpret_cast<char*>(a[0]);
-            if (!buf) return *shim<int*(WINAPK_GUEST_ABI*)()>("__errno")() = 14, -1;  // EFAULT (libc would allocate)
-            return f(buf, static_cast<size_t>(a[1])) ? static_cast<int64_t>(std::strlen(buf) + 1) : -1;
-        }
-        case 115: {  // clock_nanosleep returns its error number (POSIX), not -1 and errno
-            const auto f = shim<int(WINAPK_GUEST_ABI*)(int, int, const void*, void*)>("clock_nanosleep");
-            const int err = f(static_cast<int>(a[0]), static_cast<int>(a[1]), reinterpret_cast<const void*>(a[2]),
-                              reinterpret_cast<void*>(a[3]));
-            if (err == 0) return 0;
-            *shim<int*(WINAPK_GUEST_ABI*)()>("__errno")() = err;
-            return -1;
-        }
-        case 141: {  // getpriority: the kernel returns 20 - nice (1..40), so that no answer looks like an error
-            const auto f = shim<int(WINAPK_GUEST_ABI*)(int, int)>("getpriority");
-            int* err = shim<int*(WINAPK_GUEST_ABI*)()>("__errno")();
-            const int saved = *err;
-            *err = 0;
-            const int nice = f(static_cast<int>(a[0]), static_cast<int>(a[1]));
-            if (nice == -1 && *err != 0) return -1;
-            *err = saved;
-            return 20 - nice;
-        }
-        case 168: return a64_getcpu(reinterpret_cast<uint32_t*>(a[0]), reinterpret_cast<uint32_t*>(a[1]));
-        case 21:
+    const syscalls::Call* c = syscalls::by_arm64(nr);
+    if (!c) {
+        *shim<int*(WINAPK_GUEST_ABI*)()>("__errno")() = 38;  // ENOSYS (known_syscall said yes: not reached)
+        return -1;
+    }
+    switch (c->code) {
+        case syscalls::Code::kEpollCtl:
             return a64_epoll_ctl(static_cast<int>(a[0]), static_cast<int>(a[1]), static_cast<int>(a[2]),
                                  reinterpret_cast<Arm64EpollEvent*>(a[3]));
-        case 22:  // epoll_pwait(epfd, events, max, timeout, sigmask, sigsetsize)
+        case syscalls::Code::kEpollPwait:  // epoll_pwait(epfd, events, max, timeout, sigmask, sigsetsize)
             return a64_epoll_pwait(static_cast<int>(a[0]), reinterpret_cast<Arm64EpollEvent*>(a[1]),
                                    static_cast<int>(a[2]), static_cast<int>(a[3]), reinterpret_cast<const void*>(a[4]));
-        case 48: {  // faccessat
-            const auto f = shim<int(WINAPK_GUEST_ABI*)(int, const char*, int, int)>("faccessat");
-            return f(static_cast<int>(a[0]), reinterpret_cast<const char*>(a[1]), static_cast<int>(a[2]),
-                     static_cast<int>(a[3]));
-        }
-        case 129: {  // kill
-            const auto f = shim<int(WINAPK_GUEST_ABI*)(int, int)>("kill");
-            return f(static_cast<int>(a[0]), static_cast<int>(a[1]));
-        }
-        // tkill(tid, sig), tgkill(tgid, tid, sig): the shim's, which deliver
-        // to the thread (signal.cpp) and answer signal 0, the check that a
-        // thread is alive, as Linux does.
-        case 130: {
-            const auto f = shim<int(WINAPK_GUEST_ABI*)(int, int)>("tkill");
-            return f(static_cast<int>(a[0]), static_cast<int>(a[1]));
-        }
-        case 131: {
-            const auto f = shim<int(WINAPK_GUEST_ABI*)(int, int, int)>("tgkill");
-            return f(static_cast<int>(a[0]), static_cast<int>(a[1]), static_cast<int>(a[2]));
-        }
-        case 56:  // openat(dirfd, path, flags, mode): relative to a directory descriptor too
+        case syscalls::Code::kOpenat:  // openat(dirfd, path, flags, mode): relative to a directory descriptor too
             return a64_openat(static_cast<int>(a[0]), reinterpret_cast<const char*>(a[1]), static_cast<int>(a[2]),
                               static_cast<unsigned>(a[3]));
-        case 57: return shim<int(WINAPK_GUEST_ABI*)(int)>("close")(static_cast<int>(a[0]));
-        case 62: return fn3("lseek");
-        case 63: return fn3("read");
-        case 64: return fn3("write");
-        case 79:
+        case syscalls::Code::kFstatat:
             return a64_fstatat(static_cast<int>(a[0]), reinterpret_cast<const char*>(a[1]),
                                reinterpret_cast<Arm64Stat*>(a[2]), static_cast<int>(a[3]));
-        case 80: return a64_fstat(static_cast<int>(a[0]), reinterpret_cast<Arm64Stat*>(a[1]));
-        case 93: case 94:
+        case syscalls::Code::kFstat: return a64_fstat(static_cast<int>(a[0]), reinterpret_cast<Arm64Stat*>(a[1]));
+        // exit ends the process as exit_group does, where the kernel's ends the calling thread alone.
+        case syscalls::Code::kExit: case syscalls::Code::kExitGroup:
             shim<void(WINAPK_GUEST_ABI*)(int64_t)>("_exit")(static_cast<int64_t>(a[0]));
             return 0;
         // Memory, through the wrappers the mmap/mprotect/munmap imports bind to, so that an executable
         // mapping made by raw call is registered as guest code too.
-        case 222:
+        case syscalls::Code::kMmap:
             return reinterpret_cast<int64_t>(a64_mmap(reinterpret_cast<void*>(a[0]), static_cast<size_t>(a[1]),
                                                       static_cast<int>(a[2]), static_cast<int>(a[3]),
                                                       static_cast<int>(a[4]), static_cast<int64_t>(a[5])));
-        case 215: return a64_munmap(reinterpret_cast<void*>(a[0]), static_cast<size_t>(a[1]));
-        case 226:
+        case syscalls::Code::kMunmap: return a64_munmap(reinterpret_cast<void*>(a[0]), static_cast<size_t>(a[1]));
+        case syscalls::Code::kMprotect:
             return a64_mprotect(reinterpret_cast<void*>(a[0]), static_cast<size_t>(a[1]), static_cast<int>(a[2]));
-        case 160: return a64_uname(reinterpret_cast<A64Utsname*>(a[0]));
-        case 216:  // mremap(old, old_len, new_len, flags, new)
+        case syscalls::Code::kUname: return a64_uname(reinterpret_cast<A64Utsname*>(a[0]));
+        case syscalls::Code::kMremap:  // mremap(old, old_len, new_len, flags, new)
             return reinterpret_cast<int64_t>(a64_mremap(reinterpret_cast<void*>(a[0]), static_cast<size_t>(a[1]),
                                                         static_cast<size_t>(a[2]), static_cast<int>(a[3]),
                                                         reinterpret_cast<void*>(a[4])));
-        default:
-            if (const LibcCall* c = libc_call(nr)) {
-                const int64_t r = shim<Syscall>(c->name)(static_cast<int64_t>(a[0]), static_cast<int64_t>(a[1]),
-                                                         static_cast<int64_t>(a[2]), static_cast<int64_t>(a[3]),
-                                                         static_cast<int64_t>(a[4]), static_cast<int64_t>(a[5]));
-                return c->wide ? r : static_cast<int32_t>(r);
-            }
-            *shim<int*(WINAPK_GUEST_ABI*)()>("__errno")() = 38;  // ENOSYS (known_syscall said yes: not reached)
-            return -1;
+        default: {
+            // The rest as for x86_64 code: set_tid_address's word is cleared and woken at the thread's
+            // end, rt_sigaction takes the kernel's struct sigaction, tkill and tgkill deliver to the
+            // thread (signal.cpp) and answer signal 0, the check that a thread is alive, as Linux does.
+            int64_t args[6];
+            for (int i = 0; i < 6; ++i) args[i] = static_cast<int64_t>(a[i]);
+            return syscalls::answer(*c, args);
+        }
     }
 }
 

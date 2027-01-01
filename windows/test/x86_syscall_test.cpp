@@ -22,6 +22,7 @@
 #include "winapk/elf_loader.h"
 #include "winapk/fs_tls_patch.h"
 #include "winapk/guest_abi.h"
+#include "winapk/linux_syscalls.h"
 #include "winapk/mini_bionic.h"
 #include "winapk/x86_syscall.h"
 
@@ -113,6 +114,26 @@ void decoder_checks() {
         const size_t got = winapk::x86::instruction_length(e.bytes.data(), e.bytes.size());
         check(e.what, got == e.len, "length " + std::to_string(got) + (got == e.len ? "" : ", want " + std::to_string(e.len)));
     }
+}
+
+// The table both architectures' numbers go by (linux_syscalls.h): every call in it has its answer in the
+// shim, so none is ENOSYS for want of a function, and a number in neither column is refused.
+void table_checks() {
+    std::printf("\nthe calls\n");
+    std::string missing;
+    size_t n = 0;
+    for (const winapk::syscalls::Call& c : winapk::syscalls::kCalls) {
+        ++n;
+        if (!winapk::syscalls::answered(c)) missing += std::string(missing.empty() ? "" : ", ") + c.name;
+    }
+    check("every call of the table is the shim's (" + std::to_string(n) + ")", missing.empty(), missing);
+    const uint64_t none[6] = {};
+    uint64_t result = 0;
+    check("a number the table does not have is not answered", !winapk::x86::linux_syscall(100000, none, &result));
+    // umask by x86_64's number: the same answer arm64's number gets (arm64_test).
+    const uint64_t mask[6] = {022};
+    check("umask (95) by the table", winapk::x86::linux_syscall(95, mask, &result) && result == 022,
+          std::to_string(result));
 }
 
 using LongFn = long(WINAPK_GUEST_ABI*)();
@@ -233,6 +254,7 @@ int main(int argc, char** argv) {
     winapk::set_guest_stack_guard_for_current_thread(0x5eed5eed5eed5e00ull);
     winapk::commit_guest_stack_for_current_thread();
     decoder_checks();
+    table_checks();
     const std::string dir = std::string(argv[1]) + "/";
     // First the libraries without a SYSCALL, while nothing has turned the run-time scan on.
     plain_library(dir + "libwinapk_plain_guest.so");

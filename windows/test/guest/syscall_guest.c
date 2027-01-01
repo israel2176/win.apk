@@ -103,6 +103,8 @@ EXPORT long syscall_errors(void) {
     char buf[512];
     long n = raw3(79, (long)buf, sizeof buf, 0);       // getcwd: the length with its NUL
     if (n <= 1 || buf[n - 1] != 0) return -4;
+    // faccessat takes three arguments: what r10 holds is no flags (libc's fourth argument).
+    if (raw6(269, -100 /* AT_FDCWD */, (long)".", 0 /* F_OK */, 0x7fffffff, 0, 0) != 0) return -5;
     return 1;
 }
 
