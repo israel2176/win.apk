@@ -215,6 +215,11 @@ jobs:
           "$RUNNER_TEMP/launcher-state-test"
           g++ -std=c++17 -Wall -Wextra -Werror windows/test/log_excerpt_test.cpp -o "$RUNNER_TEMP/log-excerpt-test"
           "$RUNNER_TEMP/log-excerpt-test"
+      - name: Run the path rules test (what a path's text says, include/winapk/android_paths.h)
+        # No Windows call in it either, and -Werror here on a second compiler; the unit tests run the Windows build's.
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror windows/test/android_paths_test.cpp -o "$RUNNER_TEMP/android-paths-test"
+          "$RUNNER_TEMP/android-paths-test"
       - name: Run the report server's test (windows/report-worker, GitHub played by a stand-in)
         run: node --test windows/report-worker/test/worker.test.mjs
 
@@ -581,10 +586,14 @@ jobs:
         run: ./build/winapk-resolver-test.exe
       - name: Run the Android path mapper test
         run: ./build/winapk-paths-test.exe
+      - name: Run the path rules test (which paths are Android's, the permission store's name in a path)
+        run: ./build/winapk-android-paths-test.exe
       - name: Run the audio backend test
         run: ./build/winapk-audio-test.exe "$(cygpath -w "$PWD/windows/test/audio")"
       - name: Run the OpenSL ES test
         run: ./build/winapk-opensles-test.exe "$(cygpath -w "$PWD/windows/test/audio")"
+      - name: Run the built-in audio decoders test (G.711, raw PCM, Vorbis packets as MediaCodec gets them)
+        run: ./build/winapk-soft-audio-test.exe "$(cygpath -w "$PWD/windows/test/audio")"
       - name: Run the video backend test
         run: ./build/winapk-video-test.exe "$(cygpath -w "$PWD/windows/test/video")"
       - name: Run the NDK media test
@@ -835,6 +844,32 @@ jobs:
           else
             echo "::warning::no lib/src.zip in $JAVA_HOME: the Runtime overlay was not compared with the JDK's"
           fi
+      - name: Run the Runtime memory test (maxMemory is the app's heap growth limit)
+        run: |
+          # Runtime.maxMemory() answers ART's growth limit once VMRuntime set one, and totalMemory()
+          # and freeMemory() stay inside it (java_base_patch/java/lang/Runtime.java). The heap as
+          # winapk-runtime starts it: the test needs one that begins above 64 MB.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -d build/runtime-memory-test windows/test/java/RuntimeMemoryTest.java
+          "$JAVA_HOME/bin/java" -XX:+UseSerialGC -Xms128m -Xmx1g \
+            --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)" \
+            --add-opens java.base/java.lang=ALL-UNNAMED \
+            -cp "$(cygpath -w build/runtime-memory-test)" RuntimeMemoryTest | tee runtime-memory-test.log
+          grep -q "ALL PASSED" runtime-memory-test.log
+      - name: Run the native allocation test (native memory held by unreachable objects brings a collection)
+        run: |
+          # libcore's NativeAllocationRegistry counts each allocation's size with VMRuntime, which
+          # asks for a collection past its watermark, as ART does (aosp_gfx's
+          # libcore/util/NativeAllocationRegistry.java, runtime/java/dalvik/system/VMRuntime.java).
+          # The framework as compiled, as the other framework tests take it.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/native-gc-test windows/test/java/NativeAllocationGcTest.java
+          "$JAVA_HOME/bin/java" -XX:+UseSerialGC -Xms128m -Xmx1g \
+            --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)" \
+            --add-opens java.base/java.lang=ALL-UNNAMED \
+            -cp "$(cygpath -w build/native-gc-test);$cp" NativeAllocationGcTest | tee native-gc-test.log
+          grep -q "ALL PASSED" native-gc-test.log
       - name: Reflection over the framework's classes
         run: |
           # An app's getMethod or getDeclaredField on a framework class (an analytics SDK's on
@@ -1596,6 +1631,10 @@ jobs:
           ./build/winapk-binder-test.exe "$cp;$(cygpath -w build/binder-test)" com.macapk.loader.BinderTransportTest \
             | tee binder-test.log
           grep -q "ALL PASSED" binder-test.log
+          # A binder's number is no reference to it: a second process that guesses the numbers of
+          # Binders it was never sent reaches neither (winapk-binder-test --forge).
+          ./build/winapk-binder-test.exe --capabilities "$cp" | tee binder-capabilities.log
+          grep -q "ALL PASSED" binder-capabilities.log
       - name: Run the java.io share-delete test
         run: |
           # java.io's opens as winapk-runtime binds them (host/java_io_open.cpp):
@@ -2080,11 +2119,12 @@ jobs:
       # The stage already has AOSP's resources and views (stage_runtime.sh); only the Linux natives.
       - name: AOSP's dependencies for Linux
         run: windows/test/aospgfx/fetch.sh thirdparty/aosp-gfx-linux linux
-      # The lifecycle test, then the magnifier's (MagnifierTest: a window's child layers): one line each.
-      - name: The lifecycle and magnifier tests (informational)
+      # The lifecycle test, then the magnifier's (MagnifierTest: a window's child layers), then the task's
+      # rules (TaskRulesTest): one line each.
+      - name: The lifecycle, magnifier and task rules tests (informational)
         continue-on-error: true
         env:
-          AOSPAPP_TESTS: lifecycle magnifier
+          AOSPAPP_TESTS: lifecycle magnifier tasks
         run: |
           set -o pipefail
           rc=0

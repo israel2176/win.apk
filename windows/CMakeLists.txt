@@ -566,8 +566,16 @@ if(WINAPK_JNI_INCLUDE)
   add_executable(winapk-video-test test/video_test.cpp host/video_decode.cpp host/video_player.cpp
                  host/audio_engine.cpp host/media_encode.cpp host/mp4_writer.cpp ${WINAPK_SOFT_CODEC_SOURCES})
   target_include_directories(winapk-video-test SYSTEM PRIVATE ${WINAPK_SOFT_CODEC_INCLUDES})
-  target_link_libraries(winapk-video-test PRIVATE ${WINAPK_SOFT_CODEC_LIBS} ole32 mf mfplat mfreadwrite mfuuid shlwapi)
+  # stb_vorbis: video_decode.cpp's Vorbis decoder (host/soft_audio.h).
+  target_link_libraries(winapk-video-test PRIVATE winapk_stb_vorbis ${WINAPK_SOFT_CODEC_LIBS} ole32 mf mfplat
+                        mfreadwrite mfuuid shlwapi)
   target_link_options(winapk-video-test PRIVATE -static)
+
+  # MediaCodec's audio decoders that need no library of their own, and Vorbis on stb_vorbis
+  # (host/soft_audio.h; test/soft_audio_test.cpp): no Windows call. Run with test/audio's folder.
+  add_executable(winapk-soft-audio-test test/soft_audio_test.cpp)
+  target_link_libraries(winapk-soft-audio-test PRIVATE winapk_stb_vorbis)
+  target_link_options(winapk-soft-audio-test PRIVATE -static)
 
   # libvulkan as an app's native code calls it (test/vulkan_test.cpp), on the loader and driver
   # beside it: run from the staged bin\, where SwiftShader stands in for a GPU.
@@ -585,8 +593,8 @@ if(WINAPK_JNI_INCLUDE)
   target_include_directories(winapk-ndk-media-test PRIVATE host include "${WINAPK_JNI_INCLUDE}"
                              "${WINAPK_JNI_INCLUDE}/win32")
   target_include_directories(winapk-ndk-media-test SYSTEM PRIVATE ${WINAPK_SOFT_CODEC_INCLUDES})
-  target_link_libraries(winapk-ndk-media-test PRIVATE ${WINAPK_SOFT_CODEC_LIBS} ole32 mf mfplat mfreadwrite mfuuid
-                        shlwapi)
+  target_link_libraries(winapk-ndk-media-test PRIVATE winapk_stb_vorbis ${WINAPK_SOFT_CODEC_LIBS} ole32 mf mfplat
+                        mfreadwrite mfuuid shlwapi)
   target_link_options(winapk-ndk-media-test PRIVATE -static)
 
   # AMediaMuxer's own checks (test/ndk_muxer_test.cpp): no Windows call, so CI runs them on Linux
@@ -719,6 +727,10 @@ add_executable(winapk-launcher-state-test test/launcher_state_test.cpp)
 # The lines of a log that "Report a problem" puts in the GitHub form, without the user's name
 # (launcher/log_excerpt.h). test/log_excerpt_test.cpp.
 add_executable(winapk-log-excerpt-test test/log_excerpt_test.cpp)
+# What a path's text says, with no Windows call (include/winapk/android_paths.h): which paths are Android's,
+# where a host path joined onto "/" or the working directory starts, the permission store's name in a path.
+# test/android_paths_test.cpp.
+add_executable(winapk-android-paths-test test/android_paths_test.cpp)
 
 # winapk-shell.dll, the thumbnail handler of the app files (shell/apk_thumbnail.cpp): Explorer shows each
 # .apk/.apkm/.xapk/.apks file's own app icon, parsed from the file (shell/apk_icon.cpp), never run. The launcher
