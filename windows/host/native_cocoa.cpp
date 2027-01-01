@@ -296,6 +296,7 @@ void end_close(const char* how) {
     static std::atomic<bool> ended{false};
     if (ended.exchange(true)) Sleep(INFINITE);
     print_frame_times();
+    winapk::host::stub_hits_detail::print_summary();  // TerminateProcess skips atexit
     std::fprintf(stderr, "[win.apk] close: %s; ended\n", how);
     std::fflush(stdout);
     std::fflush(stderr);
