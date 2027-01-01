@@ -6,7 +6,8 @@ blocks them, ranked by how many apps each problem affects.
              [--jdk <dir>] [--apps apps.txt] [--apks <cache dir>]
              [--frames 60] [--timeout 180] [--launcher wine] [--only pkg,...]
              [--shard I/N] [--only-from smoke.txt] [--require-drew]
-    sweep.py --merge <report dir>... --out <report dir>
+             [--backlog-top 25]
+    sweep.py --merge <report dir>... --out <report dir> [--backlog-top 25]
 
 --shard I/N runs only every Nth app starting at the Ith (1-based), so N
 machines share the corpus; --merge joins their report directories (report.json,
@@ -44,6 +45,12 @@ report.json and report.md with the problems sorted by the number of apps they
 appear in. That ranking is what decides what to fix next:
 a fix to the framework or the host helps every app the problem shows up in.
 
+The report ends with the backlog (backlog.py): the stubs reached, the crash
+signatures and what the framework said it does not implement, read from all
+the logs together and ranked by the number of apps, the first --backlog-top of
+each list; backlog.json has every row. A merged report's backlog is over every
+shard's logs.
+
 Paths given to the runtime are made Windows paths with `winepath -w` when
 --launcher is wine. MACAPK_JVM_OPTS from the environment is passed through
 (run_app_wine.sh explains the one Wine needs).
@@ -63,6 +70,8 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import backlog  # noqa: E402
 
 STUB_RE = re.compile(r"native not implemented on Windows yet, returning 0: (\S+)")
 # "[W] Win.apk.ActivityHost: onCreate threw java.lang.Foo: msg -- continuing"
@@ -327,7 +336,7 @@ def rank(results, key):
     return counter, sample
 
 
-def write_report(results, out):
+def write_report(results, out, top=25):
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
     by_status = collections.Counter(r["status"] for r in results)
@@ -372,12 +381,15 @@ def write_report(results, out):
         pkg, msg = sample[name]
         detail = f"{pkg}: {msg}" if msg else pkg
         lines.append(f"| {n} | `{name}` | {detail.replace('|', '/')} |")
+    # Last, and over the logs rather than the results: it also reads what the runs' own analysis
+    # does not keep (the calls counted at exit, where a crash was).
+    lines += ["", backlog.write(out, top)]
     with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return "\n".join(lines)
 
 
-def merge(parts, out):
+def merge(parts, out, top=25):
     results = []
     for part in parts:
         path = os.path.join(part, "report.json")
@@ -389,7 +401,7 @@ def merge(parts, out):
             src = os.path.join(part, sub)
             if os.path.isdir(src):
                 shutil.copytree(src, os.path.join(out, sub), dirs_exist_ok=True)
-    print(write_report(results, out))
+    print(write_report(results, out, top))
     return 0
 
 
@@ -409,6 +421,8 @@ def main():
     ap.add_argument("--shard", default="1/1", help="I/N: every Nth app from the Ith (1-based)")
     ap.add_argument("--merge", nargs="+", metavar="DIR", help="join these report directories into --out")
     ap.add_argument("--only-from", metavar="FILE", help="run only the packages this file lists (smoke.txt)")
+    ap.add_argument("--backlog-top", type=int, default=25, metavar="N",
+                    help="rows of each list of the backlog the report ends with (backlog.py)")
     ap.add_argument("--require-drew", action="store_true",
                     help="exit 1 when an app does not draw, after one more try")
     args = ap.parse_args()
@@ -416,7 +430,7 @@ def main():
     out = os.path.abspath(args.out)
     if args.merge:
         os.makedirs(out, exist_ok=True)
-        return merge(args.merge, out)
+        return merge(args.merge, out, args.backlog_top)
     if not args.runtime:
         ap.error("--runtime is required unless --merge is given")
     index, count = (int(n) for n in args.shard.split("/"))
@@ -459,7 +473,7 @@ def main():
             print(f"[sweep] {pkg}: {r['status']} in {r['seconds']} s", flush=True)
         results.append(r)
         shutil.rmtree(os.path.join(out, "data", pkg), ignore_errors=True)
-    print(write_report(results, out))
+    print(write_report(results, out, args.backlog_top))
     if args.require_drew:
         failed = [f"{r['package']} ({r['status']})" for r in results if r["status"] != "drew"]
         missing = len(apps[index - 1::count]) - len(results)
