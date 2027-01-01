@@ -128,6 +128,25 @@ bool is_file(const std::filesystem::path& p) {
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// Whether `name` is a path into the platform's own partitions (libart.so, libandroid_runtime.so and the rest
+// of what the system keeps for itself live there).
+bool in_platform_directory(const std::string& name) {
+    for (const char* dir : {"/system/", "/system_ext/", "/apex/", "/vendor/", "/product/", "/odm/"}) {
+        if (name.compare(0, std::strlen(dir), dir) == 0) return true;
+    }
+    return false;
+}
+
+// A file of the platform's that is not one of its public libraries, named by its path: there on every
+// device and opened by none of its apps, whose linker namespace reaches the platform only through the
+// public libraries' names (bionic's load_library: the file opens, then is_accessible fails). The same for
+// every app, whatever it is and whether a stand-in is loaded at that path (open_platform) or only its file
+// is there, left by another app's run: neither becomes a library the app holds a handle to, so dlsym gives
+// it none of ART's private symbols. A path with no file is "not found", below, as on a device.
+bool inaccessible_platform_file(const std::string& name) {
+    return in_platform_directory(name) && !names_system_library(name) && is_file(guest_path(name));
+}
+
 std::string normalized(const std::filesystem::path& p) {
     std::error_code ec;
     std::filesystem::path c = std::filesystem::weakly_canonical(std::filesystem::path(long_path(p.wstring())), ec);
@@ -381,6 +400,14 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     std::lock_guard<std::recursive_mutex> hold(lock_);
     const std::string name = android_library_name(requested);
 
+    if (inaccessible_platform_file(name)) {
+        // bionic's message (load_library). A device names the calling library in it, which is not known
+        // here ("(unknown)" is bionic's own word for that), and the app's class loader namespace, "clns-"
+        // and a number that differs from process to process: here always the same one.
+        *error = "library \"" + name + "\" needed or dlopened by \"(unknown)\" is not accessible for the " +
+                 "namespace \"clns-4\"";
+        return nullptr;
+    }
     if (GuestLibrary* l = find_loaded(name)) {
         if (flags & kRtldGlobal) l->global = true;
         if (flags & kRtldNoDelete) l->nodelete = true;

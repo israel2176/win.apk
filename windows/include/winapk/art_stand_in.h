@@ -19,6 +19,16 @@
 // functions with real, relocatable prologues and empty bodies, so an inline
 // hooker can patch them, and a few data symbols protectors read.
 //
+// What the linker answers about ART is the same for every app, stand-in or not
+// (linker.cpp, GuestLinker::open): dlopen("libart.so") finds nothing, dlopen of
+// the file by its path is refused as the app's namespace refuses it on a device,
+// and no handle the linker gives an app answers one of ART's private symbols.
+// The JNI invocation functions an app may call (JNI_GetCreatedJavaVMs,
+// JNI_CreateJavaVM, JNI_GetDefaultJavaVMInitArgs) are libnativehelper.so's, a
+// public library since Android 12 (guest_jni.cpp). Which apps have a libart.so
+// in their maps is still chosen by the protector's name (art_stand_in_wanted):
+// a device has it in every process, and the stand-in is not ART enough for that.
+//
 // After a protector has hooked LoadClass, Win.apk calls it for a class of an
 // in-memory DEX before converting that class (art_load_class), with the arguments
 // laid out as ART's: a DexFile whose begin_/size_ are the buffer, the
