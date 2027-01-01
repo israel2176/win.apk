@@ -78,6 +78,7 @@ void test_numbers() {
         {"epoll_pwait", 281, 22}, {"getrandom", 318, 278}, {"rt_sigaction", 13, 134}, {"prlimit64", 302, 261},
         {"open", 2, kNoNumber}, {"stat", 4, kNoNumber},  {"poll", 7, kNoNumber},   {"pipe", 22, kNoNumber},
         {"fork", 57, kNoNumber}, {"eventfd", 284, kNoNumber}, {"epoll_wait", 232, kNoNumber},
+        {"inotify_init", 253, kNoNumber}, {"inotify_add_watch", 254, 27}, {"inotify_rm_watch", 255, 28},
     };
     for (const Known& k : kKnown) {
         const Call* c = by_x86(static_cast<uint64_t>(k.x86));

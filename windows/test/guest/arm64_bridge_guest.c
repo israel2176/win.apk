@@ -987,7 +987,7 @@ struct a64_statfs {  // Bionic's, the same on arm64 and x86_64: 120 bytes
 };
 EXPORT int arm64_raw_syscalls3(const char* dir) {
     int bits = 0;
-    // umask 166: the mask a phone gives an app.
+    // umask 166: the mask before, which the shim has as 022 whatever is set.
     if (svc6(166, 022, 0, 0, 0, 0, 0) == 022) bits |= 1;
     // fchmod 52 and fstatfs 44 on a file of the directory, statfs 43 on the directory.
     struct a64_statfs fs = {0}, dfs = {0};

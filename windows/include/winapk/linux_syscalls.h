@@ -222,6 +222,7 @@ constexpr Call kCalls[] = {
     {"epoll_wait", 232, kNoNumber, Via::kLibc},
     {"epoll_ctl", 233, 21, Via::kLibc, Code::kEpollCtl},
     {"tgkill", 234, 131, Via::kShim},
+    {"inotify_init", 253, kNoNumber, Via::kLibc},
     {"inotify_add_watch", 254, 27, Via::kLibc},
     {"inotify_rm_watch", 255, 28, Via::kLibc},
     {"openat", 257, 56, Via::kLibc, Code::kOpenat},
