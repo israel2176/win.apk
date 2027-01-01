@@ -1,0 +1,3 @@
+# The NDK's symbols (x86_64, API 34, but libc's, libm's and libdl's: missing.txt) an app is not given
+# in Win.apk: "<lib> <name>" a line, as symbols.py --ndk writes them to <out dir>/missing.txt. A change
+# must not make this list longer; take a name out when it is there.
