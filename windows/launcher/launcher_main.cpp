@@ -422,6 +422,8 @@ const wchar_t* tr(const wchar_t* en) {
         {L"{0} was not replaced: the file is from another developer.", L"{0} לא הוחלפה: הקובץ הוא של מפתח אחר."},
         {L"{0} was not installed: {1} is not signed by the same developer as the app's other files.",
          L"{0} לא הותקן: {1} לא חתום על ידי אותו מפתח כמו שאר הקבצים של האפליקציה."},
+        {L"{0} was not installed: the signature of {1} could not be verified.",
+         L"{0} לא הותקן: לא ניתן היה לאמת את החתימה של {1}."},
         {L"The library was cleared, except {0}. Close it, then try again.",
          L"הספרייה נוקתה, מלבד {0}. יש לסגור את האפליקציה ולנסות שוב."},
         {L"The library was cleared, except {0} apps: {1}. Close them, then try again.",
@@ -670,6 +672,7 @@ const wchar_t* tr(const wchar_t* en) {
         {L"This error was already reported. What you wrote was added there, and replies appear there.", L"השגיאה הזו כבר דווחה. מה שכתבת נוסף לדיווח הקיים, ושם יופיעו גם התשובות."},
         {L"Replies appear on the report's page. Save its address to come back to it.", L"התשובות יופיעו בעמוד הדיווח. כדאי לשמור את הכתובת שלו כדי לחזור אליו."},
         {L"Too many reports were sent today. Try again tomorrow, or report on GitHub.", L"נשלחו היום יותר מדי דיווחים. אפשר לנסות שוב מחר, או לדווח ב-GitHub."},
+        {L"Too many reports were sent in the last hour. Try again in an hour, or report on GitHub.", L"נשלחו בשעה האחרונה יותר מדי דיווחים. אפשר לנסות שוב בעוד שעה, או לדווח ב-GitHub."},
         {L"The report server could not be reached. You can report on GitHub instead.", L"לא ניתן היה להגיע לשרת הדיווחים. אפשר לדווח ב-GitHub במקום."},
         {L"Check whether it was already reported", L"בדיקה אם הבעיה כבר דווחה"},
         {L"Sends the app's details and errors, without a GitHub account", L"שולח את פרטי האפליקציה והשגיאות, בלי חשבון GitHub"},
@@ -5139,8 +5142,13 @@ void report_sent(std::unique_ptr<Report> r) {
         run_dialog(p, owner());
     } else {
         p.question = tr(L"The report was not sent");
-        p.note = r->status == 429 ? tr(L"Too many reports were sent today. Try again tomorrow, or report on GitHub.")
-                                  : tr(L"The report server could not be reached. You can report on GitHub instead.");
+        // The server refuses by the day (a sender's five, everyone's hundred) and by the hour (everyone's twenty):
+        // its answer's "error" says which, and the hour's is over long before tomorrow.
+        const bool hourly = r->status == 429 && r->reply.find("this hour") != std::string::npos;
+        p.note = hourly ? tr(L"Too many reports were sent in the last hour. Try again in an hour, or report on GitHub.")
+                 : r->status == 429
+                     ? tr(L"Too many reports were sent today. Try again tomorrow, or report on GitHub.")
+                     : tr(L"The report server could not be reached. You can report on GitHub instead.");
         p.buttons = {{IDOK, tr(L"Open on GitHub")}, {IDCANCEL, tr(L"Cancel")}};
         p.default_id = IDOK;
         if (run_dialog(p, owner()) == IDOK) open_report_form(*r);
@@ -5385,8 +5393,10 @@ void add_from_dialog() {
 Splash* show_splash(const std::wstring& name, bool compact = false);
 HWND start_window(const std::wstring& name);
 
-// Brings the window of an app started from here to the front.
-void bring_forward(const std::wstring& name) {
+// Brings the window of an app started from here to the front. `restore` false leaves a minimized window as it is:
+// the app's, when it says ready because it went to the back before it drew (moveTaskToBack, a first activity
+// that ended at once), which a phone leaves at the back too.
+void bring_forward(const std::wstring& name, bool restore = true) {
     const DWORD pid = run_pid(name);
     struct Find {
         DWORD pid;
@@ -5403,7 +5413,10 @@ void bring_forward(const std::wstring& name) {
         }, reinterpret_cast<LPARAM>(&f));
     }
     if (f.found) {
-        if (IsIconic(f.found)) ShowWindow(f.found, SW_RESTORE);
+        if (IsIconic(f.found)) {
+            if (!restore) return;
+            ShowWindow(f.found, SW_RESTORE);
+        }
         SetForegroundWindow(f.found);
     }
 }
@@ -5797,7 +5810,9 @@ bool clear_storage(const App& a, const std::string& pkg) {
     }
     empty_folders(winapk::launcher::data_folders(data_dir() / L"android", a.name, pkg, false));
     std::error_code ec;
-    fs::remove(app_dir(a.name) / L"shortcuts.parcel", ec);  // the shortcuts it published (ShortcutStore.java)
+    // The shortcuts it published and their pictures (ShortcutStore.java), which a phone drops with the data.
+    fs::remove(app_dir(a.name) / L"shortcuts.parcel", ec);
+    remove_tree(app_dir(a.name) / L"shortcuts");
     remove_jump_list(a.name);
     const bool permissions_reset = appops_reset_runtime(pkg);
     if (saved_sizes(a.name, pkg).data > 0) {
@@ -6660,8 +6675,10 @@ struct InstallProbe {
     std::vector<std::pair<std::wstring, fs::path>> installed;
     std::string signer, past, installed_signer, installed_past;
     bool verified = false;  // the file's signature verifies (ApkCheck's VERIFIED)
-    // The first of `splits` that is not signed as the file is (same_signers), or whose signature does not verify.
+    // The first of `splits` that is not signed as the file is (same_signers), or whose signature does not verify
+    // (`odd_unverified`: the file is damaged, unsigned or could not be read, which says nothing of who made it).
     fs::path odd_split;
+    bool odd_unverified = false;
 };
 
 std::deque<std::unique_ptr<InstallProbe>> g_probe_queue;
@@ -6694,8 +6711,10 @@ DWORD WINAPI install_probe_thread(void* param) {
     if (p->verified) {
         for (const SplitFile& split : p->splits) {
             const auto s = apk_facts(split.first, logs_dir() / L"install-check.log");
-            if (get(s, "VERIFIED") == "1" && winapk::launcher::same_signers(p->signer, get(s, "SIGNER"))) continue;
+            const bool split_verified = get(s, "VERIFIED") == "1";
+            if (split_verified && winapk::launcher::same_signers(p->signer, get(s, "SIGNER"))) continue;
             p->odd_split = split.first;
+            p->odd_unverified = !split_verified;
             break;
         }
     }
@@ -6797,7 +6816,9 @@ void install_probed(InstallProbe& p) {
         Prompt q;
         q.caption = L"Win.apk";
         q.question = tr(L"App not installed.");
-        q.note = fmt(L"{0} was not installed: {1} is not signed by the same developer as the app's other files.",
+        q.note = fmt(p.odd_unverified
+                         ? L"{0} was not installed: the signature of {1} could not be verified."
+                         : L"{0} was not installed: {1} is not signed by the same developer as the app's other files.",
                      {p.file.filename().wstring(), p.odd_split.filename().wstring()});
         q.buttons = {{IDOK, tr(L"OK")}};
         q.default_id = IDOK;
@@ -11942,7 +11963,16 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_SETTINGCHANGE:
-            if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) apply_theme();
+            if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
+                apply_theme();
+                // Windows tells top-level windows only: an app in the window is a child, and follows the dark or
+                // light mode while it runs only when told from here. Not waited for long: the app may be busy.
+                for (Embedded* e : all_embedded()) {
+                    if (HWND w = embedded_window(*e)) {
+                        SendMessageTimeoutW(w, WM_SETTINGCHANGE, wp, lp, SMTO_ABORTIFHUNG, 1000, nullptr);
+                    }
+                }
+            }
             break;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: buffered_paint(hwnd, paint_main); return 0;
@@ -12303,7 +12333,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (Embedded* e = embedded_of(*name); e && e->state == Embedded::kStarting) {
                 embedded_ready(*e);
             } else {
-                bring_forward(*name);  // the app's window, over the starting window, before that one goes
+                // The app's window, over the starting window, before that one goes; a window the app minimized
+                // before it drew stays minimized, and the starting window only closes.
+                bring_forward(*name, false);
                 close_splash(*name);
             }
             return 0;
