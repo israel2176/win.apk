@@ -29,6 +29,7 @@ make that list longer.
 """
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -127,18 +128,21 @@ def probe_answer(log, libraries):
 
 def run_probe(runtime, apk, out):
     """The probe app's run in winapk-runtime, headless: its log."""
-    with tempfile.TemporaryDirectory() as scratch:
-        try:
-            run = subprocess.run([runtime, "--apk", apk, "--data", os.path.join(scratch, "data")],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
-                                 env=dict(os.environ, WINAPK_HEADLESS="1"))
-            log = run.stdout.decode("utf-8", "replace")
-        except subprocess.TimeoutExpired as late:
-            log = (late.stdout or b"").decode("utf-8", "replace") + "\n[symbols.py] stopped after 300 s\n"
+    scratch = tempfile.mkdtemp()
     if out:
         os.makedirs(out, exist_ok=True)
-        open(os.path.join(out, "run.log"), "w", encoding="utf-8", newline="\n").write(log)
-    return log
+    path = os.path.join(out or scratch, "run.log")
+    # Into a file, as jnicts/run.sh does, not a pipe: a process the runtime started that outlives it would
+    # keep a pipe open, and reading it would wait for that process.
+    with open(path, "wb") as log:
+        try:
+            subprocess.run([runtime, "--apk", apk, "--data", os.path.join(scratch, "data")], stdout=log,
+                           stderr=subprocess.STDOUT, timeout=300, env=dict(os.environ, WINAPK_HEADLESS="1"))
+        except subprocess.TimeoutExpired:
+            log.write(b"\n[symbols.py] stopped after 300 s\n")
+    text = open(path, encoding="utf-8", errors="replace").read()
+    shutil.rmtree(scratch, ignore_errors=True)  # a file of the data directory may still be open on Windows
+    return text
 
 
 def report(title, columns, libraries, missing, known_file, out):
@@ -160,7 +164,8 @@ def report(title, columns, libraries, missing, known_file, out):
         os.makedirs(out, exist_ok=True)
         open(os.path.join(out, "summary.md"), "w", encoding="utf-8").write(text)
         open(os.path.join(out, "missing.txt"), "w", encoding="utf-8", newline="\n").write(
-            "".join(n + "\n" for n in sorted(missing)))
+            "".join(f"{lib} {n}\n" for lib, names in libraries.items() for n in sorted(names)
+                    if f"{lib} {n}" in missing))
     return 1 if new else 0
 
 
