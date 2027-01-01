@@ -978,6 +978,56 @@ EXPORT int arm64_raw_syscalls2(const char* dir) {
     return bits;
 }
 
+// The calls arm64 code is answered as x86_64 code is (linux_syscalls.h's table), which it was once
+// refused with ENOSYS: one bit each.
+struct a64_statfs {  // Bionic's, the same on arm64 and x86_64: 120 bytes
+    unsigned long type, bsize, blocks, bfree, bavail, files, ffree;
+    int fsid[2];
+    unsigned long namelen, frsize, flags, spare[4];
+};
+EXPORT int arm64_raw_syscalls3(const char* dir) {
+    int bits = 0;
+    // umask 166: the mask a phone gives an app.
+    if (svc6(166, 022, 0, 0, 0, 0, 0) == 022) bits |= 1;
+    // fchmod 52 and fstatfs 44 on a file of the directory, statfs 43 on the directory.
+    struct a64_statfs fs = {0}, dfs = {0};
+    long dfd = svc6(56, -100, (long)dir, 040000, 0, 0, 0);
+    long fd = dfd >= 0 ? svc6(56, dfd, (long)"raw3.txt", 0102 /* O_RDWR | O_CREAT */, 0644, 0, 0) : -1;
+    if (fd >= 0 && svc6(52, fd, 0644, 0, 0, 0, 0) == 0 && svc6(44, fd, (long)&fs, 0, 0, 0, 0) == 0 && fs.bsize > 0) {
+        bits |= 2;
+    }
+    if (svc6(43, (long)dir, (long)&dfs, 0, 0, 0, 0) == 0 && dfs.bsize > 0 && dfs.namelen > 0) bits |= 4;
+    if (fd >= 0) svc6(57, fd, 0, 0, 0, 0, 0);
+    if (dfd >= 0) {
+        svc6(35, dfd, (long)"raw3.txt", 0, 0, 0, 0);
+        svc6(57, dfd, 0, 0, 0, 0, 0);
+    }
+    // setrlimit 164: the limit as it is goes back in; a soft limit over the hard one is EINVAL.
+    struct a64_rlimit rl = {0, 0};
+    if (svc6(163, 7 /* RLIMIT_NOFILE */, (long)&rl, 0, 0, 0, 0) == 0 && svc6(164, 7, (long)&rl, 0, 0, 0, 0) == 0) {
+        struct a64_rlimit over = {rl.max + 1, rl.max};
+        if (rl.max + 1 == 0 || svc6(164, 7, (long)&over, 0, 0, 0, 0) == -22) bits |= 8;
+    }
+    // times 153: the clock's ticks, and the process's times.
+    long tms[4] = {-1, -1, -1, -1};
+    if (svc6(153, (long)tms, 0, 0, 0, 0, 0) > 0 && tms[0] >= 0 && tms[1] >= 0) bits |= 16;
+    // sched_setaffinity 122 on the calling thread, setsid 157.
+    unsigned long cpus = 1;
+    if (svc6(122, 0, sizeof cpus, (long)&cpus, 0, 0, 0) == 0 && svc6(157, 0, 0, 0, 0, 0, 0) == getpid()) bits |= 32;
+    // socketpair 199, sendto 206, recvfrom 207, shutdown 210.
+    int sv[2] = {-1, -1};
+    if (svc6(199, 1 /* AF_UNIX */, 1 /* SOCK_STREAM */, 0, (long)sv, 0, 0) == 0) {
+        char in[8] = {0};
+        if (svc6(206, sv[0], (long)"raw", 3, 0, 0, 0) == 3 && svc6(207, sv[1], (long)in, sizeof in, 0, 0, 0) == 3 &&
+            in[0] == 'r' && in[2] == 'w' && svc6(210, sv[0], 2 /* SHUT_RDWR */, 0, 0, 0, 0) == 0) {
+            bits |= 64;
+        }
+        svc6(57, sv[0], 0, 0, 0, 0, 0);
+        svc6(57, sv[1], 0, 0, 0, 0, 0);
+    }
+    return bits;
+}
+
 // set_tid_address 96: the word is cleared when the thread ends.
 static volatile int g_clear_tid_word = 0;
 static void* tid_thread(void* arg) {

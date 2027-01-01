@@ -378,6 +378,11 @@ void run_bridge(winapk::GuestLinker& linker, const char* file) {
               "getpriority, clock_nanosleep, openat, epoll, getrlimit, getcpu, timerfd, memfd, mlock, mincore, "
               "mremap, ptrace, xattr)",
               raw2 == 65535, std::to_string(raw2));
+        // The calls answered for x86_64 code that arm64 code was refused (linux_syscalls.h: one table now).
+        const int raw3 = static_cast<int>(winapk::arm64::call(fn("arm64_raw_syscalls3"), dir, 1));
+        check("raw arm64 system calls answered as for x86_64 (umask, fchmod, fstatfs, statfs, setrlimit, times, "
+              "sched_setaffinity, setsid, socketpair, sendto, recvfrom, shutdown)",
+              raw3 == 127, std::to_string(raw3));
         check("set_tid_address: the word is cleared when the thread ends", call0("arm64_set_tid_address") == 3,
               std::to_string(call0("arm64_set_tid_address")));
         // The auxiliary vector arm64 code is given (arm64_abi.cpp): the translator's features and "aarch64",

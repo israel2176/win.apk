@@ -4,6 +4,7 @@
 
 #include "winapk/arm64_guest.h"
 #include "winapk/guest_abi.h"
+#include "winapk/linux_syscalls.h"
 #include "winapk/mini_bionic.h"
 
 #include <windows.h>
@@ -29,76 +30,14 @@ constexpr int kENOSYS = 38, kEFAULT = 14;
 
 // ---- the calls ----------------------------------------------------------------------------
 //
-// x86_64's numbers (arch/x86/entry/syscalls/syscall_64.tbl) to the shim's
-// functions. Where the libc function and the system call take the same
-// arguments and differ only in how they report an error, the function is
-// called by name; the rest are below in other_syscall. A function that returns
-// ssize_t or off_t is "wide"; the others return an int, whose -1 must not
-// reach the caller as 0xffffffff.
+// Which call a number is, and what answers it, is linux_syscalls.h's table, which arm64's
+// numbers go by too. Where the libc function and the system call take the same arguments and
+// differ only in how they report an error, the function is called by name; the rest are below
+// in answer. A function that returns ssize_t or off_t is "wide"; the others return an int,
+// whose -1 must not reach the caller as 0xffffffff.
 
 using Syscall = int64_t(WINAPK_GUEST_ABI*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-
-struct LibcCall {
-    uint16_t nr;
-    const char* name;
-    bool wide;
-};
-
-constexpr LibcCall kLibcCalls[] = {
-    {0, "read", true},            {1, "write", true},            {2, "open", false},
-    {3, "close", false},          {4, "stat", false},            {5, "fstat", false},
-    {6, "lstat", false},          {7, "poll", false},            {8, "lseek", true},
-    {16, "ioctl", false},         {17, "pread64", true},         {18, "pwrite64", true},
-    {19, "readv", true},          {20, "writev", true},          {21, "access", false},
-    {22, "pipe", false},          {23, "select", false},         {25, "mremap", true},
-    {26, "msync", false},         {27, "mincore", false},        {32, "dup", false},
-    {33, "dup2", false},          {34, "pause", false},          {35, "nanosleep", false},
-    {37, "alarm", false},         {40, "sendfile", true},        {41, "socket", false},
-    {42, "connect", false},       {43, "accept", false},         {44, "sendto", true},
-    {45, "recvfrom", true},       {46, "sendmsg", true},         {47, "recvmsg", true},
-    {48, "shutdown", false},      {49, "bind", false},           {50, "listen", false},
-    {51, "getsockname", false},   {52, "getpeername", false},    {53, "socketpair", false},
-    {54, "setsockopt", false},    {55, "getsockopt", false},     {57, "fork", false},
-    {58, "vfork", false},         {59, "execve", false},         {61, "wait4", false},
-    {62, "kill", false},          {63, "uname", false},          {72, "fcntl", false},
-    {73, "flock", false},         {74, "fsync", false},          {75, "fdatasync", false},
-    {76, "truncate", false},      {77, "ftruncate", false},      {80, "chdir", false},
-    {82, "rename", false},        {83, "mkdir", false},          {84, "rmdir", false},
-    {85, "creat", false},         {86, "link", false},           {87, "unlink", false},
-    {88, "symlink", false},       {89, "readlink", true},        {90, "chmod", false},
-    {91, "fchmod", false},        {92, "chown", false},          {93, "fchown", false},
-    {94, "lchown", false},        {95, "umask", false},          {96, "gettimeofday", false},
-    {97, "getrlimit", false},     {98, "getrusage", false},      {99, "sysinfo", false},
-    {100, "times", true},         {101, "ptrace", true},         {102, "getuid", false},
-    {104, "getgid", false},       {107, "geteuid", false},       {108, "getegid", false},
-    {109, "setpgid", false},      {110, "getppid", false},       {112, "setsid", false},
-    {131, "sigaltstack", false},  {137, "statfs", false},        {138, "fstatfs", false},
-    {141, "setpriority", false},  {149, "mlock", false},         {150, "munlock", false},
-    {151, "mlockall", false},     {152, "munlockall", false},    {157, "prctl", false},
-    {160, "setrlimit", false},    {188, "setxattr", false},      {189, "lsetxattr", false},
-    {190, "fsetxattr", false},    {191, "getxattr", true},       {192, "lgetxattr", true},
-    {193, "fgetxattr", true},     {194, "listxattr", true},      {195, "llistxattr", true},
-    {196, "flistxattr", true},    {197, "removexattr", false},   {198, "lremovexattr", false},
-    {199, "fremovexattr", false}, {203, "sched_setaffinity", false}, {213, "epoll_create", false},
-    {229, "clock_getres", false}, {232, "epoll_wait", false},    {233, "epoll_ctl", false},
-    {253, "inotify_add_watch", false}, {254, "inotify_rm_watch", false}, {257, "openat", false},
-    {258, "mkdirat", false},      {260, "fchownat", false},      {262, "fstatat", false},
-    {263, "unlinkat", false},     {264, "renameat", false},      {265, "linkat", false},
-    {266, "symlinkat", false},    {267, "readlinkat", true},     {268, "fchmodat", false},
-    {269, "faccessat", false},    {271, "ppoll", false},         {280, "utimensat", false},
-    {275, "splice", true},        {276, "tee", true},           {278, "vmsplice", true},
-    {281, "epoll_pwait", false},  {283, "timerfd_create", false},
-    {285, "fallocate", false},    {286, "timerfd_settime", false}, {287, "timerfd_gettime", false},
-    {288, "accept4", false},      {289, "signalfd4", false},    {290, "eventfd", false},
-    {291, "epoll_create1", false},
-    {292, "dup3", false},         {293, "pipe2", false},         {294, "inotify_init1", false},
-    {299, "recvmmsg", false},     {302, "prlimit", false},       {307, "sendmmsg", false},
-    {319, "memfd_create", false}, {325, "mlock2", false},       {326, "copy_file_range", true},
-};
-
-// The numbers the shim's own syscall() answers before it asks other_syscall (misc.cpp).
-constexpr uint16_t kShimSyscalls[] = {9,   10,  11,  13,  14,  24,  28,  39,  129, 186,
-                                      200, 202, 204, 218, 228, 234, 297, 318, 324};
+using ShimSyscall = int64_t(WINAPK_GUEST_ABI*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 
 template <typename F>
 F shim(const char* name) {
@@ -110,79 +49,94 @@ int* guest_errno() {
     return fn();
 }
 
-const LibcCall* libc_call(int64_t nr) {
-    for (const auto& c : kLibcCalls) {
-        if (c.nr == nr) return mini_bionic_resolve(c.name) ? &c : nullptr;
-    }
-    return nullptr;
-}
-
-bool special(int64_t nr) {
-    return nr == 60 || nr == 79 || nr == 140 || nr == 230 || nr == 231 || nr == 284 || nr == 309;
-}
-
-bool known(int64_t nr) {
-    for (uint16_t n : kShimSyscalls) {
-        if (n == nr) return true;
-    }
-    return special(nr) || libc_call(nr) != nullptr;
+bool known(uint64_t nr) {
+    const syscalls::Call* c = syscalls::by_x86(nr);
+    return c && syscalls::answered(*c);
 }
 
 }  // namespace
+}  // namespace winapk::x86
+
+namespace winapk::syscalls {
+
+using namespace x86;  // the shim's functions by name, above
+
+bool answered(const Call& c) {
+    if (c.via == Via::kShim || c.via == Via::kKernel) return true;
+    return mini_bionic_resolve(function_name(c)) != nullptr;
+}
+
+int64_t answer(const Call& c, const int64_t a[6]) {
+    if (c.via == Via::kKernel) {
+        switch (c.code) {
+            case Code::kExit:  // this thread only; exit_group is the process
+                shim<void(WINAPK_GUEST_ABI*)(void*)>("pthread_exit")(nullptr);
+                return 0;
+            case Code::kExitGroup:
+                shim<void(WINAPK_GUEST_ABI*)(int64_t)>("_exit")(a[0]);
+                return 0;
+            case Code::kGetcwd: {  // the kernel returns the length with the terminating NUL; libc returns the buffer
+                char* buf = reinterpret_cast<char*>(a[0]);
+                if (!buf) return *guest_errno() = kEFAULT, -1;  // libc would allocate; the kernel cannot
+                const auto f = shim<char*(WINAPK_GUEST_ABI*)(char*, size_t)>("getcwd");
+                return f(buf, static_cast<size_t>(a[1])) ? static_cast<int64_t>(std::strlen(buf) + 1) : -1;
+            }
+            case Code::kGetpriority: {  // the kernel returns 20 - nice (1..40), so that no answer looks like an error
+                const auto f = shim<int(WINAPK_GUEST_ABI*)(int, int)>("getpriority");
+                int* err = guest_errno();
+                const int saved = *err;
+                *err = 0;
+                const int nice = f(static_cast<int>(a[0]), static_cast<int>(a[1]));
+                if (nice == -1 && *err != 0) return -1;
+                *err = saved;
+                return 20 - nice;
+            }
+            case Code::kClockNanosleep: {  // libc's returns its error number (POSIX), not -1 and errno
+                const auto f = shim<int(WINAPK_GUEST_ABI*)(int, int, const void*, void*)>("clock_nanosleep");
+                const int err = f(static_cast<int>(a[0]), static_cast<int>(a[1]), reinterpret_cast<const void*>(a[2]),
+                                  reinterpret_cast<void*>(a[3]));
+                if (err == 0) return 0;
+                *guest_errno() = err;
+                return -1;
+            }
+            case Code::kEventfd: {  // eventfd(initval): no flags argument (eventfd2 has one); rsi is whatever it held
+                const auto f = shim<int(WINAPK_GUEST_ABI*)(unsigned, int)>("eventfd");
+                return f(static_cast<unsigned>(a[0]), 0);
+            }
+            case Code::kGetcpu: {  // getcpu(cpu, node, cache): the cache argument is unused since Linux 2.6.24
+                PROCESSOR_NUMBER pn{};
+                GetCurrentProcessorNumberEx(&pn);
+                if (auto* cpu = reinterpret_cast<uint32_t*>(a[0])) {
+                    *cpu = static_cast<uint32_t>(pn.Group) * 64 + pn.Number;
+                }
+                if (auto* node = reinterpret_cast<uint32_t*>(a[1])) {
+                    USHORT n = 0;
+                    *node = GetNumaProcessorNodeEx(&pn, &n) ? n : 0;
+                }
+                return 0;
+            }
+            default:
+                break;
+        }
+    } else if (c.via == Via::kShim) {
+        static const auto shim_syscall = shim<ShimSyscall>("syscall");
+        return shim_syscall(c.x86, a[0], a[1], a[2], a[3], a[4], a[5]);
+    } else if (const auto f = shim<Syscall>(function_name(c))) {
+        const int64_t r = f(a[0], a[1], a[2], a[3], a[4], a[5]);
+        return c.via == Via::kLibcWide ? r : static_cast<int32_t>(r);
+    }
+    *guest_errno() = kENOSYS;
+    return -1;
+}
+
+}  // namespace winapk::syscalls
+
+namespace winapk::x86 {
 
 int64_t other_syscall(int64_t nr, const int64_t a[6]) {
-    switch (nr) {
-        case 60:  // exit: this thread only; exit_group (231) is the process
-            shim<void(WINAPK_GUEST_ABI*)(void*)>("pthread_exit")(nullptr);
-            return 0;
-        case 231:
-            shim<void(WINAPK_GUEST_ABI*)(int64_t)>("_exit")(a[0]);
-            return 0;
-        case 79: {  // getcwd: the kernel returns the length with the terminating NUL; libc returns the buffer
-            char* buf = reinterpret_cast<char*>(a[0]);
-            if (!buf) return *guest_errno() = kEFAULT, -1;  // libc would allocate; the kernel cannot
-            const auto f = shim<char*(WINAPK_GUEST_ABI*)(char*, size_t)>("getcwd");
-            return f(buf, static_cast<size_t>(a[1])) ? static_cast<int64_t>(std::strlen(buf) + 1) : -1;
-        }
-        case 140: {  // getpriority: the kernel returns 20 - nice (1..40), so that no answer looks like an error
-            const auto f = shim<int(WINAPK_GUEST_ABI*)(int, int)>("getpriority");
-            int* err = guest_errno();
-            const int saved = *err;
-            *err = 0;
-            const int nice = f(static_cast<int>(a[0]), static_cast<int>(a[1]));
-            if (nice == -1 && *err != 0) return -1;
-            *err = saved;
-            return 20 - nice;
-        }
-        case 230: {  // clock_nanosleep returns its error number (POSIX), not -1 and errno
-            const auto f = shim<int(WINAPK_GUEST_ABI*)(int, int, const void*, void*)>("clock_nanosleep");
-            const int err = f(static_cast<int>(a[0]), static_cast<int>(a[1]), reinterpret_cast<const void*>(a[2]),
-                              reinterpret_cast<void*>(a[3]));
-            if (err == 0) return 0;
-            *guest_errno() = err;
-            return -1;
-        }
-        case 284: {  // eventfd(initval): no flags argument (eventfd2, 290, has one); rsi is whatever it held
-            const auto f = shim<int(WINAPK_GUEST_ABI*)(unsigned, int)>("eventfd");
-            return f(static_cast<unsigned>(a[0]), 0);
-        }
-        case 309: {  // getcpu(cpu, node, cache)
-            PROCESSOR_NUMBER pn{};
-            GetCurrentProcessorNumberEx(&pn);
-            if (auto* cpu = reinterpret_cast<uint32_t*>(a[0])) *cpu = static_cast<uint32_t>(pn.Group) * 64 + pn.Number;
-            if (auto* node = reinterpret_cast<uint32_t*>(a[1])) {
-                USHORT n = 0;
-                *node = GetNumaProcessorNodeEx(&pn, &n) ? n : 0;
-            }
-            return 0;
-        }
-        default:
-            break;
-    }
-    if (const LibcCall* c = libc_call(nr)) {
-        const int64_t r = shim<Syscall>(c->name)(a[0], a[1], a[2], a[3], a[4], a[5]);
-        return c->wide ? r : static_cast<int32_t>(r);
-    }
+    // The shim's syscall() asks only for what it does not answer itself: one of those here is none.
+    const syscalls::Call* c = syscalls::by_x86(static_cast<uint64_t>(nr));
+    if (c && c->via != syscalls::Via::kShim) return syscalls::answer(*c, a);
     *guest_errno() = kENOSYS;
     return -1;
 }
@@ -206,11 +160,10 @@ void report_unknown(uint64_t nr, uint64_t rip) {
 }  // namespace
 
 bool linux_syscall(uint64_t nr, const uint64_t args[6], uint64_t* result) {
+    if (!known(nr)) return false;
     const auto n = static_cast<int64_t>(nr);
-    if (!known(n)) return false;
     const int64_t a[6] = {static_cast<int64_t>(args[0]), static_cast<int64_t>(args[1]), static_cast<int64_t>(args[2]),
                           static_cast<int64_t>(args[3]), static_cast<int64_t>(args[4]), static_cast<int64_t>(args[5])};
-    using ShimSyscall = int64_t(WINAPK_GUEST_ABI*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
     static const auto shim_syscall = shim<ShimSyscall>("syscall");
     // The kernel never touches errno, which is libc's: the caller's value is kept.
     int* err = guest_errno();
