@@ -22,6 +22,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - **An on-screen keyboard** for an app that needs one, turned on in its App details.
 - **Dark mode**: apps follow Windows' dark or light mode for apps, also while they run.
 - **Sound in more videos**: Vorbis sound plays in apps that decode video themselves.
+- **Tilt and light sensors**: apps get the PC's accelerometer, gyroscope and light sensor, on a PC that has them.
 - **Smoother movement**: apps draw at your monitor's refresh rate, and screens and dialogs open and close with Android's animations.
 
 ### Stability
@@ -57,6 +58,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - **מקלדת על המסך** לאפליקציה שצריכה אותה. מפעילים אותה בפרטי האפליקציה.
 - **מצב כהה**: אפליקציות עוקבות אחרי המצב הכהה או הבהיר של Windows לאפליקציות, גם בזמן שהן פועלות.
 - **קול בעוד סרטונים**: קול בפורמט Vorbis מתנגן באפליקציות שמפענחות וידאו בעצמן.
+- **חיישני הטיה ואור**: אפליקציות מקבלות את מד התאוצה, הג'ירוסקופ וחיישן האור של המחשב, במחשב שיש לו כאלה.
 - **תנועה חלקה יותר**: אפליקציות מציירות בקצב הרענון של המסך, ומסכים וחלונות דו-שיח נפתחים ונסגרים עם האנימציות של אנדרואיד.
 
 ### יציבות
@@ -88,7 +90,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 
 ## Limitations
 - Apps with only 32-bit ARM (`armeabi-v7a`) code do not run.
-- No in-app purchases or Play Integrity; no sensors.
+- No in-app purchases or Play Integrity; no compass or step sensor.
 - No phone calls: caller-ID and dialer apps open, but no call reaches them.
 
 [Getting started](https://github.com/israel2176/win.apk/blob/main/docs/getting-started.md) · [What works](https://github.com/israel2176/win.apk/blob/main/docs/APPS.md) · [User guide](https://github.com/israel2176/win.apk/blob/main/docs/USER_GUIDE.md) · [עברית](https://github.com/israel2176/win.apk/blob/main/README.he.md). Found a problem? Use **Report a problem** in Win.apk, or [open an issue](https://github.com/israel2176/win.apk/issues/new/choose).

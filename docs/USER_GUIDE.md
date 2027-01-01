@@ -665,7 +665,7 @@ permissions** forgets them all. Turning a permission off stops the app if it
 is running, as Android does.
 
 Granting a permission does not create the data behind it: a PC has no
-SIM, SMS or sensors, so an app that is granted those finds them empty.
+SIM, SMS or body sensors, so an app that is granted those finds them empty.
 Contacts and the call log are the phone's: one address book and one call log
 that every app shares, kept in Win.apk's Android file system
 (`%LOCALAPPDATA%\Win.apk\android\data\data\com.android.providers.contacts`).
@@ -681,9 +681,13 @@ asks Android for contacts or the call log, but unlike a phone the address book
 is not locked away in a system app: it is a file every app's process opens,
 and all apps run as your Windows user, so an app that reads that file directly
 is not stopped by a missing **Contacts** or **Call logs** permission. Install
-only apps you trust with what is in it. Apps are told of no sensor at all (no accelerometer, gyroscope,
-compass, light or step sensor), as on a phone without them: a tilt-steered
-game finds none, and an app that needs one says so or leaves that part out.
+only apps you trust with what is in it. Apps get the PC's own accelerometer, gyroscope and light sensor where it
+has them (a tablet, a 2-in-1, many laptops' light sensor; not yet tried on
+real hardware), and no other sensor (no compass, proximity or step sensor).
+A PC without a sensor reports none, as a phone without it: on a desktop PC a
+tilt-steered game finds none, and an app that needs one says so or leaves
+that part out. With Windows' display turned to portrait, tilt left and right
+and tilt forward and back are still the panel's, a quarter turn off.
 The camera and microphone use the PC's webcam and microphone, behind
 Windows' own privacy switches (Settings > Privacy). An app that asks the
 system camera for a picture (a "take a photo" button) gets Win.apk's camera

@@ -24,7 +24,7 @@ see something a phone would not show, that is listed below as a difference.
 |---|---|---|
 | The Java stub's `attachBaseContext` loads the protector's library | `System.loadLibrary` | Works (the loader picks the x86_64 build, else arm64) |
 | The library decrypts its own `.text`, `.dynstr` and symbols in its constructors, with `mprotect` | Plain `mprotect` | Works: `dlsym` reads the symbol tables as the constructors left them (`windows/PORTING.md`, "linker"); a stack-guard load in decrypted code is patched as it faults (`fs_tls_patch.h`) |
-| Raw system calls (`syscall` on x86_64, `svc #0` on arm64) instead of libc: `openat`/`read` of `/proc`, `mmap`/`mprotect`/`munmap`, `memfd_create`, `getpid` | The kernel answers | Works. **arm64**: answered by the bridge (`arm64_abi.cpp`). **x86_64**: each `SYSCALL` found is made `UD2` and answered by a handler (below) |
+| Raw system calls (`syscall` on x86_64, `svc #0` on arm64) instead of libc: `openat`/`read` of `/proc`, `mmap`/`mprotect`/`munmap`, `memfd_create`, `getpid` | The kernel answers | Works. Which calls are answered is one table for both, `include/winapk/linux_syscalls.h`, each call with x86_64's number and arm64's. **arm64**: answered by the bridge (`arm64_abi.cpp`, which keeps only the calls with arm64's own structures or flags). **x86_64**: each `SYSCALL` found is made `UD2` and answered by a handler (below) |
 | `/proc/self/auxv`, `getauxval` | The kernel's auxiliary vector | Works: `/proc/self/auxv` holds the vector `getauxval` answers from, with the caller's CPU (below) |
 | `/proc/self/maps`, `/proc/self/exe`, `/system/bin/linker64`, `/system/bin/app_process64` | The process's mappings and files; `/proc/self/exe` links to `app_process64` | Works: synthesized (`include/winapk/process_image.h`, `GuestLinker::proc_maps`), the guest libraries by their `/data/app/...` paths; `readlink` of `/proc/self/exe` is `/system/bin/app_process64` and opening it opens that file |
 | The program's `DT_DEBUG`: the linker's `r_debug` (`r_map`, `r_brk`) | The linker writes `&_r_debug` into `app_process64`'s dynamic section | Works: `app_process64`'s image has `PT_DYNAMIC` with `DT_DEBUG`, `r_debug` lists the program, the linker and every guest library, `r_brk` is a `ret` in `linker64`'s mapping (below, DexProtector) |
@@ -39,8 +39,10 @@ every x86_64 library and turns each into `UD2` (two bytes, as `SYSCALL`); a
 vectored exception handler answers the illegal instruction at those sites as
 the Linux kernel would: the result (`-errno` on failure) in `rax`, the return
 address in `rcx`, the flags in `r11`, `errno` untouched. The calls are the
-Bionic shim's functions under x86_64's numbering
-(`windows/src/x86_syscall.cpp`, the table also behind the shim's `syscall()`). A number the shim does not have is
+Bionic shim's functions, found by x86_64's number in
+`include/winapk/linux_syscalls.h`: the one table of the calls answered, shared
+with arm64's `SVC` numbers and also behind the shim's `syscall()`
+(`windows/src/x86_syscall.cpp` has the answers). A number the table does not have is
 `-ENOSYS` and one log line:
 `[win.apk] raw system call <n> (x86_64) at <address>: not implemented, -ENOSYS`.
 
@@ -399,7 +401,12 @@ Win.apk is that hook site without ART (`include/winapk/art_stand_in.h`):
   `/apex/com.android.art/lib64/libart.so`: the maps, `dl_iterate_phdr`,
   `dladdr` and `r_debug` name it there and the file at that path is the same
   bytes, but `dlopen("libart.so")` and `RTLD_DEFAULT` do not find it, as an
-  app's linker namespace does not on Android.
+  app's linker namespace does not on Android. `dlopen` of it by its path
+  (`/apex/com.android.art/lib64/libart.so`, `/system/lib64/libart.so`) is
+  refused for every app with bionic's message, `library "<path>" needed or
+  dlopened by "(unknown)" is not accessible for the namespace "clns-4"`,
+  whether the stand-in is loaded or only its file is there from another app's
+  run (`windows/src/linker.cpp`, `inaccessible_platform_file`).
 - When it has been hooked, each in-memory DEX is read from the copy made at
   the hand-over (ART's own copy), and before a class is converted the hooked
   function is called for it with ART's argument layout: an `art::DexFile`

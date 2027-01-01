@@ -125,9 +125,18 @@ first time it is called (`windows/host/host_natives.cpp`). Those log lines
 (`native not implemented on Windows yet`) are how missing pieces are found.
 Every call to such a stub, and to the stubs that stand in for system functions
 a guest library imports (`windows/host/guest_libs.cpp`), is also counted
-(`windows/host/stub_hits.h`); when the process exits the log ends with the ones
-this run reached and how often, the busiest first, so a report says which
-missing piece an app kept asking for and not only which it touched once.
+(`windows/host/stub_hits.h`); when the process exits, or its window's close
+ends the run, the log ends with the ones this run reached and how often, the
+busiest first, so a report says which missing piece an app kept asking for and
+not only which it touched once. A library with an import nothing defines is
+where Win.apk differs from Bionic, whose `dlopen` fails with "cannot locate
+symbol": here the import is bound to a stub and the library loads. The
+difference is logged at the load, one line per library naming each such
+import and, where its symbol version says, the library it comes from
+(`[win.apk] stub-imports: library=<file> count=<n> ...`), and totalled before
+the summary (`[win.apk] stub-imports: total=<n> functions=<n> variables=<n>
+libraries=<n>`, zero included), so the sweep's backlog counts what no run
+happened to call.
 
 A catch clause whose exception class does not exist never matches, as on ART
 (`ArtMethod::FindCatchBlock` skips a catch type it cannot resolve, for classes
@@ -286,7 +295,10 @@ what compiled code actually does:
   instruction would enter the Windows kernel with Linux's number, so the
   loader decodes each x86_64 library from its entry points and turns every
   `SYSCALL` it meets into `UD2`, which a vectored handler answers as the
-  Linux kernel would, through the shim (the table behind `syscall()` too).
+  Linux kernel would, through the shim. Which calls are answered, and by
+  what, is one table for both architectures and for libc's `syscall()`,
+  `include/winapk/linux_syscalls.h`: each call with x86_64's number and
+  arm64's.
   Code the guest makes executable later (a packer's decrypted text, an
   unpacked stage) runs only after its first run faulted and was scanned the
   same way. What this does not cover: `docs/research/packers.md`.
@@ -554,7 +566,12 @@ there; `<fenv.h>` on the guest's own FPCR and FPSR, with arm64's 8-byte
 `fenv_t` and values, also intrinsics, and an arm64 `__fe_dfl_env`); and turns a host call into guest code (a callback)
 into interpretation through an execute-fault handler, since arm64 text is
 never mapped executable. A raw system call (`SVC #0`, or the `syscall()`
-import) carries arm64's numbers, which `arm64_abi.cpp` maps onto the shim:
+import) carries arm64's numbers, which go by the same table as x86_64's
+(`include/winapk/linux_syscalls.h`), so a call answered for one is answered
+for the other; `arm64_abi.cpp` keeps only the calls with arm64's own
+structures or flag values, the memory calls the bridge must hear of, `uname`
+and `exit` (a raw `exit`, SVC 93, ends the process here, where the kernel and
+the x86_64 path end only the thread). Among the calls:
 memory (`mmap` 222, `munmap` 215, `mprotect` 226, through the same wrappers
 as the imports, so an executable mapping becomes guest code, but never a
 host image's code: an arm64 caller's `mprotect` or `MAP_FIXED` over an
@@ -805,11 +822,11 @@ how CI boots apps.
 | Game controllers | XInput, polled | `native_gamepad.cpp` |
 | Photos, wallpaper | The Pictures and Videos folders with shell thumbnails; the desktop wallpaper | `native_photos.cpp`, `native_wallpaper.cpp` |
 | ICU (`android.icu`) | AOSP's own ICU4J, as apps have it on a device: every calendar (Hebrew, Islamic, Chinese...), the number, date, plural, measure and relative-time formatters, collation, normalization, transliteration, Bidi; on ICU 72's data, the same file the graphics DLL reads (`bin\aosp\icu\icudt72l.dat`), and beside it the time zone tables a device's tz module gives (`zoneinfo64.res` and three more, a newer tzdata) | `lib/aosp-graphics.jar` (`aosp_gfx_take.sh`), `windows/java/aosp_gfx/android/icu/platform/AndroidDataFiles.java` |
-| SQLite | Upstream's `NativeSqlite` compiled unchanged over the SQLite amalgamation | `runtime/src/native_sqlite.cpp`, `compat/CoreFoundation` |
+| SQLite | Upstream's `NativeSqlite` over the SQLite amalgamation. A read-write connection to a file opens with AOSP 14's journal settings (`journal_mode=TRUNCATE`, `journal_size_limit`, `wal_autocheckpoint`). Unlike a device, a WAL request (`enableWriteAheadLogging`, Room's `PRAGMA journal_mode=WAL`) is answered with `TRUNCATE` | `runtime/src/native_sqlite.cpp`, `compat/CoreFoundation` |
 | `NativeActivity`, the NDK input queue, `AConfiguration` | A port of upstream's, over the guest linker and the shim's `ALooper` | `native_activity.cpp` |
 | Shared storage | The volume's Download, Pictures, Documents, Music and Movies are junctions to the user's Windows folders | `user_folders.cpp` |
 
-There is no sensor hardware behind `SensorManager`: no accelerometer is reported (nor gravity, rotation vectors or orientation, which are fused from one), as on an Android device without one, and no gyroscope or other sensor either: the list is empty, for Java and for the NDK's sensor manager (`native_sensor.cpp`). Win.apk dropped the synthetic "phone held upright" gravity and the zero-reporting gyroscope the framework used to report.
+The device's sensors are the PC's, as Windows reads them (Windows.Devices.Sensors, `native_sensor.cpp`): an accelerometer, a gyroscope and a light sensor, each only where the PC has one (a tablet, a 2-in-1, many laptops' light sensor), for Java's `SensorManager` (`HostSensors`) and the NDK's sensor manager from one list, which `PackageManager`'s `android.hardware.sensor.*` features are made from too. Values are in Android's units and axes (`sensor_model.h`: the accelerometer's sign turned and g made m/s², degrees made radians); a sensor is read when an event is due, and Windows keeps it awake only while something listens. A desktop PC has none and the list is empty, as on an Android device without them. Nothing is made up: no compass, proximity sensor or step counter, and nothing fused from the accelerometer (gravity, linear acceleration, rotation vectors, orientation); Win.apk dropped the synthetic "phone held upright" gravity and the zero-reporting gyroscope the framework used to report. Unlike a device: with Windows' display turned, x and y stay the panel's; range, resolution and power are the least Android's CDD asks and 0, not the hardware's. Not yet tried on real hardware.
 
 ### The launcher
 
@@ -1729,8 +1746,8 @@ sets from its tag; a `ci.yml` build is the newest release tag + `-dev.<run>`
 
 ## What is not there
 
-As of this writing: DRM (`MediaDrm`, `AMediaDrm`), real sensor input,
-static ELF TLS, W^X thunk pools with unwind tables,
+As of this writing: DRM (`MediaDrm`, `AMediaDrm`), sensors beyond the PC's
+accelerometer, gyroscope and light sensor, static ELF TLS, W^X thunk pools with unwind tables,
 code signing, 32-bit ARM,
 and the Play Store features listed above. `windows/PORTING.md`, section 7,
 has the finer gaps and section 8 the plan.

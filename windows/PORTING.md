@@ -757,7 +757,13 @@ applies on Windows, where `FileDescriptor` holds a `handle`.
   stack-guard encodings and could also match data bytes.
 - `dlclose` never unloads; libraries stay mapped until exit, as if loaded
   with `RTLD_NODELETE`. Linker namespaces are checked and not used (there is
-  one). `android_dlopen_ext`'s `extinfo` is honoured as bionic's: the reserved
+  one). One namespace rule is applied: a file in `/system`, `/system_ext`,
+  `/apex`, `/vendor`, `/product` or `/odm` that is not a public library at
+  Android's path does not open by its path (`libart.so`), with bionic's "is
+  not accessible for the namespace" message. Unlike a device: the message
+  names "(unknown)" for the caller and a fixed `clns-4`; the path is compared
+  as text, not by `realpath`; `DT_NEEDED` entries are not checked; bionic's
+  exempt list for apps targeting below API 24 is not modelled. `android_dlopen_ext`'s `extinfo` is honoured as bionic's: the reserved
   address, a library read from a file descriptor at an offset, the RELRO
   written to a file (for a newly loaded library, after relocation and before
   its constructors); `ANDROID_DLEXT_USE_RELRO` keeps the library's own RELRO,
@@ -798,6 +804,33 @@ applies on Windows, where `FileDescriptor` holds a `handle`.
   stacks.
 - `errno` values are Linux numbers. Every shim function that sets `errno` has
   to translate.
+- A library with an import nothing defines loads, the import bound to a stub
+  that returns zero; Bionic's `dlopen` fails with "cannot locate symbol". The
+  behaviour is unchanged, but the difference is now logged at the load
+  (`[win.apk] stub-imports: library=...`, one line per library) and totalled
+  at the end of the log, so it can be counted across the sweep before a
+  library is refused as Bionic refuses it. The total is missing from a run
+  that ended through the shim's `exit`/`_exit`, a fatal signal or the
+  launcher's kill; the per-library lines are there.
+- System properties are one list for native code and Java
+  (`include/winapk/device_props.inc`; they were two tables, the shim's nine
+  properties at API 29 against Java's). Native code before the app's push,
+  and an `--exec` child, now read Android 14's values: SDK 34, ABI lists with
+  `arm64-v8a`, `ro.kernel.qemu` unset. Known differences that remain:
+  `persist.sys.timezone` (the shim answers Windows' zone, Java ""),
+  `Build.CPU_ABI` and `Build.getRadioVersion()` for an arm64-shown device,
+  `SystemProperties.set()` a no-op in Java while `__system_property_set`
+  writes the native store, and an `--exec` child gets the list's defaults,
+  not its parent's per-app values.
+- Raw system calls go by one table for x86_64 and arm64
+  (`include/winapk/linux_syscalls.h`). On x86_64 this corrected three
+  numbers: raw `inotify_add_watch` and `inotify_rm_watch` are 254 and 255
+  (they were answered at 253 and 254), 253 is `inotify_init`; raw `faccessat`
+  and `fchmodat` take three arguments, as the kernel's do, and ignore the
+  fourth register. Still `-ENOSYS` on both: `getdents64`, `statx`, `pselect6`,
+  `clone`/`clone3`, `faccessat2`, `fchdir`, `renameat2`. On arm64 a raw `exit`
+  (SVC 93) ends the process, not only the thread; the shim's `umask` answers
+  022 whatever is set, where Android's zygote gives an app 077.
 
 ### Thunks and JNI
 
@@ -1304,10 +1337,11 @@ left:
   open: jump tables (BR into the function now leaves it), exclusives and LSE
   atomics without the interpreter, and coverage on real apps' libraries.
 - Signals (a guest `SIGSEGV` handler, Unity's and Mono's null checks). Raw
-  `SVC` system calls are answered by arm64's numbers (`arm64_abi.cpp`'s
-  `linux_syscall`: memory, futex, ids, clocks, files and the calls whose
-  structs both ABIs share; the rest `-ENOSYS`, logged once each); not done:
-  `clone`, `getdents64` and the socket calls. ELF TLS through TLSDESC (libraries built for API 29 or
+  `SVC` system calls are answered by arm64's numbers, from the table x86_64's
+  go by (`include/winapk/linux_syscalls.h`; `arm64_abi.cpp`'s
+  `linux_syscall` keeps memory and the calls with arm64's own structures or
+  flags; the socket calls are answered as for x86_64; the rest `-ENOSYS`,
+  logged once each); not done: `clone` and `getdents64`. ELF TLS through TLSDESC (libraries built for API 29 or
   later that use `thread_local`) is done: `R_AARCH64_TLSDESC` points the
   descriptor at a bridge intrinsic that answers the offset from `TPIDR_EL0`
   through `elf_tls.cpp`'s blocks and changes only `x0`
