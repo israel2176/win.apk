@@ -28,6 +28,15 @@ public class SystemProperties {
     // in this map is treated as "unset" -> "" (AOSP-correct for unknown keys).
     private static final Map<String, String> KNOWN = new HashMap<String, String>();
     static {
+        // Win.apk: the table starts as the device's one list of properties,
+        // windows/include/winapk/device_props.inc, which the Bionic shim's store is
+        // compiled from (DeviceProps is generated from it): the properties that are
+        // no field of Build are written down there only. What Build answers is then
+        // put over it below, so that a property and its Build field cannot differ in
+        // this process, and macapkPushToNative hands the result to the shim.
+        // windows/test/java/com/macapk/loader/DevicePropsTest.java holds the two
+        // to the same keys and, in a process with no app, the same values.
+        KNOWN.putAll(com.macapk.loader.DeviceProps.DEFAULTS);
         // Mirrored 2026-09-05 for AOSP parity: 12 keys -> 36. EVERY value derives
         // from the android.os.Build field the Java half already answers, so the two
         // halves of this platform cannot drift -- a guest reading
@@ -35,9 +44,11 @@ public class SystemProperties {
         // Build.FINGERPRINT now get the same string. Grouped in the order
         // system/build.prop emits them.
         //
-        // WHAT IS DELIBERATELY ABSENT: ro.secure, ro.adb.secure and the
+        // WHAT IS DELIBERATELY ABSENT: ro.adb.secure and the
         // verified-boot keys (their only consumer is an integrity check, and we do
-        // not answer questions we only answer to pass one); ro.serialno and the
+        // not answer questions we only answer to pass one; ro.secure is the list's,
+        // "1" as every user build has it beside ro.debuggable=0, which native code
+        // was already told); ro.serialno and the
         // ro.boot.* SKU keys (a device whose bootloader sets none has them unset,
         // and Build reads those THROUGH this store already); ro.soc.*,
         // media_performance_class and first_api_level (values we do not have, where
@@ -87,16 +98,7 @@ public class SystemProperties {
         KNOWN.put("ro.product.board",                     Build.BOARD);
         KNOWN.put("ro.bootloader",                        Build.BOOTLOADER);
         KNOWN.put("ro.hardware",                          Build.HARDWARE);
-        // The GLES driver, which Android's EGL loader loads as libEGL_<value>.so.
-        // "emulation" is the emulator's: GLES calls carried to the host's GPU (here
-        // ANGLE on Direct3D), with no gralloc buffers and no EGL_ANDROID_native_fence_sync.
-        // That is what this is, and code that decides on the driver reads it so:
-        // Chromium (gpu_finch_features.cc IsAndroidSurfaceControlEnabled, gl_display.cc)
-        // then composites into the SurfaceView's EGL window surface, not into
-        // AHardwareBuffers it hands to SurfaceFlinger through ASurfaceTransaction,
-        // as it does on an emulator. Unset, Chrome took the SurfaceControl path and
-        // showed nothing: setBuffer's buffers have no way to the screen here.
-        KNOWN.put("ro.hardware.egl",                      "emulation");
+        // ro.hardware.egl, the GLES driver's name, is the list's.
         // ---- ABIs. abilist32 is PRESENT WITH AN EMPTY VALUE on a 64-only device,
         // not absent: init sets all three base keys unconditionally.
         KNOWN.put("ro.product.cpu.abi",                   Build.CPU_ABI);
@@ -108,7 +110,9 @@ public class SystemProperties {
         KNOWN.put("ro.system.build.date.utc",             Long.toString(Build.TIME / 1000L));
         // "0"/"1", NOT "false"/"true": AOSP reads it with getInt.
         KNOWN.put("ro.debuggable",                        Build.IS_DEBUGGABLE ? "1" : "0");
-        KNOWN.put("ro.config.low_ram", "false");
+        // An app shown an arm64 device (Build's SUPPORTED_ABIS above) is shown one
+        // with a radio, as the shim's store has it (windows/src/bionic/misc.cpp).
+        if (System.getenv("WINAPK_ARM64_DEVICE") != null) KNOWN.put("gsm.version.baseband", Build.RADIO);
         // The device's STABLE display density, in dpi. Every real device has
         // this set by init from build.prop before anything else runs (it is
         // write-once), and AOSP's DisplayMetrics.getDeviceDensity() reads it to
@@ -180,6 +184,12 @@ public class SystemProperties {
         com.macapk.loader.NativeLog.i("Mac.apk.SystemProperties",
             "pushed " + pushed + " properties to the native store"
             + " (ro.build.version.sdk=" + KNOWN.get("ro.build.version.sdk") + ")");
+    }
+
+    /** Every property this class answers, by name: what macapkPushToNative pushes.
+     *  For the test that holds the table to the device's list. */
+    public static Map<String, String> macapkSnapshot() {
+        return new java.util.TreeMap<String, String>(KNOWN);
     }
 
     public static String get(String key) {

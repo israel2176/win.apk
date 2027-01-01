@@ -10,6 +10,7 @@
 #include "bionic_internal.h"
 
 #include "winapk/arm64_guest.h"
+#include "winapk/device_props.h"
 #include "winapk/linker.h"
 #include "winapk/mini_bionic.h"
 #include "winapk/x86_syscall.h"
@@ -1219,30 +1220,28 @@ WINAPK_GUEST_ABI int g_munlockall() {
 // ---- system properties ---------------------------------------------------------------
 std::mutex g_props_lock;
 std::map<std::string, std::string>& props() {
-    // What a device has before the framework pushes its own values.
-    static std::map<std::string, std::string> m{
-        {"ro.build.version.sdk", "29"},
-        {"ro.build.version.release", "10"},
-        {"ro.product.cpu.abi", "x86_64"},
-        {"ro.product.cpu.abilist", "x86_64"},
-        {"ro.product.cpu.abilist64", "x86_64"},
-        {"ro.product.cpu.abilist32", ""},
-        {"ro.kernel.qemu", "0"},
-        {"ro.debuggable", "0"},
-        {"ro.secure", "1"},
-    };
+    // What a device has before the framework pushes its own values, and all a process with no framework has
+    // (an --exec child): the device's one list, which android.os.SystemProperties starts as too
+    // (winapk/device_props.inc), so that native code is not told another device than Java.
+    static std::map<std::string, std::string> m = [] {
+        std::map<std::string, std::string> all;
+        for (const DeviceProp& p : kDeviceProps) all.emplace(p.name, p.value);
+        return all;
+    }();
     // An app shown an arm64 device (arm64_device) is shown one with a radio, as phones are: Virbox
     // Protector stops an app whose baseband is empty, which only an emulator's is. "unknown" is what
-    // Build.RADIO says, and is enough.
+    // Build.RADIO says, and is enough. Its ABI lists name arm64-v8a alone, as Build's SUPPORTED_ABIS do.
     static const bool radio = [] {
-        if (arm64_device()) m.emplace("gsm.version.baseband", "unknown");
+        if (!arm64_device()) return true;
+        m.emplace("gsm.version.baseband", "unknown");
+        m["ro.product.cpu.abilist"] = m["ro.product.cpu.abilist64"] = "arm64-v8a";
         return true;
     }();
     (void)radio;
     return m;
 }
 
-constexpr size_t kPropValueMax = 92;  // PROP_VALUE_MAX
+constexpr size_t kPropValueMax = kDevicePropValueMax;  // PROP_VALUE_MAX
 
 // A property's serial, as Bionic lays it out: the value's length in the top byte, and a number that
 // changes with every new value. The area's counts every change of any.
