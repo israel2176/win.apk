@@ -61,6 +61,7 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include "../launcher/settings.h"
 #include "host_natives.h"
 #include "webview2_host.h"
 #include "win32_window.h"
@@ -783,16 +784,16 @@ const HostMethod kMethods[] = {
 
 HostMethods native_signin_methods() { return {kMethods, sizeof(kMethods) / sizeof(kMethods[0])}; }
 
-// Win.apk's language, decided as the launcher's pick_language does: its setting
-// (HKCU\Software\Win.apk\Language: 0 as Windows, 1 English, 2 Hebrew), else the
-// Windows display language.
+// Win.apk's language, by the launcher's own rule (launcher/settings.h `language_hebrew`): its setting
+// (HKCU\Software\Win.apk\Language: 0 as Windows, 1 English, 2 Hebrew; a value the Settings page never
+// writes is 0), else the Windows display language.
 bool ui_hebrew() {
     DWORD pref = 0, size = sizeof(pref);
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Win.apk", L"Language", RRF_RT_REG_DWORD, nullptr, &pref,
                      &size) != ERROR_SUCCESS) {
         pref = 0;
     }
-    return pref == 2 || (pref == 0 && PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_HEBREW);
+    return launcher::settings::language_hebrew(pref, PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_HEBREW);
 }
 
 }  // namespace winapk::host
