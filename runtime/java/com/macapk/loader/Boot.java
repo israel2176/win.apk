@@ -311,26 +311,6 @@ public final class Boot {
      *  Every failure is swallowed -- pre-warming is an init-ORDER optimization,
      *  never a correctness requirement. See
      *  docs/instagram-clinit-hotspot-art-init-parity_2026-09-22.md. */
-    /** Parse the platform resource table off the main thread, from the top of boot.
-     *
-     *  ResourceIndex needs framework-res.apk's resources.arsc (~18.6 MB) indexed before the
-     *  first activity can resolve its theme, and it used to parse it inline, after the manifest
-     *  read, squarely on the path to the starting window: ~0.29 s of Aegis's 1.4 s to first
-     *  feedback (measured 2026-09-22 from the boottime .tl timeline). The table does not depend
-     *  on the configuration, and ResourceIndex.macapkFrameworkTable() is already synchronized
-     *  behind a volatile cache, so this only changes WHEN the one parse happens: the main thread
-     *  later finds it ready, or waits on the same monitor for the parse already in flight.
-     *  MACAPK_FWRES_PREFETCH=0 turns it off (A/B). */
-    private static void prefetchFrameworkResources() {
-        try {
-            Thread t = new Thread(() -> ResBackend.get().prefetchFrameworkTable(), "macapk-fwres-prefetch");
-            t.setDaemon(true);
-            t.start();
-        } catch (Throwable ignore) {
-            // best-effort: the main thread parses it inline exactly as before
-        }
-    }
-
     /** AOSP shows the STARTING WINDOW before the app process even exists:
      *  ActivityStarter.startActivityInner calls Task.showStartingWindow ahead of
      *  ActivityTaskSupervisor.startSpecificActivity -> startProcessAsync, and the
@@ -798,7 +778,6 @@ public final class Boot {
     public static void run(String apkPath, String appJar, String appDir, String manifestPath) {
         bootClock("Boot.run entered");
         HostTrust.install();
-        prefetchFrameworkResources();
         // MACAPK_BOOTSPEED_OVERLAP builds the resource index on a worker
         // (buildResourceIndexWhileAwtInits). It overlapped the AWT init of
         // Win.apk's old Java2D graphics; AOSP's graphics bring no AWT up, so

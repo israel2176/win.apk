@@ -105,9 +105,6 @@ public interface ResBackend {
     /** Publishes the index the process resolves through (Resources.macapkSetResourceIndex). */
     void setResourceIndex(Object index);
 
-    /** Indexes the framework table ahead of use, on the caller's thread (ResourceIndex.prefetchFrameworkTable). */
-    void prefetchFrameworkTable();
-
     /** The app's package name, for its resource lookups (Resources.macapkSetPackageName). */
     void setPackageName(String pkg);
 

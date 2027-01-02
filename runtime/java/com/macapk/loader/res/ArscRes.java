@@ -63,8 +63,6 @@ final class ArscRes implements ResBackend {
 
     @Override public void setResourceIndex(Object index) { Resources.macapkSetResourceIndex(index); }
 
-    @Override public void prefetchFrameworkTable() { ResourceIndex.prefetchFrameworkTable(); }
-
     @Override public void setPackageName(String pkg) { Resources.macapkSetPackageName(pkg); }
 
     // ---- Lookups on an index ----
