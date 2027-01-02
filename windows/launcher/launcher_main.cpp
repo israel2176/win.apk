@@ -172,6 +172,7 @@ constexpr UINT kRunForwarded = WM_APP + 26;   // a shortcut's start (--run) hand
 constexpr UINT kReportSent = WM_APP + 28;     // lParam: new Report (what the report server answered)
 constexpr UINT kLinkChecked = WM_APP + 27;    // Settings' "Open a link": lParam new LinkCheck (open_link_thread)
 constexpr UINT kAppSizes = WM_APP + 29;       // lParam: new AppSizesJob (an app's sizes, for its details page)
+constexpr UINT kGmsSignedOut = WM_APP + 30;   // a sign-out ended; wParam: exit code, lParam: new std::wstring (the account)
 constexpr UINT_PTR kInfoBarTimer = 2;  // the InfoBar closes itself
 constexpr UINT_PTR kUpdateTimer = 3;   // hourly: is the daily update check due?
 constexpr UINT_PTR kSetupScanTimer = 4;  // the Downloads folder settled: look for new files in it
@@ -3658,6 +3659,10 @@ std::wstring g_account;
 std::vector<std::wstring> g_accounts;
 bool g_accounts_known = false;
 unsigned g_account_asked = 0;
+// What the accounts.present marker said at the last asking: the window's activation asks again only when it
+// says something else since, which is all that can have changed without the launcher (an app's own sign-in,
+// the last account removed).
+bool g_account_marker = false;
 void refresh_account();
 // The account's picture, round, at the button's size: what the runtime saved at sign-in
 // (com.macapk.gms.AccountPhoto), loaded once per account and size. Null: none, the initial shows.
@@ -6885,7 +6890,8 @@ DWORD WINAPI account_thread(void* param) {
 
 void refresh_account() {
     ++g_account_asked;  // an answer still on its way is older than this
-    if (!google_account_present()) {
+    g_account_marker = google_account_present();
+    if (!g_account_marker) {
         g_account.clear();
         g_accounts.clear();
         g_accounts_known = true;
@@ -6905,6 +6911,9 @@ void refresh_account() {
 // as long as the user takes, so it runs on a thread and reports to the
 // library's window, which rebuilds the Settings sheet if it is still open.
 bool g_gms_busy = false;
+// The account a sign-out is removing (google_signout), empty when none is: the page's account buttons are
+// disabled until it has ended.
+std::wstring g_signing_out;
 
 DWORD WINAPI gms_signin_thread(void*) {
     auto* out = new std::wstring();
@@ -6914,28 +6923,58 @@ DWORD WINAPI gms_signin_thread(void*) {
 }
 
 void start_google_signin() {
-    if (g_gms_busy) return;
+    if (g_gms_busy || !g_signing_out.empty()) return;
     g_gms_busy = true;
     HANDLE t = CreateThread(nullptr, 0, gms_signin_thread, nullptr, 0, nullptr);
     if (t) CloseHandle(t);
     else g_gms_busy = false;
 }
 
+// Signing out starts a JVM (--gms signout), a second or two: on a thread as the sign-in is, its answer posted
+// to the library's window (kGmsSignedOut).
+DWORD WINAPI gms_signout_thread(void* param) {
+    auto* account = static_cast<std::wstring*>(param);
+    std::wstring text;
+    const int code = run_gms(L"signout " + gms_arg(*account), &text);
+    if (!PostMessageW(g_main, kGmsSignedOut, static_cast<WPARAM>(static_cast<unsigned>(code)),
+                      reinterpret_cast<LPARAM>(account))) {
+        delete account;
+    }
+    return 0;
+}
+
 void google_signout(const std::wstring& account) {
+    if (g_gms_busy || !g_signing_out.empty()) return;
     if (!confirm(fmt(L"Sign out of {0}?", {account}),
                  tr(L"The account and its tokens are removed from this PC. Apps that used it will ask you to "
                     L"sign in again."),
                  tr(L"Sign out"))) {
         return;
     }
-    std::wstring text;
-    if (run_gms(L"signout " + gms_arg(account), &text) == 0) {
+    if (g_gms_busy || !g_signing_out.empty()) return;  // started while the question was open
+    auto* param = new std::wstring(account);
+    HANDLE t = CreateThread(nullptr, 0, gms_signout_thread, param, 0, nullptr);
+    if (!t) {
+        delete param;
+        return;
+    }
+    CloseHandle(t);
+    g_signing_out = account;
+    if (g_view == kSettingsView) rebuild_page();  // its buttons are disabled until kGmsSignedOut
+}
+
+// The sign-out's end, on the library's thread.
+void google_signed_out(const std::wstring& account, int code) {
+    g_signing_out.clear();
+    if (code == 0) {
         info(fmt(L"Signed out of {0}.", {account}), kInfo);
         // Gone from the page at once; the runtime's list follows.
         g_accounts.erase(std::remove(g_accounts.begin(), g_accounts.end(), account), g_accounts.end());
         g_account = g_accounts.empty() ? L"" : g_accounts[0];
         refresh_account();
-    } else {
+    }
+    if (g_view == kSettingsView) rebuild_page();
+    if (code != 0) {
         // Signing out only removes what this PC keeps (GmsCli signout): no network is asked, so the cause is here.
         error_with_log(tr(L"Could not sign out"),
                        tr(L"Win.apk could not remove the account from this PC. The log says why."), gms_log());
@@ -6980,12 +7019,15 @@ Section google_account_section() {
         }
         for (const std::wstring& a : accounts) {
             sec.rows.push_back(button_row(a, L"", tr(L"Sign out"), [a] { google_signout(a); }, true));
+            sec.rows.back().disabled = !g_signing_out.empty();
         }
         const bool none = accounts.empty() && (!present || g_accounts_known);
         sec.rows.push_back(button_row(none ? tr(L"Sign in with Google") : tr(L"Add another account"),
                                       tr(L"One account for every app: Google sign-in, Play license checks and "
                                          L"push notifications."),
                                       tr(L"Sign in…"), [] { start_google_signin(); }));
+        // Not while an account is being removed: two runtimes would write the account's files at once.
+        sec.rows.back().disabled = !g_signing_out.empty();
     }
     // The real Google Play services, Services Framework and Play Store, installed by the user, running as
     // apps through the system broker (winapk-runtime --system). The runtime reads the value at an app's start.
@@ -12522,9 +12564,16 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_ACTIVATEAPP:  // another program (an app's store, the install helper) may have changed the library
             if (wp && IsWindowVisible(hwnd) && !any_pending() && library_stamp() != g_library_stamp) refresh();
-            // An app may have added the account (its "Sign in with Google") or the user signed out.
-            if (wp && google_account_present() != !g_account.empty()) refresh_account();
+            // An app may have added the account (its "Sign in with Google") or the user signed out: the marker
+            // then says something else than at the last asking. Compared with the account shown, a marker whose
+            // list came back empty (the runtime could not be run) started a JVM at every activation.
+            if (wp && google_account_present() != g_account_marker) refresh_account();
             break;
+        case kGmsSignedOut: {
+            std::unique_ptr<std::wstring> account(reinterpret_cast<std::wstring*>(lp));
+            google_signed_out(*account, static_cast<int>(static_cast<unsigned>(wp)));
+            return 0;
+        }
         case kGmsAccount: {
             std::unique_ptr<std::vector<std::wstring>> accounts(reinterpret_cast<std::vector<std::wstring>*>(lp));
             if (static_cast<unsigned>(wp) != g_account_asked) return 0;  // asked again since: that answer is coming
