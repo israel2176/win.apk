@@ -137,13 +137,13 @@ public final class WinApkExec {
     }
 
     /** Whether ProcessImpl itself writes each argument so that it is read back as it was: only in the mode
-     *  jdk.lang.Process.allowAmbiguousCommands=false asks for, where it also refuses an argument that comes
-     *  quoted with a quote inside. In its usual mode an argument in quotes is left as it is. */
+     *  jdk.lang.Process.allowAmbiguousCommands=false asks for (its default under a security manager), where
+     *  it also refuses an argument that comes quoted with a quote inside. In its other modes an argument in
+     *  quotes is left as it is, and one with a quote of its own is not escaped. */
     @SuppressWarnings("removal")
     private static boolean javaQuotes() {
-        String allow = System.getProperty("jdk.lang.Process.allowAmbiguousCommands",
-                System.getSecurityManager() == null ? "true" : "false");
-        return "false".equalsIgnoreCase(allow) || System.getSecurityManager() != null;
+        return "false".equalsIgnoreCase(System.getProperty("jdk.lang.Process.allowAmbiguousCommands",
+                System.getSecurityManager() == null ? "true" : "false"));
     }
 
     /** `a` as one argument of a Windows command line, command_line.h's command_line_quoted: as it is
