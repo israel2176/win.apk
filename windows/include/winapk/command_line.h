@@ -6,6 +6,10 @@
 //   winapk-runtime --exec ... <program> <the app's own arguments>
 // (host/exec_main.cpp), and what follows the program is whatever the app wrote. Whether a line is such a
 // child's is its first argument, which wmain reads before anything else (host/runtime_main.cpp).
+// Both who start such a child write every argument the way it is read back here (command_line_quoted:
+// the shim's posix_spawn and exec, src/bionic/process.cpp, and ProcessBuilder, whose
+// jdk.internal.util.WinApkExec has the same rule in Java), so an argument of the app's is one argument
+// whatever it holds, and never moves the runtime's own.
 // No Windows call: winapk-binder-test checks it.
 
 #pragma once
@@ -55,6 +59,29 @@ inline std::wstring command_line_argument(const std::wstring& line, int index) {
             }
         }
     }
+}
+
+// `a` written as one argument of a command line: as it is when it has nothing that splits or groups,
+// else in quotes, each quote of its own behind a backslash and the backslashes before a quote (its own
+// or the closing one) doubled. command_line_argument, the C runtime and CommandLineToArgvW read back `a`.
+inline std::wstring command_line_quoted(const std::wstring& a) {
+    if (!a.empty() && a.find_first_of(L" \t\n\v\"") == std::wstring::npos) return a;
+    std::wstring r = L"\"";
+    for (size_t i = 0;; ++i) {
+        size_t slashes = 0;
+        while (i < a.size() && a[i] == L'\\') ++i, ++slashes;
+        if (i == a.size()) {
+            r.append(slashes * 2, L'\\');
+            break;
+        }
+        if (a[i] == L'"') {
+            r.append(slashes * 2 + 1, L'\\');
+        } else {
+            r.append(slashes, L'\\');
+        }
+        r += a[i];
+    }
+    return r + L"\"";
 }
 
 // Whether `line` started a program an app runs as a child (winapk-runtime --exec): a process with no

@@ -286,6 +286,7 @@ int main(int argc, char** argv) {
     std::ofstream(text) << "#!/system/bin/sh\necho hi\n";
     check("a script: ENOEXEC (no shell here)", s.spawn(&none, text.c_str(), nullptr, nullptr, args, envs) == 8);
     DeleteFileA(text.c_str());
+    check("a directory: EACCES", s.spawn(&none, temp, nullptr, nullptr, args, envs) == 13);
 
     std::printf(g_failures ? "%d FAILED\n" : "ALL PASSED\n", g_failures);
     return g_failures ? 1 : 0;

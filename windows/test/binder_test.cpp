@@ -200,7 +200,17 @@ void JNICALL Log_print(JNIEnv* env, jclass, jint, jstring tag, jstring msg) {
 // app's own arguments after the program read.
 bool command_line_checks() {
     using winapk::command_line_argument;
+    using winapk::command_line_quoted;
     using winapk::exec_child_command_line;
+    // An argument written by command_line_quoted is read back as it was, and the ones after it too.
+    for (const wchar_t* a : {L"", L"plain", L"a b", L"a\"b", L"\"", L"tail\\", L"a b\\", L"a\\\"b c\\\\", L"--apk",
+                             L"x\" --apk \"C:\\library\\other.apk", L"tab\there", L"\\\\\"\""}) {
+        const std::wstring line = L"rt --exec " + command_line_quoted(a) + L" " + command_line_quoted(L"the end");
+        if (command_line_argument(line, 2) != a || command_line_argument(line, 3) != L"the end" ||
+            !command_line_argument(line, 4).empty() || !exec_child_command_line(line)) {
+            return false;
+        }
+    }
     const std::wstring child = L"\"C:\\Win apk\\bin\\winapk-runtime.exe\" --exec --android-root \"C:\\a b\" "
                                L"/data/local/tool --apk C:\\library\\other.apk";
     return exec_child_command_line(child) && command_line_argument(child, 3) == L"C:\\a b" &&

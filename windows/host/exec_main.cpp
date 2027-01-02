@@ -9,8 +9,10 @@
 // in winapk-exec-test), so the loader is not shipped twice. Started by the Bionic shim's posix_spawn
 // and exec family (src/bionic/process.cpp) and by Java's ProcessBuilder for a program file (the
 // java.base overlay's jdk.internal.util.WinApkExec), with the parent's mapping of Android's paths
-// and the environment it gave. The program's standard streams are this process's (the spawner
-// hands them over). It runs on a thread with Linux's 8 MB main stack.
+// and the environment it gave: from either, the environment of the parent's native code (the shim's
+// `environ`, or the one the spawn named), ProcessBuilder's with the variables the app changed in the
+// builder's over it; never this process's Windows variables. The program's standard streams are this
+// process's (the spawner hands them over). It runs on a thread with Linux's 8 MB main stack.
 //
 // The program is mapped by the same guest linker and Bionic shim an app's libraries are (its
 // DT_NEEDED libraries found beside it, as the app's native library directory has them), its
