@@ -7,6 +7,7 @@
 #                                                       ├─ AOSP app layer: task restore; lifecycle, accessibility tree (Ubuntu, informational)
 #                                                       ├─ AOSP graphics (Skia, minikin)
 #                                                       ├─ Package (preview + installer)
+#                                                       ├─ Apps users reported ─ their report  (informational; pull requests: eight apps, nightly: all)
 #                                                       └─ Sweep 1/4 .. 4/4 ─ Sweep report  (only when asked)
 #                  ┌─ UI gate: Android's side (Ubuntu) ─┐
 #                  └─ Build (Windows) ──────────────────┴─ UI gate: probe, apps (Windows, one job each)
@@ -17,7 +18,10 @@
 # one app of each kind) and fails when one of them no longer draws. The whole
 # corpus (apps.txt, over four machines) runs only when asked for: Actions >
 # CI > Run workflow, on the branch, with "Full compatibility sweep" ticked.
-# Its report ranks what blocks apps; it fails nothing. "What changed" skips the
+# Its report ranks what blocks apps; it fails nothing. The apps users reported
+# (user_apps.txt, commercial ones, fetched from APKPure each time and never kept) run
+# on pull requests, eight of them, and every night and by hand, all, and fail nothing
+# either. "What changed" skips the
 # stages a pull request cannot affect: a launcher-only change builds, checks the
 # launcher and packages, but runs no app. A new push to a pull request cancels
 # its run still in progress.
@@ -65,6 +69,10 @@ on:
         description: 'Full compatibility sweep (every app of apps.txt, on four machines)'
         type: boolean
         default: true
+      user_apps:
+        description: 'Apps users reported (every app of user_apps.txt, fetched from APKPure, on four machines)'
+        type: boolean
+        default: true
   schedule:
     # main, every night but Shabbat's (01:17 UTC Sunday to Friday, off the hour when GitHub's
     # schedules crowd; 03:17-04:17 in Israel): the tests, the smoke set and the package. Thursday
@@ -94,6 +102,8 @@ jobs:
       full_sweep: ${{ steps.diff.outputs.full_sweep }}
       ui: ${{ steps.diff.outputs.ui }}
       google_apps: ${{ steps.diff.outputs.google_apps }}
+      user_apps: ${{ steps.diff.outputs.user_apps }}
+      user_apps_shards: ${{ steps.diff.outputs.user_apps_shards }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -148,8 +158,19 @@ jobs:
           full_sweep=false
           [[ "${{ github.event_name }}" == workflow_dispatch && "${{ inputs.full_sweep }}" == true ]] && full_sweep=true
           [[ "${{ github.event_name }}" == schedule && "${{ github.event.schedule }}" == '17 2 * * 5' ]] && full_sweep=true
-          printf 'build=%s\ntests=%s\nlauncher=%s\npackage=%s\nfull_sweep=%s\nui=%s\ngoogle_apps=%s\n' \
-            "$build" "$tests" "$launcher" "$package" "$full_sweep" "$ui" "$google_apps" | tee -a "$GITHUB_OUTPUT"
+          # The apps users reported: user_apps.py's --set. A pull request that can move an app boots the few
+          # marked "pr", on one machine; by hand and every night, all of them (Thursday's extra run is
+          # minutes after that night's own, which has them).
+          user_apps=none user_apps_shards='[1]'
+          case "${{ github.event_name }}" in
+            pull_request) [[ $tests == true ]] && user_apps=pr ;;
+            workflow_dispatch) [[ "${{ inputs.user_apps }}" == true ]] && user_apps=all ;;
+            schedule) [[ "${{ github.event.schedule }}" != '17 2 * * 5' ]] && user_apps=all ;;
+          esac
+          [[ $user_apps == all ]] && user_apps_shards='[1,2,3,4]'
+          printf 'build=%s\ntests=%s\nlauncher=%s\npackage=%s\nfull_sweep=%s\nui=%s\ngoogle_apps=%s\nuser_apps=%s\nuser_apps_shards=%s\n' \
+            "$build" "$tests" "$launcher" "$package" "$full_sweep" "$ui" "$google_apps" "$user_apps" "$user_apps_shards" |
+            tee -a "$GITHUB_OUTPUT"
 
   guest:
     name: Guest libraries (x86_64, arm64)
@@ -257,9 +278,11 @@ jobs:
           "$RUNNER_TEMP/linux-syscalls-test" /usr/include/x86_64-linux-gnu/asm/unistd_64.h /usr/include/asm-generic/unistd.h
           g++ -std=c++17 -Wall -Wextra -Werror windows/test/sensor_model_test.cpp -o "$RUNNER_TEMP/sensor-model-test"
           "$RUNNER_TEMP/sensor-model-test"
-          # The sweep's backlog over made-up logs, and --screens over a stand-in for the runtime.
+          # The sweep's backlog over made-up logs, --screens over a stand-in for the runtime, and the apps
+          # users reported over a stand-in for apkeep (user_apps.txt itself must read too).
           python3 windows/test/compat/backlog_test.py
           python3 windows/test/compat/sweep_screens_test.py
+          python3 windows/test/compat/user_apps_test.py
       - name: Install nasm, ninja and clang's sanitizer runtime
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ninja-build clang libclang-rt-18-dev zlib1g-dev
       - name: Build
@@ -2929,6 +2952,100 @@ jobs:
             sweep/logs/
             sweep/frames/
 
+  user-apps:
+    # The apps users opened issues about (windows/test/compat/user_apps.txt), each fetched from
+    # APKPure with the staged apkeep as the launcher's Google services setup does and checked with
+    # --verify-apk (user_apps.py), then booted headless by the same sweep. On a pull request the
+    # eight marked "pr", on one machine; at night and by hand all of them, on four. Informational,
+    # and not one of "CI result"'s stages: APKPure is outside and the apps change under the list,
+    # so a fetch or an app that fails is a row of the report, and a job that could not run at all
+    # does not fail the run. They are commercial apps: no APK is cached or uploaded.
+    name: Apps users reported ${{ matrix.shard }}/${{ strategy.job-total }} (informational)
+    needs: [changes, build]
+    if: needs.changes.outputs.user_apps != 'none'
+    runs-on: windows-latest
+    timeout-minutes: 150
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.user_apps_shards) }}
+    env:
+      PYTHONUTF8: '1'  # an app's version name or message need not be in the runner's code page
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false  # this job runs other people's apps
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-stage
+          path: stage
+      - name: Fetch the apps from APKPure
+        timeout-minutes: 45
+        run: >-
+          python windows/test/compat/user_apps.py --apkeep stage/bin/tools/apkeep.exe --runtime stage
+          --apks user-apks --out user-apps --set ${{ needs.changes.outputs.user_apps }}
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      # 600 frames (10 s after the first) and 300 s, not the sweep's 300 and 180: these go from a splash
+      # to their first real screen, and most are arm64, whose code is not translated yet on a first run.
+      - name: Boot them
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        shell: pwsh
+        run: |
+          if (-not (Test-Path user-apks/apps.txt)) { "nothing was fetched"; exit 1 }
+          # The staged JRE and one framework archive for all apps, as in the smoke test.
+          $env:WINAPK_CDS_DIR = "$PWD\cds"
+          ./stage/bin/winapk-runtime.exe --cds-prepare --data "$PWD\cds-prepare"
+          if ($LASTEXITCODE -ne 0) { Get-Content cds/dump.log -Tail 50; exit 1 }
+          python windows/test/compat/sweep.py --runtime stage --apps user-apks/apps.txt `
+            --apks user-apks --out user-apps --frames 600 --timeout 300
+      # By name, never user-apps/ whole nor user-apks/: nothing of an app but its log and last frame.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: user-apps-shard-${{ matrix.shard }}
+          retention-days: 3
+          path: |
+            user-apps/report.json
+            user-apps/user_apps_fetch.json
+            user-apps/fetch/*.log
+            user-apps/logs/**/*.log
+            user-apps/frames/*.bmp
+
+  user-apps-report:
+    name: Apps users reported, report (informational)
+    needs: [changes, user-apps]
+    if: ${{ !cancelled() && needs.user-apps.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: user-apps-shard-*
+          path: parts
+      # No --baseline: drew.txt is the F-Droid corpus'. The summary has the apps' table and the backlog
+      # of what stopped them; the whole report is in the artifact.
+      - name: Merge the shards
+        run: |
+          python3 windows/test/compat/sweep.py --merge parts/* --out user-apps --baseline "" \
+            --user-apps-set ${{ needs.changes.outputs.user_apps }}
+          awk '/^## /{on = /^## (Apps users reported|Backlog)/} on' user-apps/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: user-apps
+          path: |
+            user-apps/report.md
+            user-apps/report.json
+            user-apps/user_apps_fetch.json
+            user-apps/user_apps_state.txt
+            user-apps/backlog.md
+            user-apps/backlog.json
+            user-apps/logs/
+            user-apps/frames/
+
   package:
     # A ready-to-run folder for trying apps by hand (the staged runtime, with
     # Win.apk.exe, and a Java runtime) and the installer. Beside the tests,
@@ -2976,7 +3093,7 @@ jobs:
     # The one check to require (branch protection, "Require status checks to pass"): the stages
     # above each pass, or were skipped because the change cannot affect them. A failed or
     # cancelled stage fails it, and so does "What changed" itself. The compatibility sweep is not
-    # here: its report ranks what blocks apps and fails nothing. Of the conformance lists, ART's
+    # here: its report ranks what blocks apps and fails nothing. Nor are the apps users reported. Of the conformance lists, ART's
     # run-tests and Bionic's tests are: each fails only when a test of its pass.txt was lost (its
     # other steps are informational, continue-on-error), and a night their tools could not be
     # downloaded they are skipped. dEQP is not.
