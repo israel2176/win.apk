@@ -265,7 +265,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Every environment variable read is in windows/README.md's table
         run: python3 windows/scripts/env_table_check.py
-      - name: The device's property list, the system call table, the sensor model and the sweep's backlog
+      - name: The device's properties, ABI and languages, the system call table, the sensor model and the sweep's backlog
         # Nothing to install either, and no Windows call in any of them; -Werror here on a second compiler, the
         # unit tests run the Windows build's. DeviceProps.java is generated from device_props.inc
         # (windows/tools/gen_device_props.py): a stale one would tell Java another device than native code.
@@ -274,6 +274,10 @@ jobs:
           python3 windows/tools/gen_device_props.py --check
           g++ -std=c++17 -Wall -Wextra -Werror -Iwindows/include windows/test/device_props_test.cpp -o "$RUNNER_TEMP/device-props-test"
           "$RUNNER_TEMP/device-props-test"
+          g++ -std=c++17 -Wall -Wextra -Werror -Iwindows/include windows/test/primary_abi_test.cpp -o "$RUNNER_TEMP/primary-abi-test"
+          "$RUNNER_TEMP/primary-abi-test"
+          g++ -std=c++17 -Wall -Wextra -Werror windows/test/system_locales_test.cpp -o "$RUNNER_TEMP/system-locales-test"
+          "$RUNNER_TEMP/system-locales-test"
           g++ -std=c++17 -Wall -Wextra -Werror -Iwindows/include windows/test/linux_syscalls_test.cpp -o "$RUNNER_TEMP/linux-syscalls-test"
           "$RUNNER_TEMP/linux-syscalls-test" /usr/include/x86_64-linux-gnu/asm/unistd_64.h /usr/include/asm-generic/unistd.h
           g++ -std=c++17 -Wall -Wextra -Werror windows/test/sensor_model_test.cpp -o "$RUNNER_TEMP/sensor-model-test"
@@ -566,6 +570,8 @@ jobs:
         run: ./build/winapk-linux-syscalls-test.exe
       - name: Run the device properties test (the one list the shim and SystemProperties start from)
         run: ./build/winapk-device-props-test.exe
+      - name: Run the primary ABI test (which installed apps run as arm64 apps)
+        run: ./build/winapk-primary-abi-test.exe
       - name: Run the crash report test (a guest handler declines, a minidump is written)
         run: |
           mkdir -p crash-scratch
@@ -634,7 +640,10 @@ jobs:
       - name: Run the resolver test (res_query and android_res_* against a name server of its own)
         run: ./build/winapk-resolver-test.exe
       - name: Run the Android path mapper test
-        run: ./build/winapk-paths-test.exe
+        # Then as in an app whose primary ABI is arm64-v8a, which reads an arm64 kernel's /proc/cpuinfo.
+        run: |
+          ./build/winapk-paths-test.exe
+          WINAPK_ARM64_DEVICE=1 ./build/winapk-paths-test.exe
       - name: Run the path rules test (which paths are Android's, the permission store's name in a path)
         run: ./build/winapk-android-paths-test.exe
       - name: Run the audio backend test
@@ -659,6 +668,8 @@ jobs:
         run: ./build/winapk-toast-xml-test.exe
       - name: Run the sensor model test (the PC's readings in Android's units and axes, when an event is due)
         run: ./build/winapk-sensor-model-test.exe
+      - name: Run the system languages test (the one list LocaleList, Java's default locale and ICU start from)
+        run: ./build/winapk-system-locales-test.exe
       - name: Run the print layout test
         run: ./build/winapk-print-layout-test.exe
       - name: Run the window geometry test
@@ -1244,17 +1255,13 @@ jobs:
         run: |
           # android.os.SystemProperties answers the list the shim's property store is compiled from
           # (include/winapk/device_props.inc), and android.os.Build says what the properties say, as on
-          # a device (#85, #432, #496). A plain JVM with no app and no window; then as an app shown an
-          # arm64 device is told (WINAPK_ARM64_DEVICE).
+          # a device (#85, #432, #496). A plain JVM with no app and no window.
           export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
           cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
           "$JAVA_HOME/bin/javac" -cp "$cp" -d build/device-props-test windows/test/java/com/macapk/loader/DevicePropsTest.java
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/device-props-test)" com.macapk.loader.DevicePropsTest \
             | tee device-props-test.log
           grep -q "ALL PASSED" device-props-test.log
-          WINAPK_ARM64_DEVICE=1 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/device-props-test)" \
-            com.macapk.loader.DevicePropsTest | tee device-props-arm64-test.log
-          grep -q "ALL PASSED" device-props-arm64-test.log
       - name: Run the run files test
         run: |
           # Win.apk's run files in apps\<name>\ (the saved task, applinks.txt, host-urls) stay there:
@@ -1520,6 +1527,22 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/installed-paths-test)" \
             com.macapk.loader.InstalledPathsTest | tee installed-paths-test.log
           grep -q "ALL PASSED" installed-paths-test.log
+      - name: Run the app uid test
+        run: |
+          # Every way of asking a package's uid answers from com.macapk.loader.AppUids, as PackageManager does
+          # on a device: with the system broker on a uid per package, off 10000 for all. Each run in a
+          # directory of its own, which app_uids.properties is written to (beside macapk.android.root).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w stage/lib/aosp-resources.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/app-uid-test windows/test/java/com/macapk/loader/AppUidTest.java
+          for broker in 1 0; do
+            mkdir -p "$RUNNER_TEMP/app-uid-$broker"
+            dir="$(cygpath -w "$RUNNER_TEMP/app-uid-$broker")"
+            MACAPK_LOG_LEVEL=7 MACAPK_BROKER=$broker MACAPK_PM_REGISTRY_FILE="$dir\installed_apps.json" \
+              "$JAVA_HOME/bin/java" "-Duser.home=$dir" "-Dmacapk.android.root=$dir\android" \
+              -cp "$cp;$(cygpath -w build/app-uid-test)" com.macapk.loader.AppUidTest "$dir" | tee app-uid-test.log
+            grep -q "ALL PASSED" app-uid-test.log
+          done
       - name: Run the picked folder test
         run: |
           # com.macapk.loader.HostDocumentsProvider: a folder the user picks is primary:<path>, through

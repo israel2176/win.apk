@@ -287,6 +287,10 @@ add_executable(winapk-toast-xml-test test/toast_xml_test.cpp)
 # Windows call in it. test/sensor_model_test.cpp.
 add_executable(winapk-sensor-model-test test/sensor_model_test.cpp)
 
+# The device's one list of system languages (host/system_locales.h), which LocaleList, Locale.getDefault()
+# and ICU all start from. No Windows call in it. test/system_locales_test.cpp.
+add_executable(winapk-system-locales-test test/system_locales_test.cpp)
+
 # Joining a Wi-Fi network for an app (host/wifi_profile.h, host/wifi_session.h): the temporary WLAN
 # profile, and the network before joined again when the app lets go, over a stand-in for Windows' WLAN
 # service. No adapter is touched. test/wifi_connect_test.cpp.
