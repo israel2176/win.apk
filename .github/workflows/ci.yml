@@ -2177,7 +2177,8 @@ jobs:
     # build's staged runtime with AOSP's resources and views, and AOSP 14's ActivityThread running an
     # Application and two activities through their lifecycle on a plain JVM, over the in-process
     # activity manager (windows/test/aospapp). On Ubuntu. The task kept across the end of the app's
-    # process (StateRestoreTest) fails the run: every app's process restores it. The lifecycle,
+    # process (StateRestoreTest) fails the run: every app's process restores it. So does a member of
+    # Android's public API that no longer resolves (windows/test/apicheck/missing.txt). The lifecycle,
     # magnifier and accessibility steps are informational (continue-on-error on each step) and say
     # what they found in the summary.
     name: AOSP app layer
@@ -2205,13 +2206,12 @@ jobs:
       # Android 14's public API, member by member, against the stage as shipped (windows/test/apicheck):
       # every public and protected class, method and field of the SDK's android.jar resolved on the
       # staged class path, over the stage's own jre. Before the steps below, which build into the
-      # stage. Informational: missing.txt beside run.sh is the list a change may not add to; while it
-      # is not checked in, the run writes it and passes, and apicheck-out/missing.txt in the
-      # artifact is the file to check in.
+      # stage. missing.txt beside run.sh is the list a change may not add to: the job's last step fails
+      # when a member is missing that it does not have, and this one only says so in the summary.
       - name: The API check's own test (informational)
         continue-on-error: true
         run: bash windows/test/apicheck/selftest.sh "$RUNNER_TEMP/apicheck-selftest"
-      - name: Android's public API in the stage (informational)
+      - name: Android's public API in the stage
         continue-on-error: true
         run: |
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -2307,6 +2307,19 @@ jobs:
             manifest-out/manifest-compare.txt
             apicheck-out/
             stage/.build/aosp-app.links.txt
+      - name: No member of Android's public API was lost
+        # Last, so that a lost member does not cost the run the steps above. A run that compared nothing
+        # (no SDK was downloaded) decided nothing and fails nothing.
+        run: |
+          if ! grep -q '^\[apicheck\] against ' apicheck-out/apicheck.txt; then
+            echo "::warning::Android's public API: the check did not finish, so missing.txt was not compared"
+            exit 0
+          fi
+          lost=$(grep '^NEW ' apicheck-out/apicheck.txt | head -n 20 | sed 's/^NEW //' | paste -sd '|' | sed 's/|/, /g' || true)
+          if [[ -n "$lost" ]]; then
+            echo "::error::Android's public API: no longer resolves (not in windows/test/apicheck/missing.txt): $lost"
+            exit 1
+          fi
 
   art-tests:
     # ART's own run-tests through Win.apk's DEX converter, on HotSpot (windows/test/artrun,
@@ -2437,9 +2450,10 @@ jobs:
     # That program run through the shim on Windows, a process per suite (windows/test/bionictests/run.py,
     # docs/research/core-compat.md section 8): how much of Bionic's behaviour the shim has, by
     # Google's own tests. On pull requests and the night's run (when its program was built: a night
-    # the NDK's download fails skips it). How many pass is informational, and so are the symbols,
-    # CtsJniTestCases and Robolectric's tests below; that no test of
-    # windows/test/bionictests/pass.txt was lost is one of "CI result"'s stages (the last step).
+    # the NDK's download fails skips it). How many pass is informational, and so are CtsJniTestCases
+    # and Robolectric's tests below; that no test of windows/test/bionictests/pass.txt was lost, and no
+    # symbol that missing.txt and ndk_missing.txt beside it do not have, is one of "CI result"'s
+    # stages (the last steps).
     # The summary says how many pass and which of the list no longer do.
     name: Bionic's tests through the shim (pass.txt must hold)
     needs: [changes, build, bionic-tests-build]
@@ -2497,9 +2511,9 @@ jobs:
         continue-on-error: true
         run: |
           # The names of the NDK's libraries other than Bionic's (x86_64, API 34) that dlsym finds in a
-          # running app (symbols.py --ndk), against ndk_missing.txt, which may only shrink. While that
-          # list has only its header every missing name is new: ndk-symbols/missing.txt in the
-          # artifact is what to fill it from.
+          # running app (symbols.py --ndk), against ndk_missing.txt, which may only shrink: the step
+          # "No symbol was lost" fails when it grew. ndk-symbols/missing.txt in the artifact is this
+          # run's whole list.
           rc=0
           python windows/test/bionictests/symbols.py --ndk "$(cygpath -w "$PWD/stage/bin/winapk-runtime.exe")" \
             "$(cygpath -w "$PWD/bionic-tests-out/ndksymbols")" "$(cygpath -w "$PWD/ndk-symbols")" || rc=$?
@@ -2539,6 +2553,21 @@ jobs:
             echo "::error::Bionic's tests of windows/test/bionictests/pass.txt that no longer pass: $lost"
             exit 1
           fi
+      - name: No symbol was lost
+        # As above, for the two lists of missing symbols: symbols.py's summaries name what is missing and was
+        # not. A count that was not made (the probe app did not reach its end) fails nothing.
+        if: always()
+        run: |
+          bad=0
+          for part in bionic-symbols ndk-symbols; do
+            if ! grep -q '^| Library ' "$part/summary.md"; then
+              echo "::warning::$part: not counted, so its list of missing symbols was not checked"
+              continue
+            fi
+            lost=$(grep 'missing that were not:' "$part/summary.md" | tr -d '*`\r' | cut -c1-1000 || true)
+            [[ -z "$lost" ]] || { echo "::error::$part: $lost"; bad=1; }
+          done
+          exit $bad
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2548,6 +2577,7 @@ jobs:
             bionic-results/results.txt
             bionic-results/summary.md
             bionic-results/lost.txt
+            bionic-results/alone.txt
             bionic-symbols/*
             bionic-results/logs/**
             jnicts-results/*.txt
@@ -3116,10 +3146,11 @@ jobs:
     # The one check to require (branch protection, "Require status checks to pass"): the stages
     # above each pass, or were skipped because the change cannot affect them. A failed or
     # cancelled stage fails it, and so does "What changed" itself. The compatibility sweep is not
-    # here: its report ranks what blocks apps and fails nothing. Nor are the apps users reported. Of the conformance lists, ART's
-    # run-tests and Bionic's tests are: each fails only when a test of its pass.txt was lost (its
-    # other steps are informational, continue-on-error), and a night their tools could not be
-    # downloaded they are skipped. dEQP is not.
+    # here: its report ranks what blocks apps and fails nothing. Nor are the apps users reported. Of the
+    # conformance lists, ART's run-tests and Bionic's tests are: each fails only when a test of its
+    # pass.txt was lost, or a symbol for Bionic's job (its other steps are informational,
+    # continue-on-error), and a night their tools could not be downloaded they are skipped. "AOSP app
+    # layer" fails when a member of the public API was lost. dEQP is not here.
     name: CI result
     if: always()
     needs: [changes, guest, launcher, codecs, build, unit-tests, runtime-tests, aosp-graphics, smoke, aosp-app, art-tests, bionic-tests, ui-oracle, ui-gate, package]

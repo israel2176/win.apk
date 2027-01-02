@@ -64,17 +64,12 @@ when the stage has the shipped one (`bake_jre.sh`), else from the JDK running th
 ### The list
 
 `missing.txt` is this gate's only state: blank lines and lines that start with `#` are comments, every
-other line is one line of the tool's output. It is **not in the tree until CI has seeded it**, since
-it can only come from a real stage:
+other line is one line of the tool's output. It can only come from a real stage: it was seeded from
+CI's run of 2027-01-02 (`apicheck-out/missing.txt` of the "AOSP app layer" job's artifact), and CI
+fails since on a line it does not have. With no `missing.txt`, `run.sh` writes it from the run (two
+comment lines, then the list) beside itself and passes.
 
-1. With no `missing.txt`, `run.sh` writes it from the run (two comment lines, then the list) beside
-   itself and passes. In CI that copy is lost with the checkout, so the job uploads `<out>/` as an
-   artifact.
-2. Download `missing.txt` from that run's artifact and check it in as
-   `windows/test/apicheck/missing.txt` (the comment lines are optional). From then on the gate is
-   on.
-
-Updating it later is the same: a run's `<out>/missing.txt` is always the whole current list. Lines may
+A run's `<out>/missing.txt` is always the whole current list. Lines may
 be taken out (a member was added: the point of the list is to be worked down, most used first; see
 `ApiCheck.java` for which members apps name). A line may be added only with its reason in the pull
 request, in two cases: a class that arrived with members missing (its `C` line goes, `M` and `F`

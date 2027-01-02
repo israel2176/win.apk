@@ -236,9 +236,11 @@ That count was made once, by hand. It is a gate now:
 `windows/test/apicheck/run.sh` resolves every public and protected class,
 method and field of `android.jar` against the staged class path
 (`ApiSurface.java`; the JDK's and the patched classes first) and compares the
-result with `missing.txt`, a list that may only shrink. An informational step
-in CI until the list is seeded from a first run on the stage with the shipped
-`jre`; `windows/test/apicheck/README.md`.
+result with `missing.txt`, a list that may only shrink: CI's "AOSP app layer" job
+fails on a member the list does not have. Seeded from CI's run of 2027-01-02, on
+the stage with the shipped `jre`: of 5,716 classes and 81,694 methods and fields
+of the SDK's API, 1,691 lines do not resolve (315 classes, 1,199 fields, 164
+methods, 13 superclasses); `windows/test/apicheck/README.md`.
 
 An app that names one of the 7,176 gets `NoSuchMethodError`,
 `NoSuchFieldError` or `NoClassDefFoundError`. Most absent classes are whole
@@ -673,7 +675,8 @@ script writes both lists. `run.py` runs the program as the shim's
 `posix_spawn` runs an app's child program (`--exec`, `host/exec_main.cpp`),
 one process per suite, marks a test that ends the process as CRASH and one
 that does not end as TIMEOUT, and runs the rest of its suite again; a test
-that fails runs once more in a process of its own, as on a device. Death
+that fails runs once more in a process of its own, as on a device, and one that
+passes only there is named in `alone.txt` and the summary. Death
 tests are left out: they need `fork`, which the shim does not have (#117).
 Two CI jobs on pull requests and every night: the program built on Ubuntu, run
 on Windows; `pass.txt` beside the script is the list a change must not
@@ -800,16 +803,34 @@ shim and then the host's resolvers in turn (`host/guest_libs.cpp`,
 `resolve_system`), and only the runtime has them all. So an app asks: the
 probe APK `ndksymbols.apk` dlopens each library and dlsyms each name in
 `winapk-runtime`, and logs the ones it is not given (`NDKSYM` lines).
-`ndk_missing.txt` is the list a change must not lengthen; a step of the
-Bionic tests' job, informational.
+`ndk_missing.txt` is the list a change must not lengthen: the Bionic tests' job
+fails when it would grow.
 
 What the count says and does not: a name counts when `dlsym` finds it under
 any system library's name, so it says the name is answered, not which library
 answers it nor that it behaves as Android's. libicu's share depends on the
-PC's `icu.dll`. The per-library shares belong here once CI has run it:
-`ndk_missing.txt` holds only its header until it is filled from the first
-run's `missing.txt`, and until then the step reports every missing name as
-new.
+PC's `icu.dll`.
+
+CI's run of 2027-01-02: **2,472 of 2,763 (89.5%)**. All of `libGLESv2`, `libGLESv3`, `libOpenSLES`, `libbinder_ndk`, `libjnigraphics`, `libnativehelper`, `libneuralnetworks`;
+of the others:
+
+| Library | Symbols | In Win.apk |
+|---|---:|---:|
+| `libEGL` | 73 | 55 |
+| `libGLESv1_CM` | 278 | 221 |
+| `libOpenMAXAL` | 44 | 0 |
+| `libaaudio` | 67 | 56 |
+| `libamidi` | 14 | 0 |
+| `libandroid` | 323 | 256 |
+| `libcamera2ndk` | 69 | 57 |
+| `libicu` | 306 | 300 |
+| `liblog` | 18 | 6 |
+| `libmediandk` | 300 | 268 |
+| `libnativewindow` | 30 | 26 |
+| `libstdc++` | 13 | 12 |
+| `libsync` | 3 | 0 |
+| `libvulkan` | 233 | 231 |
+| `libz` | 93 | 85 |
 
 ## 9. CtsJniTestCases in Win.apk
 
@@ -996,7 +1017,7 @@ requests each (#210, #211, #240).
 |---|---|---|---|
 | 1 | The suites as non-shrinking base-versus-head gates | Remove `continue-on-error` from the Symbols step | Remains: the step is still informational. Only Bionic's and ART's `pass.txt` fail their jobs |
 | 2 | An unresolved strong symbol fails `dlopen`, as Bionic does | Log every stubbed import per library at load; report it in the smoke job | Done: the `stub-imports` lines, and the smoke report's backlog. Refusing the library remains |
-| 3 | API-surface and NDK-symbol gates | `android.jar` 34 against the staged jars with a `missing.txt` that cannot grow | Done as tools and informational CI steps (`test/apicheck/`, `symbols.py --ndk`). Remains: both lists are unseeded |
+| 3 | API-surface and NDK-symbol gates | `android.jar` 34 against the staged jars with a `missing.txt` that cannot grow | Done (`test/apicheck/`, `symbols.py --ndk`): both lists are seeded, and CI fails when either would grow |
 | 4 | Finish #393: PackageManager's records only from AOSP's parser | Read `framework-res-34.apk`'s permissions through the parser | Remains (`BrokerPermissions.platform` reads it with `Manifest.parse`) |
 | 5 | Take the remaining drop-in classes, then `Intent`, `Bundle`, `Uri` | Rerun the classifier, extend `DATA_TAKE` for `android.util` | Remains |
 | 6 | Bionic or upstream source for kernel-free libc (libm, regex, printf/scanf, strtod) | msun as `third_party/libm`, built as tzcode is | Remains |
