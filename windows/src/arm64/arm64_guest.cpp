@@ -594,16 +594,21 @@ std::string where(uint64_t pc) {
     return buf;
 }
 
+// The end of the app at a fault no handler of its took: the crash, with where the code was.
+[[noreturn]] void stopped(Cpu& c, uint32_t insn, const char* what) {
+    std::fprintf(stderr, "[win.apk] arm64 guest stopped: %s, instruction 0x%08x at %s (lr %s)\n", what, insn,
+                 where(c.pc).c_str(), where(c.x[30]).c_str());
+    std::fflush(stderr);
+    std::abort();
+}
+
 // An instruction that traps: SIGTRAP for a BRK, SIGILL for one that is undefined, to the app's handler.
 void fault(Cpu& c, uint32_t insn, const char* what) {
     if (t_state && &c == &t_state->cpu) {
         const bool brk = (insn & 0xffe0001f) == 0xd4200000;
         bionic::signal_deliver_arm64_trap(brk, c.pc);
     }
-    std::fprintf(stderr, "[win.apk] arm64 guest stopped: %s, instruction 0x%08x at %s (lr %s)\n", what, insn,
-                 where(c.pc).c_str(), where(c.x[30]).c_str());
-    std::fflush(stderr);
-    std::abort();
+    stopped(c, insn, what);
 }
 
 void svc(Cpu& c, uint32_t) {
@@ -817,6 +822,8 @@ int64_t run_fenv(Cpu& c, Intrinsic kind) {
     }
 }
 
+void host_call(Cpu& c, uint64_t target);
+
 bool run_intrinsic(Cpu& c, uint64_t target) {
     const uint64_t base = reinterpret_cast<uint64_t>(g_intrinsics);
     if (target < base || target >= base + kIntrinsicCount) return false;
@@ -879,7 +886,15 @@ bool run_intrinsic(Cpu& c, uint64_t target) {
             c.pc = c.x[30];
             break;
         default: {  // longjmp, _longjmp, siglongjmp
-            if (buf[21] != (kJmpBufMagic ^ buf[12])) fault(c, 0, "longjmp to a jmp_buf setjmp did not fill");
+            if (buf[21] != (kJmpBufMagic ^ buf[12])) {
+                // Bionic's longjmp checks the jmp_buf's checksum and ends in async_safe_fatal with this message:
+                // the log's line, the abort message, then abort's SIGABRT, which the app's handler may leave
+                // by a siglongjmp of its own, and no SIGILL.
+                bionic::log_line(7, "libc", "setjmp checksum mismatch");
+                bionic::set_abort_message("setjmp checksum mismatch");
+                host_call(c, reinterpret_cast<uint64_t>(mini_bionic_resolve("abort")));
+                return true;
+            }
             const uint64_t value = uint32_t(c.x[1]);
             std::memcpy(&c.x[19], buf, 12 * sizeof(uint64_t));
             c.sp = buf[12];
@@ -941,9 +956,11 @@ template <typename Call> void watch_stack_around(const Cpu& c, uint64_t target, 
 
 void host_call(Cpu& c, uint64_t target) {
     if (target == 0) {
-        // SIGSEGV at address 0, to a handler that may have the guest go on elsewhere.
+        // SIGSEGV at address 0 (SEGV_MAPERR), to a handler that may have the guest go on elsewhere. With no
+        // handler, or one that returned to the same call, it is the crash a device's SIGSEGV ends in, and
+        // never a SIGILL: a device runs the handler again and again there, which nothing is to be had from.
         if (bionic::signal_deliver_access_fault(0, 8)) return;
-        fault(c, 0, "call through a null function pointer");
+        stopped(c, 0, "SIGSEGV at address 0, a call through a null function pointer");
     }
     if (run_intrinsic(c, target)) return;
     SysvCallFrame f;

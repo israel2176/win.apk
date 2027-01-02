@@ -187,6 +187,9 @@ void run_faults(winapk::GuestLinker& linker, const char* file) {
     int r = run("fault_siglongjmp");
     check("a SIGSEGV handler leaves by siglongjmp: a load, the mask after it, a store, memcpy, a null call, raise",
           r == 63, std::to_string(r));
+    r = run("fault_not_sigill");
+    check("longjmp on an unfilled jmp_buf is SIGABRT and a null call SIGSEGV, neither a SIGILL", r == 7,
+          std::to_string(r));
     r = run("fault_in_callback");
     check("... from a callback of qsort to before the call", r == 3, std::to_string(r));
     r = run("fault_mprotect");
