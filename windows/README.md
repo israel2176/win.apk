@@ -1702,6 +1702,29 @@ over log lines, not outcomes: a crash can give two rows, and an app's own
 "not implemented" line counts. `backlog_test.py` and `sweep_screens_test.py`
 check both on made-up logs and a stand-in runtime.
 
+**The apps users reported.** The corpus is F-Droid's, which has none of the apps
+people open issues about. `test/compat/user_apps.txt` lists those, by package:
+the issues that reported each, what its headless run is expected to do today and why, and
+its signing certificate once known. They are commercial apps, so no APK is
+kept in the repository, a cache or an artifact: `user_apps.py` fetches each from
+APKPure with the staged apkeep, asking as Win.apk's device does (Android 14;
+x86_64, then arm64-v8a: the newest version with code for either), checks it with
+`--verify-apk` and writes the corpus `sweep.py --apps` then boots:
+
+```sh
+python windows/test/compat/user_apps.py --apkeep <stage>/bin/tools/apkeep.exe --runtime <stage> \
+    --apks <apks dir> --out <report dir> [--set all|pr] [--only pkg,...] [--shard I/N]
+python windows/test/compat/sweep.py --runtime <stage> --apps <apks dir>/apps.txt --apks <apks dir> --out <report dir>
+python windows/test/compat/sweep.py --merge <report dir>... --out <report dir> --baseline "" [--user-apps-set all|pr]
+```
+
+The merged report's "Apps users reported" has a row per app: fetched or why not,
+its status, the first crash signature of its log, its issues, and its state
+against `user_apps_state.txt` (the last accepted sweep's, copied from the
+report's file of that name; absent until then). An app that could not be fetched
+is a row, not a failure. "Drew" is any first screen, a login too: the kept
+frame shows which. `user_apps_test.py` checks it with stand-ins for apkeep and the runtime.
+
 In CI, every pull request that touches the runtime boots the smoke set,
 `test/compat/smoke.txt`: ten apps, one of each kind (Java, Kotlin, Compose,
 JNI, libGDX, SDL, NativeActivity, React Native, a WebView shell, an
@@ -1714,6 +1737,13 @@ whose first frame comes about 2.5 s after the window's on a runner) drew or
 not by a few hundred ms at 150, on main as on branches. It runs as four shards on four machines, then joins them:
 the ranked report is the run's summary, and the report, the logs and the last
 frames are the `compat-sweep` artifact. It fails nothing.
+
+The apps users reported run in the same pipeline, as the informational jobs "Apps
+users reported": on a pull request that can move an app, the eight lines marked
+`pr` (the most reported of those expected to draw), on one machine; every night
+and by hand (Run workflow, "Apps users reported", ticked by default) all of
+them, on four. Each gets 600 frames and 300 s: they go from a splash to their
+first real screen, and most are arm64, untranslated on a first run.
 
 ### Every screen: the screens crawl
 
@@ -1925,7 +1955,6 @@ start; those throw alike on both sides, and only a difference counts.
 |---|---|---|
 | `.github/workflows/ci.yml` | Every pull request (one that touches nothing under `windows/`, `runtime/` or CI's own files runs only What changed and CI result); by hand; a push to `main` (build only, and the UI gate's caches); every night on `main` but Shabbat's (01:17 UTC, Sunday to Friday: everything a pull request runs; Thursday night, Friday 02:17 UTC: the full sweep too) | The pipeline below |
 | `.github/workflows/ui-sweep.yml` | By hand only: an F-Droid package or an APK URL, and a branch | The screens sweep of one app, Android's side on Ubuntu and Win.apk's on Windows, with pictures ([The UI gate](#the-ui-gate-only-closer-to-android)) |
-| `.github/workflows/reported.yml` | By hand (a branch, optionally some packages), and on a pull request that changes it or `windows/test/compat/reported.txt` | The Play apps users reported and fixes were merged for, downloaded from APKPure with the staged apkeep and booted headless by `sweep.py` on the branch's newest CI build; fails when a downloaded one does not draw |
 | `.github/workflows/windows-release.yml` | By hand only, with a tag such as `v1.0.0`, and whether it is a pre-release (not by default) | Builds with `-DWINAPK_VERSION=<tag>`, stages, packages `Win.apk-windows-x64.zip` with the JRE from `bake_jre.sh` and `package/README.txt`, first checks that a run of `ci.yml` on the same commit, nightly or by hand, succeeded (CI passed on this commit; "Skip the CI check" overrides it for an urgent fix), smoke-tests the package (boots an APK headless), builds `Win.apk-Setup.exe` with Inno Setup, and publishes both as a GitHub release (or pre-release) with `package/RELEASE_NOTES.md` as the notes |
 
 `ci.yml`'s jobs, in the order they can start:
@@ -1935,7 +1964,7 @@ start; those throw alike on both sides, and only a difference counts.
 | What changed | Ubuntu | | Reads the pull request's files: docs alone, or files outside `windows/`, `runtime/` and CI's own, run nothing; `launcher/` or `package/` alone build and package but run no app; anything else runs everything, and the UI gate when the framework, the host, the loader or the gate changed. By hand or at night, everything (but Google's pinned apps, which ask APKPure, by hand only); a push to `main`, the build alone (and the UI gate's caches) |
 | Guest libraries | Ubuntu | What changed | The x86_64 and arm64 test libraries and the end-to-end inputs (`test/build_guest.sh`, `test/build_e2e.sh`) |
 | Launcher check | Ubuntu | What changed | The launcher compiled with MinGW-w64, warnings as errors: an answer in about a minute |
-| Linux checks (the environment table, ASan, UBSan, fuzz) | Ubuntu | What changed | First `scripts/env_table_check.py`: every `WINAPK_*`/`MACAPK_*` variable the code reads has a row in the table above. Then what has no Windows call, with a second compiler and warnings as errors: `gen_device_props.py --check` and `device_props_test.cpp`, `linux_syscalls_test.cpp` against this machine's kernel headers, `sensor_model_test.cpp`, and the sweep's `backlog_test.py` and `sweep_screens_test.py`. Then the software codecs' and the NDK muxer's tests under AddressSanitizer and UndefinedBehaviorSanitizer (`test/soft_codecs/`), then, whether or not those passed, `test/sanitize/run.sh`: the unit tests that make no Windows call under both sanitizers and 60 s of libFuzzer over the app file parser (`shell/apk_icon.cpp` `find_icon`; a finding is in the `sanitize` artifact). 30 minutes at most |
+| Linux checks (the environment table, ASan, UBSan, fuzz) | Ubuntu | What changed | First `scripts/env_table_check.py`: every `WINAPK_*`/`MACAPK_*` variable the code reads has a row in the table above. Then what has no Windows call, with a second compiler and warnings as errors: `gen_device_props.py --check` and `device_props_test.cpp`, `linux_syscalls_test.cpp` against this machine's kernel headers, `sensor_model_test.cpp`, and the sweep's `backlog_test.py`, `sweep_screens_test.py` and `user_apps_test.py`. Then the software codecs' and the NDK muxer's tests under AddressSanitizer and UndefinedBehaviorSanitizer (`test/soft_codecs/`), then, whether or not those passed, `test/sanitize/run.sh`: the unit tests that make no Windows call under both sanitizers and 60 s of libFuzzer over the app file parser (`shell/apk_icon.cpp` `find_icon`; a finding is in the `sanitize` artifact). 30 minutes at most |
 | Build | `windows-latest` | What changed | Every CMake target with MSYS2 CLANG64 through ccache (the cache is restored from the newest run, `main`'s for a pull request's first one), then `stage_runtime.sh build stage` and `bake_jre.sh` into `stage/jre`. Uploads `winapk-binaries` (every exe, and `build/java/android-framework.jar`) and `runtime-stage` |
 | Unit tests | `windows-latest` | Guest libraries, Build | Every test program above, the arm64 AOT translation included |
 | Runtime tests | `windows-latest` | Guest libraries, Build | The tests that need the staged jars or ANGLE, reflection over every class of the staged framework jars (`scripts/ReflectScan.java`), the APK booted headless and in a window (`headless-boot` artifact), the GMS CLI, and the frame bench in a window, its frame times in the run's summary ([Frame time](#frame-time)). The tests on a plain JVM take `build/java/android-framework.jar` (the framework as compiled, uploaded with the binaries): the stage's lacks what AOSP's views and resources shadow, whose own classes need natives only `winapk-runtime` binds |
@@ -1948,8 +1977,10 @@ start; those throw alike on both sides, and only a difference counts.
 | UI gate, `<target>` | `windows-latest` × 3 | Build, UI gate's Android side | One per target: Win.apk at the base and at the head (`gate_side.sh`), then `regress.py`; fails on a `REGRESSED`, `FARTHER` or `MISSING` line, with the first of them in the summary (`ui-gate-<target>` artifact) |
 | Sweep 1/4 to 4/4 | `windows-latest` × 4 | Build | By hand, with "Full compatibility sweep", and Thursday night's run: a quarter of the corpus each (`--shard`), each with its own APK cache, on the staged JRE with one framework archive (`--cds-prepare`); with `--screens 240`, each app that drew gets up to four minutes of its other exported activities |
 | Sweep report | Ubuntu | Sweep | `sweep.py --merge`: the run's summary and the `compat-sweep` artifact, with `drew.txt`, the packages that drew, and against the baseline `test/compat/drew.txt` the report's "No longer drew" and "Newly drew" sections; the report ends with the backlog over every shard's logs (`backlog.md`, `backlog.json` in the artifact) |
+| Apps users reported 1/N to N/N | `windows-latest` × 1 or 4 | Build | On pull requests that run the tests, the eight apps marked `pr` in `test/compat/user_apps.txt`; at night and by hand, all of them over four machines: fetched from APKPure (`user_apps.py`), then booted headless by `sweep.py` ([The compatibility sweep](#the-compatibility-sweep)). Informational (`continue-on-error` on the job): an app that fails, or APKPure being down, fails nothing |
+| Apps users reported, report | Ubuntu | Apps users reported | `sweep.py --merge`: the apps' table and the backlog in the run's summary, and the `user-apps` artifact with the whole report, the logs and the last frames; no APK is in any artifact |
 | Package | `windows-latest` | Build | The staged folder with its JRE (`winapk-preview`) and the installer (`winapk-setup`); beside the tests, not after them. Then `scripts/footprint_check.py` fails the job when the installed folder or the installer is over its budget ([Footprint](#footprint)) |
-| CI result | Ubuntu | Every job above but the sweep | Passes when each passed or was skipped as unaffected, fails when one failed or was cancelled: the one check for `main`'s branch protection to require |
+| CI result | Ubuntu | Every job above but the sweep, dEQP and the apps users reported | Passes when each passed or was skipped as unaffected, fails when one failed or was cancelled: the one check for `main`'s branch protection to require |
 
 A new push to a pull request cancels its run in progress; a night's run is not cancelled by a merge. Dependabot (`.github/dependabot.yml`) opens one pull request a week at most (Monday morning, Israel time) with the workflows' action updates. Nothing is released
 automatically, and a release needs a full CI run that passed on its commit. The platform resource APK, ANGLE, the compile cache, the

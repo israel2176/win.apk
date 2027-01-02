@@ -115,6 +115,11 @@ first screen. The list is `windows/test/compat/apps.txt`; every pull request
 that touches the runtime boots ten of them (`smoke.txt`) and fails if one no
 longer draws.
 
+The apps users reported in issues, which are not on F-Droid, have a list of
+their own, `windows/test/compat/user_apps.txt`. CI fetches them from APKPure and
+boots them the same way, eight on a pull request and all of them at night; the run's
+summary says what happened to each, and nothing fails on it.
+
 The last full run (2026-11-27, [CI run 45996001968](https://github.com/israel2176/win.apk/actions/runs/45996001968),
 that day's `main` with #232 and #235):
 **90 of 92 drew their first screen.** Terminal (`com.termoneplus`) ran, but its

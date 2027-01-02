@@ -8,6 +8,7 @@ blocks them, ranked by how many apps each problem affects.
              [--shard I/N] [--only-from smoke.txt] [--require-drew]
              [--screens SECONDS] [--backlog-top 25]
     sweep.py --merge <report dir>... --out <report dir> [--baseline drew.txt] [--backlog-top 25]
+             [--user-apps user_apps.txt] [--user-apps-set all|pr] [--user-apps-state user_apps_state.txt]
     sweep.py --check-budget smoke_budget.txt --out <report dir>
 
 --shard I/N runs only every Nth app starting at the Ith (1-based), so N
@@ -78,6 +79,12 @@ crashed, or finished: it closed itself and nothing took its place) is in the
 app's "screens" in report.json; what they reached is in the backlog, not in
 the tables of the first screen.
 
+The corpus is F-Droid's. The apps users reported (user_apps.txt) are fetched from APKPure by
+user_apps.py, which writes the list this then runs as --apps; --merge over such report directories
+(each has a user_apps_fetch.json) adds the section "Apps users reported": per app whether it was
+fetched, its status, its log's first crash signature, its issues, and its state against
+--user-apps-state (user_apps_state.txt beside this file). user_apps.py has the rest.
+
 The report ends with the backlog (backlog.py): the stubs reached, the crash
 signatures and what the framework said it does not implement, read from all
 the logs together and ranked by the number of apps, the first --backlog-top of
@@ -107,6 +114,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import backlog  # noqa: E402
+import user_apps  # noqa: E402
 
 STUB_RE = re.compile(r"native not implemented on Windows yet, returning 0: (\S+)")
 # "[W] Win.apk.ActivityHost: onCreate threw java.lang.Foo: msg -- continuing"
@@ -462,7 +470,7 @@ def baseline_sections(results, baseline):
     return lines
 
 
-def write_report(results, out, baseline=None, top=25):
+def write_report(results, out, baseline=None, top=25, reported=()):
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
     by_status = collections.Counter(r["status"] for r in results)
@@ -500,6 +508,7 @@ def write_report(results, out, baseline=None, top=25):
                       "frame where no peak was sampled)."]
     if baseline:
         lines += baseline_sections(results, baseline)
+    lines += reported
     stubs, _ = rank(results, "stubbed_natives")
     lines += ["", "## Stubbed natives, by number of apps that called them", "",
               "| Apps | Native |", "|---|---|"]
@@ -532,7 +541,7 @@ def write_report(results, out, baseline=None, top=25):
     return "\n".join(lines)
 
 
-def merge(parts, out, baseline_path, top=25):
+def merge(parts, out, baseline_path, top=25, user_list=None, user_set="all", user_state=None):
     results = []
     for part in parts:
         path = os.path.join(part, "report.json")
@@ -544,7 +553,12 @@ def merge(parts, out, baseline_path, top=25):
             src = os.path.join(part, sub)
             if os.path.isdir(src):
                 shutil.copytree(src, os.path.join(out, sub), dirs_exist_ok=True)
-    print(write_report(results, out, read_baseline(baseline_path), top))
+    try:
+        reported = user_apps.report(parts, out, results, user_list, user_set, user_state, backlog.extract)
+    except Exception as e:  # as the backlog: the sweep's own tables must not be lost to it
+        traceback.print_exc()
+        reported = ["", f"## Apps users reported\n\nNot made: {type(e).__name__}: {e}"]
+    print(write_report(results, out, read_baseline(baseline_path), top, reported))
     with open(os.path.join(out, "drew.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write(f"# The packages that drew in a compatibility sweep of {len(results)} apps (sweep.py --merge): the\n"
                 "# baseline the next sweep's report is compared with, \"No longer drew\" and \"Newly drew\".\n"
@@ -641,6 +655,13 @@ def main():
     ap.add_argument("--merge", nargs="+", metavar="DIR", help="join these report directories into --out")
     ap.add_argument("--baseline", default=os.path.join(HERE, "drew.txt"), metavar="FILE",
                     help="with --merge: the packages that drew in the last accepted sweep (default: drew.txt)")
+    ap.add_argument("--user-apps", default=os.path.join(HERE, "user_apps.txt"), metavar="FILE",
+                    help="with --merge: the list of the apps users reported (default: user_apps.txt)")
+    ap.add_argument("--user-apps-set", choices=user_apps.SETS, default="all",
+                    help="with --merge: the --set user_apps.py fetched")
+    ap.add_argument("--user-apps-state", default=os.path.join(HERE, user_apps.STATE_TXT), metavar="FILE",
+                    help="with --merge: each such app's state in the last accepted sweep (default: "
+                         "user_apps_state.txt)")
     ap.add_argument("--check-budget", metavar="FILE",
                     help="compare --out's report.json with this budget file (smoke_budget.txt); exit 1 when over")
     ap.add_argument("--only-from", metavar="FILE", help="run only the packages this file lists (smoke.txt)")
@@ -655,7 +676,8 @@ def main():
     out = os.path.abspath(args.out)
     if args.merge:
         os.makedirs(out, exist_ok=True)
-        return merge(args.merge, out, args.baseline, args.backlog_top)
+        return merge(args.merge, out, args.baseline, args.backlog_top, args.user_apps, args.user_apps_set,
+                     args.user_apps_state)
     if args.check_budget:
         return check_budget(args.check_budget, out)
     if not args.runtime:
