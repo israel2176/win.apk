@@ -4569,10 +4569,11 @@ float layout_prompt(Graphics& g, Prompt& p, float W, bool draw) {
             if (p.hot == id) {
                 GraphicsPath clip;
                 rounded(clip, card, px(kRadiusCard));
-                g.SetClip(&clip);
+                const Gdiplus::GraphicsState paint = g.Save();  // within the paint's own clip (buffered_paint)
+                g.SetClip(&clip, Gdiplus::CombineModeIntersect);
                 Gdiplus::SolidBrush b(g_t.hover);
                 g.FillRectangle(&b, r);
-                g.ResetClip();
+                g.Restore(paint);
             }
             if (i > 0) {
                 Gdiplus::Pen line(g_t.divider, 1);
@@ -12729,6 +12730,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case kGmsSignedOut: {
             std::unique_ptr<std::wstring> account(reinterpret_cast<std::wstring*>(lp));
             google_signed_out(*account, static_cast<int>(static_cast<unsigned>(wp)));
+            maybe_quit();  // the library was closed meanwhile: the sign-out was what kept the process
             return 0;
         }
         case kGmsAccount: {
@@ -15401,12 +15403,13 @@ void end_background_work() {
 // when the user did not close the library: maintenance.h, wait_for_window; otherwise the process ends now and
 // end_background_work ends the window too), and a download the user started: Win.apk's update (whose installer then
 // runs, as if the library were still open) and the Store's own app (which then installs), as an install goes on with
-// the library closed.
+// the library closed. A Google sign-out under way keeps it too (until kGmsSignedOut): the process's end would end
+// the runtime that is removing the account (end_background_work) with the account half removed.
 bool work_keeps_process() {
     return g_install_wnd || g_log_wnd || g_debug_wnd || !g_splashes.empty() || any_runs() || any_pending() ||
            g_forwarded_runs > 0 ||
            probes_pending() || mw::wait_for_window(g_maintenance != nullptr, g_closed_by_user) ||
-           g_update.downloading() || g_store_setup.busy() || g_reports_sending > 0;
+           g_update.downloading() || g_store_setup.busy() || g_reports_sending > 0 || !g_signing_out.empty();
 }
 
 // When the library is not shown, the process lives only for what it is doing (work_keeps_process), and for
