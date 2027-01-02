@@ -10,7 +10,6 @@ import android.graphics.Rect;
 import android.util.Log;
 import android.util.Size;
 
-import java.io.ByteArrayInputStream;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -143,10 +142,46 @@ public final class HostImageDecode {
 
     public static Bitmap nativeDecodeFileDescriptor(FileDescriptor fd, Rect padding, BitmapFactory.Options opts,
             long inBitmap, long colorSpace) {
-        byte[] all = bytesFromFd(fd, -1);
-        if (all == null) return null;
-        return nativeDecodeStream(new ByteArrayInputStream(all), new byte[16 * 1024], padding, opts, inBitmap,
-                colorSpace);
+        // Read as the decoder asks, not whole: a pass for the bounds takes the file's head, as on Android,
+        // and a file too large for the heap is a decode that fails or succeeds on its own, not an
+        // OutOfMemoryError before it.
+        InputStream in = streamFromFd(fd);
+        if (in == null) return null;
+        return nativeDecodeStream(in, new byte[16 * 1024], padding, opts, inBitmap, colorSpace);
+    }
+
+    /** The descriptor's bytes from its offset on, read by position: the offset stays where it is, as
+     *  AOSP's native leaves it. Null when the descriptor cannot be read so. */
+    static InputStream streamFromFd(FileDescriptor fd) {
+        if (fd == null || !fd.valid()) return null;
+        final FileChannel ch;
+        final long start;
+        try {
+            // Not closed: closing would close the app's descriptor.
+            ch = new FileInputStream(fd).getChannel();
+            start = ch.position();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+        return new InputStream() {
+            private long at = start;
+
+            @Override public int read() throws IOException {
+                byte[] one = new byte[1];
+                return read(one, 0, 1) == 1 ? one[0] & 0xff : -1;
+            }
+
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                if (len == 0) return 0;
+                int n = ch.read(ByteBuffer.wrap(b, off, len), at);
+                if (n > 0) at += n;
+                return n;
+            }
+
+            @Override public int available() throws IOException {
+                return (int) Math.max(0, Math.min(Integer.MAX_VALUE, ch.size() - at));
+            }
+        };
     }
 
     /** Whether bytesFromFd can read it: AOSP's native takes the descriptor's number, which Windows' have not. */
