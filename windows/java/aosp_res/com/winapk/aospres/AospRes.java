@@ -194,10 +194,6 @@ public final class AospRes implements ResBackend {
 
     @Override public void setResourceIndex(Object i) { index = i; }
 
-    @Override public void prefetchFrameworkTable() {
-        if (!VIEWS) ResourceIndex.prefetchFrameworkTable();  // AOSP's views: AOSP's table only
-    }
-
     @Override public void setPackageName(String pkg) { packageName = pkg != null ? pkg : ""; }
 
     @Override public String indexApplicationThemeName(Object i) {
