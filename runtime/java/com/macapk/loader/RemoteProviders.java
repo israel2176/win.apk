@@ -160,7 +160,19 @@ public final class RemoteProviders {
             // AttributionSource each IContentProvider call carries: its package, with the
             // uid the transport saw. getCallingPackage() answers it (Play services'
             // module provider decides by it which app is asking).
-            AttributionSource caller = new AttributionSource(Binder.getCallingUid(), d.readString(), null);
+            // The package is the caller's word; the uid is the broker's for the calling process. A package
+            // that is not one of that uid's is refused, as AOSP's Transport refuses it
+            // (AttributionSource.enforceCallingUid, AppOpsManager.checkPackage): a provider that decides by
+            // getCallingPackage() is not told another app's name. Checked where apps have uids of their own.
+            int uid = Binder.getCallingUid();
+            String claimed = d.readString();
+            String[] own = AppUids.enabled() && uid >= AppUids.FIRST ? AppUids.packagesFor(uid) : null;
+            if (claimed != null && own != null && !java.util.Arrays.asList(own).contains(claimed)) {
+                r.writeException(new SecurityException(
+                        "Calling package " + claimed + " does not belong to uid " + uid));
+                return true;
+            }
+            AttributionSource caller = new AttributionSource(uid, claimed, null);
             AttributionSource original = p.macapkSetCallingAttributionSource(caller);
             try {
                 return serve(code, uri, d, r);
