@@ -4,7 +4,7 @@
 // Checks: with no WINAPK_LOCALES the list is Windows' display language, en-US when Windows names none,
 // a Windows sort suffix dropped; WINAPK_LOCALES stands over it, Java's underscores and spaces taken, an
 // empty one not; the list's first language, which Java's default locale and ICU's both are; a tag's
-// language, script and region as the JVM's user.* properties take them.
+// language, script, region and variant as the JVM's user.* properties take them.
 
 #include <cstdio>
 #include <string>
@@ -20,9 +20,10 @@ void check(const char* what, bool ok) {
     std::printf("  [%s] %s\n", ok ? "PASS" : "FAIL", what);
     if (!ok) ++g_failures;
 }
-bool parts_are(const char* tag, const char* language, const char* script, const char* region) {
+bool parts_are(const char* tag, const char* language, const char* script, const char* region,
+               const char* variant = "") {
     const LocaleParts p = locale_parts(tag);
-    return p.language == language && p.script == script && p.region == region;
+    return p.language == language && p.script == script && p.region == region && p.variant == variant;
 }
 
 }  // namespace
@@ -52,8 +53,9 @@ int main() {
     check("language, script and region", parts_are("sr-Latn-RS", "sr", "Latn", "RS"));
     check("language and script", parts_are("zh-Hant", "zh", "Hant", ""));
     check("a UN M.49 region", parts_are("es-419", "es", "", "419"));
-    check("a variant is neither script nor region", parts_are("ca-ES-valencia", "ca", "", "ES") &&
-                                                          parts_are("de-1996", "de", "", ""));
+    check("a variant is neither script nor region", parts_are("ca-ES-valencia", "ca", "", "ES", "valencia") &&
+                                                          parts_are("de-1996", "de", "", "", "1996"));
+    check("variants joined as Java joins them", parts_are("sl-IT-rozaj-biske", "sl", "", "IT", "rozaj_biske"));
     check("nothing of an extension is a region", parts_are("en-u-nu-latn", "en", "", "") &&
                                                      parts_are("ar-EG-u-nu-latn", "ar", "", "EG"));
 

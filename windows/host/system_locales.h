@@ -38,9 +38,11 @@ inline std::string first_system_locale(const std::string& list) {
     return "en-US";
 }
 
-// A tag's language, script and region, as Java's user.language, user.script and user.country take them.
+// A tag's language, script, region and variant, as Java's user.language, user.script, user.country and
+// user.variant take them (variants joined with '_', as Locale.forLanguageTag joins them, so that the
+// JVM's default locale equals the tag's: Windows has one such display language, "ca-ES-valencia").
 struct LocaleParts {
-    std::string language, script, region;
+    std::string language, script, region, variant;
 };
 inline LocaleParts locale_parts(const std::string& tag) {
     LocaleParts p;
@@ -48,10 +50,12 @@ inline LocaleParts locale_parts(const std::string& tag) {
     for (int part = 0; start <= tag.size(); ++part) {
         const size_t end = std::min(tag.find('-', start), tag.size());
         const std::string sub = tag.substr(start, end - start);
+        const bool digit = !sub.empty() && sub[0] >= '0' && sub[0] <= '9';
         if (part == 0) p.language = sub;
-        else if (sub.size() == 1) break;  // an extension or private use: no script or region after it
-        else if (sub.size() == 4 && p.script.empty() && p.region.empty() && !(sub[0] >= '0' && sub[0] <= '9'))
-            p.script = sub;
+        else if (sub.size() == 1) break;  // an extension or private use: nothing of the locale after it
+        else if (sub.size() >= 5 || (sub.size() == 4 && digit)) p.variant += (p.variant.empty() ? "" : "_") + sub;
+        else if (!p.variant.empty()) {}  // nothing but variants follows a variant
+        else if (sub.size() == 4 && p.script.empty() && p.region.empty()) p.script = sub;
         else if ((sub.size() == 2 || sub.size() == 3) && p.region.empty()) p.region = sub;
         start = end + 1;
     }

@@ -1950,7 +1950,7 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
         if (!parts.language.empty()) v.push_back("-Duser.language=" + parts.language);
         v.push_back("-Duser.script=" + parts.script);
         v.push_back("-Duser.country=" + parts.region);
-        v.push_back("-Duser.variant=");
+        v.push_back("-Duser.variant=" + parts.variant);
     }
     v.push_back("-Dmacapk.bundle.apk=" + jvm_path(o.apk));
     v.push_back("-Dmacapk.display.density=" + std::to_string(display_density_dpi()));
