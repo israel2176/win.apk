@@ -44,7 +44,8 @@ def result(pkg, status):
 
 
 class FakeTools:
-    """What APKPure has: {(package, apkeep's arch=): (file name, bytes, --verify-apk's answer)}, and the versions it lists."""
+    """What APKPure has: {(package, apkeep's arch=): (file name, bytes, --verify-apk's answer)}, and the versions
+    it lists."""
 
     no_variant = False  # apkeep found no file with the code asked for
 

@@ -6,8 +6,8 @@
 A test that fails there is run again in a process of its own, as Android's runner runs every one: some
 leave a signal blocked or a handler set for the next. One that passes only alone is PASS in results.txt and
 listed in <out>/alone.txt and the summary, so that state the shim leaks between tests is seen. A suite's process
-that ends or hangs in a test marks that test CRASH or TIMEOUT and the rest of the suite runs in a new process. Death tests need fork() and are left out. Writes <out>/results.txt,
-one "<STATE> <suite>.<test>" line per test, sorted.
+that ends or hangs in a test marks that test CRASH or TIMEOUT and the rest of the suite runs in a new process.
+Death tests need fork() and are left out. Writes <out>/results.txt, one "<STATE> <suite>.<test>" line per test, sorted.
 """
 import concurrent.futures, os, re, subprocess, sys
 

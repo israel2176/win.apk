@@ -196,7 +196,8 @@ class Tools:
         return files[0] if files else NO_VARIANT if NO_VARIANT in out else None
 
     def versions(self, pkg, arch):
-        """The versions APKPure lists for the app, as this device; empty when it lists none, None when it could not be asked."""
+        """The versions APKPure lists for the app, as this device; empty when it lists none, None when it could not
+        be asked."""
         code, out, _ = self._run(self._wrap(self.apkeep) + ["-l", "-a", pkg, "-d", "apk-pure", "-o",
                                                          f"arch={arch},sdk=34"], 300)
         return listed_versions(out) if code == 0 else None
