@@ -40,8 +40,10 @@ EGLDisplay open_display(EGLint type, EGLint device) {
     // threads; here each gets its own device. ANGLE hands out one display per native display,
     // platform type, device and power preference: the native display that says "Direct3D 11 only",
     // which a Direct3D 11 display is anyway, makes this one another than the DLL's
-    // (EGL_DEFAULT_DISPLAY). Nothing crosses between the two: the app's frames reach the compositor
-    // as pixels (gl_read_current).
+    // (EGL_DEFAULT_DISPLAY). No GL object or call crosses between the two: the app's frames reach the
+    // compositor as textures shared by their Direct3D handles, copied and waited for on this display
+    // before the other draws them (gl/shared_frames.h), and as pixels where that cannot be
+    // (gl_read_current).
     EGLint attribs[] = {kPlatformType, type, EGL_NONE, EGL_NONE, EGL_NONE};
     if (device) {
         attribs[2] = kDeviceType;
