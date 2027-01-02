@@ -4,6 +4,7 @@
 #include "speech.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include <windows.h>
@@ -246,7 +247,13 @@ std::vector<Voice> voices() {
     return out;
 }
 
+// How many times stop() was called: a synthesize that sees it change was stopped.
+static std::atomic<uint32_t> g_stops{0};
+
+void stop() { ++g_stops; }
+
 bool synthesize(const std::wstring& id, const std::wstring& text, double rate, double pitch, Sound* out) {
+    const uint32_t stops = g_stops.load();
     Apartment apartment;
     if (!api().ok()) return false;
     Com<IInspectable> made;
@@ -284,7 +291,13 @@ bool synthesize(const std::wstring& id, const std::wstring& text, double rate, d
         return false;
     }
     AsyncStatus status = Started;
-    while (SUCCEEDED(info->get_Status(&status)) && status == Started) Sleep(2);
+    while (SUCCEEDED(info->get_Status(&status)) && status == Started) {
+        if (g_stops.load() != stops) {  // TextToSpeechService.onStop: the utterance is not wanted any more
+            info->Cancel();
+            return false;
+        }
+        Sleep(2);
+    }
     Com<ss::ISpeechSynthesisStream> stream;
     std::vector<uint8_t> wav;
     if (status != Completed || FAILED(operation->GetResults(stream.put())) || !stream ||
