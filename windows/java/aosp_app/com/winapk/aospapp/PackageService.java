@@ -13,8 +13,14 @@ public final class PackageService {
 
     PackageService(AospApp app) { this.app = app; }
 
-    /** The app's uid has the app's package (one package per uid here, no shared uids). */
+    /** The packages of a uid as a Context's PackageManager answers them (PackageManager.getPackagesForUid):
+     *  with Google services on, every package the uid table has at it, a shared uid's and another app's
+     *  too; else the app's uid has the app's package. */
     public String[] getPackagesForUid(int uid) {
+        if (com.macapk.loader.AppUids.enabled()) {
+            String[] known = com.macapk.loader.AppUids.packagesFor(uid);
+            if (known != null) return known;
+        }
         return uid == Process.myUid() || uid == app.info.uid ? new String[] {app.info.packageName} : null;
     }
 
