@@ -4214,7 +4214,7 @@ every such change is listed here:
   `LayoutInflater`, `VectorDrawable`, `Button`, `Activity`, `AppClassLoader`,
   `PreferenceDefaultsScanner`) included, with no change in behaviour. Grouped as
   the interface is: the app's resource index (open one, `isIndex`, get and set
-  the process's, the framework table's prefetch, the package name), lookups on
+  the process's, the package name), lookups on
   an index (theme name, type and name of an id, ids by name, strings, integers,
   bools, colours, dimens, a theme's attribute, styles as an opaque value with
   `styleParent` / `styleItems`, file resources, the locales, the size
@@ -4224,8 +4224,7 @@ every such change is listed here:
   `CONFIG_*` bits), `TypedArray`'s record and `@null` test. The index is
   opaque (an `Object`, as `Resources.macapkGetResourceIndex` always handed it
   out). `ArscRes` calls the member each method stands for and nothing else;
-  `ResourceIndex.prefetchFrameworkTable` became public for it, `Boot` holds the
-  index as an `Object`, and `LayoutInflater.macapkInstallButtonDrawable` lost
+  `Boot` holds the index as an `Object`, and `LayoutInflater.macapkInstallButtonDrawable` lost
   its reflective `Method` parameter. 224 sites in 27 files:
   `android/app/Activity.java`, `AlertDialog.java`, `Dialog.java`,
   `LocaleManager.java`, `android/graphics/BitmapFactory.java`,
