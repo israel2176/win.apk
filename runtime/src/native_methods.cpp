@@ -1909,58 +1909,12 @@ void GLUtils_nativeTexSubImage2DRgba(JNIEnv* env, jclass, jint target, jint leve
 // app on this bridge (AndEngine, libGDX, Arc, noosa) sets filter and wrap AFTER
 // the upload, which overwrote the substitution anyway.
 //
-// MACAPK_GLES_TEXIMAGE_PASSTHROUGH=0 restores the old substitution exactly (same
-// GL calls, same order). Note MACAPK_GL_OFF=texparam/texfilter/texwrap now drops
-// the app's filters WITHOUT this safety net (black textures); pair it with
-// MACAPK_GLES_TEXIMAGE_PASSTHROUGH=0 to reproduce the pre-v682 behaviour.
 // Retirement note: docs/gles20-teximage-param-substitution-retired_2026-09-27.md.
-static inline bool gles_teximage_passthrough() {
-    static int v = -1;
-    if (v < 0) {
-        const char* e = std::getenv("MACAPK_GLES_TEXIMAGE_PASSTHROUGH");
-        // Exact "0" only, like MACAPK_GL_DEFAULTS (angle_glue.cpp) and the
-        // Java !"0".equals(...) convention: "00" or "0x" leave it ON.
-        v = (e && e[0] == '0' && e[1] == '\0') ? 0 : 1;
-    }
-    return v == 1;
-}
-#ifdef MACAPK_HAS_ANGLE
-// The pre-v1.0.1655 substitution, kept verbatim for the =0 arm only.
-static void teximage_legacy_param_subst(GLenum target) {
-    // GLES2's DEFAULT min filter is GL_NEAREST_MIPMAP_LINEAR, which requires a
-    // mipmap chain; without one, sampling returns BLACK. So a safe default is
-    // genuinely needed here.
-    //
-    // v1.0.683: but only REPLACE a mipmap-requiring filter. The previous code
-    // unconditionally forced GL_LINEAR, which silently overrode an app's
-    // explicit choice. That mattered: Flappy Bird (AndEngine) asks for
-    // GL_NEAREST because it is pixel art, and the forced GL_LINEAR blurred
-    // every sprite. It went unnoticed for as long as it did because the Java
-    // glTexParameterf entry point was an empty no-op until v1.0.682, so the
-    // app's request never reached GL at all and the override always won.
-    // Honour an explicit non-mipmap filter; substitute only when the current
-    // filter would sample black.
-    GLint curMin = GL_NEAREST_MIPMAP_LINEAR;
-    glGetTexParameteriv(target, GL_TEXTURE_MIN_FILTER, &curMin);
-    if (curMin == GL_NEAREST_MIPMAP_NEAREST || curMin == GL_LINEAR_MIPMAP_NEAREST
-        || curMin == GL_NEAREST_MIPMAP_LINEAR || curMin == GL_LINEAR_MIPMAP_LINEAR) {
-        glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    }
-    // Wrap: GLES2 defaults to GL_REPEAT, which is invalid for NPOT textures
-    // (samples black). Only substitute when it is still at that default.
-    GLint curWrapS = GL_REPEAT, curWrapT = GL_REPEAT;
-    glGetTexParameteriv(target, GL_TEXTURE_WRAP_S, &curWrapS);
-    glGetTexParameteriv(target, GL_TEXTURE_WRAP_T, &curWrapT);
-    if (curWrapS == GL_REPEAT) glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    if (curWrapT == GL_REPEAT) glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-}
-#endif
 void GLES20_glTexImage2D_buf(JNIEnv* env, jclass,
         jint target, jint level, jint internalformat,
         jint width, jint height, jint border, jint format, jint type,
         jobject pixels) {
 #ifdef MACAPK_HAS_ANGLE
-    if (!gles_teximage_passthrough()) teximage_legacy_param_subst((GLenum)target);
     if (!pixels) {
         glTexImage2D(target, level, internalformat, width, height, border, format, type, nullptr);
         return;
@@ -2028,22 +1982,6 @@ void GLES20_glDrawElements_buf(JNIEnv* env, jclass,
 
 
 
-// ---- v683 BISECT GATE -------------------------------------------------
-// MACAPK_GL_OFF=<comma-separated group names> makes the v682 GLES bridges in
-// those groups behave like their pre-v682 EMPTY bodies again, so a regression
-// can be bisected at runtime without a rebuild per step.
-// groups: state stencil fbo del uniform tex query
-static bool gl_grp_off(const char* g) {
-    static const char* off = nullptr;
-    static bool inited = false;
-    if (!inited) { off = std::getenv("MACAPK_GL_OFF"); inited = true; }
-    if (!off || !*off) return false;
-    const char* p = std::strstr(off, g);
-    return p != nullptr;
-}
-#define GL_GATE(g) do { if (gl_grp_off(g)) return; } while (0)
-#define GL_GATE_R(g, v) do { if (gl_grp_off(g)) return (v); } while (0)
-
 // ===================================================================
 // v1.0.682: GLES20 bridges that were EMPTY JAVA BODIES.
 //
@@ -2056,226 +1994,186 @@ static bool gl_grp_off(const char* g) {
 // like the hand-written bridges above.
 // ===================================================================
 void GLES20_glBlendColor(JNIEnv*, jclass, jfloat r, jfloat g, jfloat b, jfloat a) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glBlendColor(r,g,b,a);
 #endif
 }
 void GLES20_glBlendEquation(JNIEnv*, jclass, jint mode) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glBlendEquation((GLenum)mode);
 #endif
 }
 void GLES20_glBlendEquationSeparate(JNIEnv*, jclass, jint rgb, jint a) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glBlendEquationSeparate((GLenum)rgb,(GLenum)a);
 #endif
 }
 void GLES20_glBlendFuncSeparate(JNIEnv*, jclass, jint sR, jint dR, jint sA, jint dA) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glBlendFuncSeparate((GLenum)sR,(GLenum)dR,(GLenum)sA,(GLenum)dA);
 #endif
 }
 void GLES20_glClearDepthf(JNIEnv*, jclass, jfloat d) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glClearDepthf(d);
 #endif
 }
 void GLES20_glClearStencil(JNIEnv*, jclass, jint s) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glClearStencil(s);
 #endif
 }
 void GLES20_glColorMask(JNIEnv*, jclass, jboolean r, jboolean g, jboolean b, jboolean a) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glColorMask(r,g,b,a);
 #endif
 }
 void GLES20_glCullFace(JNIEnv*, jclass, jint mode) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glCullFace((GLenum)mode);
 #endif
 }
 void GLES20_glDepthFunc(JNIEnv*, jclass, jint f) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glDepthFunc((GLenum)f);
 #endif
 }
 void GLES20_glDepthMask(JNIEnv*, jclass, jboolean flag) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glDepthMask(flag);
 #endif
 }
 void GLES20_glDepthRangef(JNIEnv*, jclass, jfloat n, jfloat f) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glDepthRangef(n,f);
 #endif
 }
 void GLES20_glFrontFace(JNIEnv*, jclass, jint mode) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glFrontFace((GLenum)mode);
 #endif
 }
 void GLES20_glLineWidth(JNIEnv*, jclass, jfloat w) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glLineWidth(w);
 #endif
 }
 void GLES20_glPolygonOffset(JNIEnv*, jclass, jfloat factor, jfloat units) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glPolygonOffset(factor,units);
 #endif
 }
 void GLES20_glSampleCoverage(JNIEnv*, jclass, jfloat v, jboolean inv) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glSampleCoverage(v,inv);
 #endif
 }
 void GLES20_glScissor(JNIEnv*, jclass, jint x, jint y, jint w, jint h) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glScissor(x,y,w,h);
 #endif
 }
 void GLES20_glHint(JNIEnv*, jclass, jint target, jint mode) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glHint((GLenum)target,(GLenum)mode);
 #endif
 }
 void GLES20_glFinish(JNIEnv*, jclass) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glFinish();
 #endif
 }
 void GLES20_glFlush(JNIEnv*, jclass) {
-    GL_GATE("state");
 #ifdef MACAPK_HAS_ANGLE
     glFlush();
 #endif
 }
 void GLES20_glStencilFunc(JNIEnv*, jclass, jint f, jint ref, jint mask) {
-    GL_GATE("stencil");
 #ifdef MACAPK_HAS_ANGLE
     glStencilFunc((GLenum)f,ref,(GLuint)mask);
 #endif
 }
 void GLES20_glStencilFuncSeparate(JNIEnv*, jclass, jint face, jint f, jint ref, jint mask) {
-    GL_GATE("stencil");
 #ifdef MACAPK_HAS_ANGLE
     glStencilFuncSeparate((GLenum)face,(GLenum)f,ref,(GLuint)mask);
 #endif
 }
 void GLES20_glStencilMask(JNIEnv*, jclass, jint mask) {
-    GL_GATE("stencil");
 #ifdef MACAPK_HAS_ANGLE
     glStencilMask((GLuint)mask);
 #endif
 }
 void GLES20_glStencilMaskSeparate(JNIEnv*, jclass, jint face, jint mask) {
-    GL_GATE("stencil");
 #ifdef MACAPK_HAS_ANGLE
     glStencilMaskSeparate((GLenum)face,(GLuint)mask);
 #endif
 }
 void GLES20_glStencilOp(JNIEnv*, jclass, jint f, jint zf, jint zp) {
-    GL_GATE("stencil");
 #ifdef MACAPK_HAS_ANGLE
     glStencilOp((GLenum)f,(GLenum)zf,(GLenum)zp);
 #endif
 }
 void GLES20_glStencilOpSeparate(JNIEnv*, jclass, jint face, jint f, jint zf, jint zp) {
-    GL_GATE("stencil");
 #ifdef MACAPK_HAS_ANGLE
     glStencilOpSeparate((GLenum)face,(GLenum)f,(GLenum)zf,(GLenum)zp);
 #endif
 }
 void GLES20_glBindFramebuffer(JNIEnv*, jclass, jint t, jint fb) {
-    GL_GATE("fbo");
 #ifdef MACAPK_HAS_ANGLE
     glBindFramebuffer((GLenum)t,(GLuint)fb);
 #endif
 }
 void GLES20_glBindRenderbuffer(JNIEnv*, jclass, jint t, jint rb) {
-    GL_GATE("fbo");
 #ifdef MACAPK_HAS_ANGLE
     glBindRenderbuffer((GLenum)t,(GLuint)rb);
 #endif
 }
 void GLES20_glFramebufferRenderbuffer(JNIEnv*, jclass, jint t, jint att, jint rbt, jint rb) {
-    GL_GATE("fbo");
 #ifdef MACAPK_HAS_ANGLE
     glFramebufferRenderbuffer((GLenum)t,(GLenum)att,(GLenum)rbt,(GLuint)rb);
 #endif
 }
 void GLES20_glFramebufferTexture2D(JNIEnv*, jclass, jint t, jint att, jint tt, jint tex, jint lvl) {
-    GL_GATE("fbo");
 #ifdef MACAPK_HAS_ANGLE
     glFramebufferTexture2D((GLenum)t,(GLenum)att,(GLenum)tt,(GLuint)tex,lvl);
 #endif
 }
 void GLES20_glRenderbufferStorage(JNIEnv*, jclass, jint t, jint fmt, jint w, jint h) {
-    GL_GATE("fbo");
 #ifdef MACAPK_HAS_ANGLE
     glRenderbufferStorage((GLenum)t,(GLenum)fmt,w,h);
 #endif
 }
 void GLES20_glGenerateMipmap(JNIEnv*, jclass, jint t) {
-    GL_GATE("fbo");
 #ifdef MACAPK_HAS_ANGLE
     glGenerateMipmap((GLenum)t);
 #endif
 }
 void GLES20_glDeleteProgram(JNIEnv*, jclass, jint p) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     glDeleteProgram((GLuint)p);
 #endif
 }
 void GLES20_glDeleteShader(JNIEnv*, jclass, jint sh) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     glDeleteShader((GLuint)sh);
 #endif
 }
 void GLES20_glDetachShader(JNIEnv*, jclass, jint p, jint sh) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     glDetachShader((GLuint)p,(GLuint)sh);
 #endif
 }
 void GLES20_glValidateProgram(JNIEnv*, jclass, jint p) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     glValidateProgram((GLuint)p);
 #endif
 }
 void GLES20_glReleaseShaderCompiler(JNIEnv*, jclass) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     glReleaseShaderCompiler();
 #endif
 }
 void GLES20_glTexParameterf(JNIEnv*, jclass, jint t, jint pn, jfloat v) {
-    GL_GATE("texparam");
-    // finer bisect: 0x2800/0x2801 = MAG/MIN filter, 0x2802/0x2803 = WRAP_S/T
-    if ((pn == 0x2800 || pn == 0x2801) && gl_grp_off("texfilter")) return;
-    if ((pn == 0x2802 || pn == 0x2803) && gl_grp_off("texwrap")) return;
 #ifdef MACAPK_HAS_ANGLE
     if (gldraw_trace()) {
         static long n = 0;
@@ -2287,37 +2185,31 @@ void GLES20_glTexParameterf(JNIEnv*, jclass, jint t, jint pn, jfloat v) {
 #endif
 }
 void GLES20_glCopyTexImage2D(JNIEnv*, jclass, jint t, jint l, jint fmt, jint x, jint y, jint w, jint h, jint b) {
-    GL_GATE("texdata");
 #ifdef MACAPK_HAS_ANGLE
     glCopyTexImage2D((GLenum)t,l,(GLenum)fmt,x,y,w,h,b);
 #endif
 }
 void GLES20_glCopyTexSubImage2D(JNIEnv*, jclass, jint t, jint l, jint xo, jint yo, jint x, jint y, jint w, jint h) {
-    GL_GATE("texdata");
 #ifdef MACAPK_HAS_ANGLE
     glCopyTexSubImage2D((GLenum)t,l,xo,yo,x,y,w,h);
 #endif
 }
 void GLES20_glUniform2i(JNIEnv*, jclass, jint loc, jint x, jint y) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     glUniform2i(loc,x,y);
 #endif
 }
 void GLES20_glUniform3i(JNIEnv*, jclass, jint loc, jint x, jint y, jint z) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     glUniform3i(loc,x,y,z);
 #endif
 }
 void GLES20_glUniform4i(JNIEnv*, jclass, jint loc, jint x, jint y, jint z, jint w) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     glUniform4i(loc,x,y,z,w);
 #endif
 }
 void GLES20_glDeleteBuffers_arr(JNIEnv* env, jclass, jint n, jintArray a, jint off) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     if (!a || n <= 0) return;
     std::vector<GLuint> tmp((size_t) n);
@@ -2326,7 +2218,6 @@ void GLES20_glDeleteBuffers_arr(JNIEnv* env, jclass, jint n, jintArray a, jint o
 #endif
 }
 void GLES20_glDeleteBuffers_buf(JNIEnv* env, jclass, jint n, jobject b) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     if (!b || n <= 0) return;
     ScopedBufferBytes sb(env, b);
@@ -2334,7 +2225,6 @@ void GLES20_glDeleteBuffers_buf(JNIEnv* env, jclass, jint n, jobject b) {
 #endif
 }
 void GLES20_glDeleteTextures_arr(JNIEnv* env, jclass, jint n, jintArray a, jint off) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     if (!a || n <= 0) return;
     std::vector<GLuint> tmp((size_t) n);
@@ -2343,7 +2233,6 @@ void GLES20_glDeleteTextures_arr(JNIEnv* env, jclass, jint n, jintArray a, jint 
 #endif
 }
 void GLES20_glDeleteTextures_buf(JNIEnv* env, jclass, jint n, jobject b) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     if (!b || n <= 0) return;
     ScopedBufferBytes sb(env, b);
@@ -2351,7 +2240,6 @@ void GLES20_glDeleteTextures_buf(JNIEnv* env, jclass, jint n, jobject b) {
 #endif
 }
 void GLES20_glDeleteFramebuffers_arr(JNIEnv* env, jclass, jint n, jintArray a, jint off) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     if (!a || n <= 0) return;
     std::vector<GLuint> tmp((size_t) n);
@@ -2360,7 +2248,6 @@ void GLES20_glDeleteFramebuffers_arr(JNIEnv* env, jclass, jint n, jintArray a, j
 #endif
 }
 void GLES20_glDeleteFramebuffers_buf(JNIEnv* env, jclass, jint n, jobject b) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     if (!b || n <= 0) return;
     ScopedBufferBytes sb(env, b);
@@ -2368,7 +2255,6 @@ void GLES20_glDeleteFramebuffers_buf(JNIEnv* env, jclass, jint n, jobject b) {
 #endif
 }
 void GLES20_glDeleteRenderbuffers_arr(JNIEnv* env, jclass, jint n, jintArray a, jint off) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     if (!a || n <= 0) return;
     std::vector<GLuint> tmp((size_t) n);
@@ -2377,7 +2263,6 @@ void GLES20_glDeleteRenderbuffers_arr(JNIEnv* env, jclass, jint n, jintArray a, 
 #endif
 }
 void GLES20_glDeleteRenderbuffers_buf(JNIEnv* env, jclass, jint n, jobject b) {
-    GL_GATE("del");
 #ifdef MACAPK_HAS_ANGLE
     if (!b || n <= 0) return;
     ScopedBufferBytes sb(env, b);
@@ -2385,7 +2270,6 @@ void GLES20_glDeleteRenderbuffers_buf(JNIEnv* env, jclass, jint n, jobject b) {
 #endif
 }
 void GLES20_glUniform1fv_arr(JNIEnv* env, jclass, jint loc, jint count, jfloatArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2396,7 +2280,6 @@ void GLES20_glUniform1fv_arr(JNIEnv* env, jclass, jint loc, jint count, jfloatAr
 #endif
 }
 void GLES20_glUniform1fv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2404,7 +2287,6 @@ void GLES20_glUniform1fv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject 
 #endif
 }
 void GLES20_glUniform2fv_arr(JNIEnv* env, jclass, jint loc, jint count, jfloatArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2415,7 +2297,6 @@ void GLES20_glUniform2fv_arr(JNIEnv* env, jclass, jint loc, jint count, jfloatAr
 #endif
 }
 void GLES20_glUniform2fv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2423,7 +2304,6 @@ void GLES20_glUniform2fv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject 
 #endif
 }
 void GLES20_glUniform3fv_arr(JNIEnv* env, jclass, jint loc, jint count, jfloatArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2434,7 +2314,6 @@ void GLES20_glUniform3fv_arr(JNIEnv* env, jclass, jint loc, jint count, jfloatAr
 #endif
 }
 void GLES20_glUniform3fv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2442,7 +2321,6 @@ void GLES20_glUniform3fv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject 
 #endif
 }
 void GLES20_glUniform4fv_arr(JNIEnv* env, jclass, jint loc, jint count, jfloatArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2453,7 +2331,6 @@ void GLES20_glUniform4fv_arr(JNIEnv* env, jclass, jint loc, jint count, jfloatAr
 #endif
 }
 void GLES20_glUniform4fv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2461,7 +2338,6 @@ void GLES20_glUniform4fv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject 
 #endif
 }
 void GLES20_glUniform1iv_arr(JNIEnv* env, jclass, jint loc, jint count, jintArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2472,7 +2348,6 @@ void GLES20_glUniform1iv_arr(JNIEnv* env, jclass, jint loc, jint count, jintArra
 #endif
 }
 void GLES20_glUniform1iv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2480,7 +2355,6 @@ void GLES20_glUniform1iv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject 
 #endif
 }
 void GLES20_glUniform2iv_arr(JNIEnv* env, jclass, jint loc, jint count, jintArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2491,7 +2365,6 @@ void GLES20_glUniform2iv_arr(JNIEnv* env, jclass, jint loc, jint count, jintArra
 #endif
 }
 void GLES20_glUniform2iv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2499,7 +2372,6 @@ void GLES20_glUniform2iv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject 
 #endif
 }
 void GLES20_glUniform3iv_arr(JNIEnv* env, jclass, jint loc, jint count, jintArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2510,7 +2382,6 @@ void GLES20_glUniform3iv_arr(JNIEnv* env, jclass, jint loc, jint count, jintArra
 #endif
 }
 void GLES20_glUniform3iv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2518,7 +2389,6 @@ void GLES20_glUniform3iv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject 
 #endif
 }
 void GLES20_glUniform4iv_arr(JNIEnv* env, jclass, jint loc, jint count, jintArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2529,7 +2399,6 @@ void GLES20_glUniform4iv_arr(JNIEnv* env, jclass, jint loc, jint count, jintArra
 #endif
 }
 void GLES20_glUniform4iv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2537,7 +2406,6 @@ void GLES20_glUniform4iv_buf(JNIEnv* env, jclass, jint loc, jint count, jobject 
 #endif
 }
 void GLES20_glUniformMatrix2fv_arr(JNIEnv* env, jclass, jint loc, jint count, jboolean tr, jfloatArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2548,7 +2416,6 @@ void GLES20_glUniformMatrix2fv_arr(JNIEnv* env, jclass, jint loc, jint count, jb
 #endif
 }
 void GLES20_glUniformMatrix2fv_buf(JNIEnv* env, jclass, jint loc, jint count, jboolean tr, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2556,7 +2423,6 @@ void GLES20_glUniformMatrix2fv_buf(JNIEnv* env, jclass, jint loc, jint count, jb
 #endif
 }
 void GLES20_glUniformMatrix3fv_arr(JNIEnv* env, jclass, jint loc, jint count, jboolean tr, jfloatArray v, jint off) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     jsize len = env->GetArrayLength(v) - off;
@@ -2567,7 +2433,6 @@ void GLES20_glUniformMatrix3fv_arr(JNIEnv* env, jclass, jint loc, jint count, jb
 #endif
 }
 void GLES20_glUniformMatrix3fv_buf(JNIEnv* env, jclass, jint loc, jint count, jboolean tr, jobject v) {
-    GL_GATE("uniform");
 #ifdef MACAPK_HAS_ANGLE
     if (!v) return;
     ScopedBufferBytes sb(env, v);
@@ -2576,7 +2441,6 @@ void GLES20_glUniformMatrix3fv_buf(JNIEnv* env, jclass, jint loc, jint count, jb
 }
 void GLES20_glCompressedTexImage2D_buf(JNIEnv* env, jclass, jint t, jint l, jint fmt,
         jint w, jint h, jint border, jint imageSize, jobject data) {
-    GL_GATE("texdata");
 #ifdef MACAPK_HAS_ANGLE
     ScopedBufferBytes sb(env, data);
     glCompressedTexImage2D((GLenum)t, l, (GLenum)fmt, w, h, border, imageSize, sb.ptr);
@@ -2584,14 +2448,12 @@ void GLES20_glCompressedTexImage2D_buf(JNIEnv* env, jclass, jint t, jint l, jint
 }
 void GLES20_glCompressedTexSubImage2D_buf(JNIEnv* env, jclass, jint t, jint l, jint xo, jint yo,
         jint w, jint h, jint fmt, jint imageSize, jobject data) {
-    GL_GATE("texdata");
 #ifdef MACAPK_HAS_ANGLE
     ScopedBufferBytes sb(env, data);
     glCompressedTexSubImage2D((GLenum)t, l, xo, yo, w, h, (GLenum)fmt, imageSize, sb.ptr);
 #endif
 }
 void GLES20_glBufferSubData_buf(JNIEnv* env, jclass, jint target, jint offset, jint size, jobject data) {
-    GL_GATE("texdata");
 #ifdef MACAPK_HAS_ANGLE
     if (!data) return;
     ScopedBufferBytes sb(env, data);
@@ -2613,15 +2475,6 @@ jint GLES20_glGetError(JNIEnv*, jclass) {
 // even when ANGLE supports it.
 jstring GLES20_glGetString(JNIEnv* env, jclass, jint name) {
 #ifdef MACAPK_HAS_ANGLE
-    // DIAGNOSTIC GATE (v683): MACAPK_GL_EMPTY_EXT=1 restores the pre-v682
-    // behaviour of reporting an EMPTY extension string, to test whether an
-    // engine's extension-driven feature selection is what regressed.
-    if (name == 0x1F03 /* GL_EXTENSIONS */) {
-        static int empty = -1;
-        if (empty < 0) { const char* e = std::getenv("MACAPK_GL_EMPTY_EXT");
-                         empty = (e && e[0] == '1') ? 1 : 0; }
-        if (empty) return env->NewStringUTF("");
-    }
     const GLubyte* s = glGetString((GLenum) name);
     if (s) return env->NewStringUTF(reinterpret_cast<const char*>(s));
 #endif
@@ -2629,7 +2482,6 @@ jstring GLES20_glGetString(JNIEnv* env, jclass, jint name) {
     return env->NewStringUTF("");
 }
 void GLES20_glGetFloatv(JNIEnv* env, jclass, jint pname, jfloatArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0) return;
     jsize avail = env->GetArrayLength(params) - off;
@@ -2642,7 +2494,6 @@ void GLES20_glGetFloatv(JNIEnv* env, jclass, jint pname, jfloatArray params, jin
 #endif
 }
 void GLES20_glGetBooleanv(JNIEnv* env, jclass, jint pname, jbooleanArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0) return;
     jsize avail = env->GetArrayLength(params) - off;
@@ -2656,7 +2507,6 @@ void GLES20_glGetBooleanv(JNIEnv* env, jclass, jint pname, jbooleanArray params,
 #endif
 }
 void GLES20_glGetTexParameteriv(JNIEnv* env, jclass, jint t, jint pn, jintArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0) return;
     // GLES2 tex pnames are single-valued, but GL_TEXTURE_BORDER_COLOR (GLES 3.2
@@ -2671,7 +2521,6 @@ void GLES20_glGetTexParameteriv(JNIEnv* env, jclass, jint t, jint pn, jintArray 
 #endif
 }
 void GLES20_glGetVertexAttribiv(JNIEnv* env, jclass, jint idx, jint pn, jintArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0) return;
     // GL_CURRENT_VERTEX_ATTRIB makes the DRIVER write FOUR ints; every other
@@ -2690,7 +2539,6 @@ void GLES20_glGetVertexAttribiv(JNIEnv* env, jclass, jint idx, jint pn, jintArra
 #endif
 }
 void GLES20_glGetBufferParameteriv(JNIEnv* env, jclass, jint t, jint pn, jintArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0) return;
     if (env->GetArrayLength(params) - off < 1) return;
@@ -2701,7 +2549,6 @@ void GLES20_glGetBufferParameteriv(JNIEnv* env, jclass, jint t, jint pn, jintArr
 }
 void GLES20_glGetFramebufferAttachmentParameteriv(JNIEnv* env, jclass, jint t, jint att,
         jint pn, jintArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0) return;
     if (env->GetArrayLength(params) - off < 1) return;
@@ -2712,7 +2559,6 @@ void GLES20_glGetFramebufferAttachmentParameteriv(JNIEnv* env, jclass, jint t, j
 }
 void GLES20_glGetRenderbufferParameteriv(JNIEnv* env, jclass, jint t, jint pn,
         jintArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0) return;
     if (env->GetArrayLength(params) - off < 1) return;
@@ -2732,7 +2578,7 @@ void GLES20_glGetRenderbufferParameteriv(JNIEnv* env, jclass, jint t, jint pn,
 // glDrawElements(...,Buffer) sat broken long enough to blank three libGDX apps
 // (v1.0.834). See docs/gles20-noop-sweep_2026-07-29.md.
 //
-// House conventions followed here: GL_GATE("query") on the read-back paths,
+// House conventions followed here:
 // #ifdef MACAPK_HAS_ANGLE around every GL call, and out-parameters bounded by
 // the CALLER's array length (GetArrayLength) rather than trusted blindly.
 // ===========================================================================
@@ -2821,7 +2667,6 @@ void GLES20_glTexParameterfv_arr(JNIEnv* env, jclass, jint t, jint pn, jfloatArr
 // ---- Read-back queries whose out-parameter was never written. Each of these
 // handed the caller back its own zeros. ----
 void GLES20_glGetTexParameterfv(JNIEnv* env, jclass, jint t, jint pn, jfloatArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0) return;
     GLfloat v[4] = {0, 0, 0, 0};
@@ -2832,7 +2677,6 @@ void GLES20_glGetTexParameterfv(JNIEnv* env, jclass, jint t, jint pn, jfloatArra
 #endif
 }
 void GLES20_glGetVertexAttribfv(JNIEnv* env, jclass, jint idx, jint pn, jfloatArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0) return;
     // GL_CURRENT_VERTEX_ATTRIB returns 4 floats; every other pname returns 1.
@@ -2851,7 +2695,6 @@ void GLES20_glGetVertexAttribfv(JNIEnv* env, jclass, jint idx, jint pn, jfloatAr
 // makes that safe -- a fixed buffer would be a stack overflow waiting for the
 // first `uniform mat4 bones[32]` introspection call.
 void GLES20_glGetUniformfv(JNIEnv* env, jclass, jint program, jint loc, jfloatArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0 || env->GetArrayLength(params) <= off) return;
     jfloat* p = env->GetFloatArrayElements(params, nullptr);
@@ -2861,7 +2704,6 @@ void GLES20_glGetUniformfv(JNIEnv* env, jclass, jint program, jint loc, jfloatAr
 #endif
 }
 void GLES20_glGetUniformiv(JNIEnv* env, jclass, jint program, jint loc, jintArray params, jint off) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (!params || off < 0 || env->GetArrayLength(params) <= off) return;
     jint* p = env->GetIntArrayElements(params, nullptr);
@@ -2875,7 +2717,6 @@ void GLES20_glGetUniformiv(JNIEnv* env, jclass, jint program, jint loc, jintArra
 // precision is unavailable.
 void GLES20_glGetShaderPrecisionFormat(JNIEnv* env, jclass, jint stype, jint ptype,
         jintArray range, jint roff, jintArray precision, jint poff) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     GLint r[2] = {0, 0};
     GLint p = 0;
@@ -2893,7 +2734,6 @@ void GLES20_glGetShaderPrecisionFormat(JNIEnv* env, jclass, jint stype, jint pty
 }
 void GLES20_glGetAttachedShaders(JNIEnv* env, jclass, jint program, jint maxcount,
         jintArray count, jint coff, jintArray shaders, jint soff) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (maxcount < 0) return;
     // Bound by BOTH the caller's declared maxcount and the real capacity of the
@@ -2917,7 +2757,6 @@ void GLES20_glGetAttachedShaders(JNIEnv* env, jclass, jint program, jint maxcoun
 }
 void GLES20_glGetShaderSource(JNIEnv* env, jclass, jint shader, jint bufsize,
         jintArray length, jint loff, jbyteArray source, jint soff) {
-    GL_GATE("query");
 #ifdef MACAPK_HAS_ANGLE
     if (bufsize <= 0) return;
     jsize cap = (source && soff >= 0) ? env->GetArrayLength(source) - soff : 0;

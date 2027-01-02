@@ -11,16 +11,8 @@
 // 25 a GC request waits for every thread to leave its critical region, the
 // requester included (JDK-8192647), so an allocating JNI call inside one can
 // hang the process. docs/gclocker-critical-release-design_2026-09-25.md.
-// BISECT GATE, default ON: MACAPK_JNI_NO_CALLS_IN_CRITICAL=0 restores the
-// pre-fix call order in the bridges that had a JNI call inside a critical
-// (here and in egl14_bridges.inc).
-bool jni_no_calls_in_critical() {
-    static const bool on = [] {
-        const char* e = std::getenv("MACAPK_JNI_NO_CALLS_IN_CRITICAL");
-        return !(e && std::strcmp(e, "0") == 0);
-    }();
-    return on;
-}
+// The bridges that had a JNI call inside a critical (here and in
+// egl14_bridges.inc) make it outside one.
 
 // ===================== GLES30 =====================
 void GL3_GLES30_glReadBuffer(JNIEnv* env, jclass, jint a0) {
@@ -664,15 +656,13 @@ void GL3_GLES30_glCopyBufferSubData(JNIEnv* env, jclass, jint a0, jint a1, jint 
 void GL3_GLES30_glGetUniformIndices_1(JNIEnv* env, jclass, jint a0, jobjectArray a1, jintArray a2, jint a3) {
     static auto _p = (void*)gl3_resolve("glGetUniformIndices");
     if (!gl3_check_offset(env, a2, a3, "glGetUniformIndices: offset out of range")) return;
-    const bool _nc = jni_no_calls_in_critical();  // MACAPK_JNI_NO_CALLS_IN_CRITICAL
     std::vector<const char*> sv1; std::vector<jstring> sj1;
     jsize sn1 = a1 ? env->GetArrayLength(a1) : 0;
     for (jsize k=0;k<sn1;++k){ jstring js=(jstring)env->GetObjectArrayElement(a1,k); sj1.push_back(js); sv1.push_back(js?env->GetStringUTFChars(js,nullptr):nullptr);}
     void* base2 = a2 ? env->GetPrimitiveArrayCritical(a2, nullptr) : nullptr;
     if (_p) ((void(*)(GLint, const GLchar* const*, GLint*))_p)((GLint)a0, (const GLchar* const*)(sv1.empty()?nullptr:sv1.data()), (base2 ? (GLint*)base2 + a3 : nullptr));
-    if (_nc && a2) env->ReleasePrimitiveArrayCritical(a2, base2, 0);
+    if (a2) env->ReleasePrimitiveArrayCritical(a2, base2, 0);
     for (jsize k=0;k<sn1;++k){ if(sj1[k]) env->ReleaseStringUTFChars(sj1[k], sv1[k]); }
-    if (!_nc && a2) env->ReleasePrimitiveArrayCritical(a2, base2, 0);
 }
 
 void GL3_GLES30_glGetUniformIndices_2(JNIEnv* env, jclass, jint a0, jobjectArray a1, jobject a2) {
@@ -1020,12 +1010,9 @@ void GL3_GLES30_glGetProgramBinary_1(JNIEnv* env, jclass, jint a0, jint a1, jint
     static auto _p = (void*)gl3_resolve("glGetProgramBinary");
     if (!gl3_check_offset(env, a2, a3, "glGetProgramBinary: offset out of range")) return;
     if (!gl3_check_offset(env, a4, a5, "glGetProgramBinary: offset out of range")) return;
-    const bool _nc = jni_no_calls_in_critical();  // MACAPK_JNI_NO_CALLS_IN_CRITICAL
-    void* buf6 = nullptr;
-    if (_nc) buf6 = a6 ? gl3_buffer_ptr(env, a6) : nullptr;
+    void* buf6 = a6 ? gl3_buffer_ptr(env, a6) : nullptr;
     void* base2 = a2 ? env->GetPrimitiveArrayCritical(a2, nullptr) : nullptr;
     void* base4 = a4 ? env->GetPrimitiveArrayCritical(a4, nullptr) : nullptr;
-    if (!_nc) buf6 = a6 ? gl3_buffer_ptr(env, a6) : nullptr;
     if (_p) ((void(*)(GLint, GLint, GLint*, GLint*, void*))_p)((GLint)a0, (GLint)a1, (base2 ? (GLint*)base2 + a3 : nullptr), (base4 ? (GLint*)base4 + a5 : nullptr), buf6);
     if (a2) env->ReleasePrimitiveArrayCritical(a2, base2, 0);
     if (a4) env->ReleasePrimitiveArrayCritical(a4, base4, 0);
