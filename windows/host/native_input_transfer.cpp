@@ -13,6 +13,7 @@
 
 #include "native_input_transfer.h"
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 
