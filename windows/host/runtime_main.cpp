@@ -62,6 +62,7 @@
 
 #include "exec_main.h"
 #include "aosp_gfx.h"
+#include "system_locales.h"
 #include "hwui_host.h"
 #include "aot_guard.h"
 #include "cds.h"
@@ -1933,30 +1934,23 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
         const std::string country = windows_country();
         if (!country.empty()) v.push_back("-Dwinapk.country=" + country);
     }
-    // WINAPK_LOCALES=he-IL[,en-US]: the device's system languages, ranked, as a phone's Settings >
-    // System > Languages sets them, instead of Windows' locale (headless runs and tests). The first is
-    // the process's default locale (user.language/script/country: Locale.getDefault), as a device
-    // makes its first system language; the list is LocaleList's and Configuration.getLocales()'s
-    // (-Dwinapk.locales, android.os.LocaleList), and ICU's starting locale (aosp_gfx_locale).
-    const std::wstring locales = env_var(L"WINAPK_LOCALES");
-    if (!locales.empty()) {
-        const std::string list = utf8(locales);
-        v.push_back("-Dwinapk.locales=" + list);
-        std::string first = list.substr(0, list.find(','));
-        for (char& c : first) if (c == '_') c = '-';
-        std::string lang, script, region;
-        size_t start = 0;
-        for (int part = 0; start <= first.size(); ++part) {
-            const size_t end = std::min(first.find('-', start), first.size());
-            const std::string sub = first.substr(start, end - start);
-            if (part == 0) lang = sub;
-            else if (sub.size() == 4 && script.empty() && region.empty()) script = sub;
-            else if ((sub.size() == 2 || sub.size() == 3) && region.empty()) region = sub;
-            start = end + 1;
-        }
-        if (!lang.empty()) v.push_back("-Duser.language=" + lang);
-        v.push_back("-Duser.script=" + script);
-        v.push_back("-Duser.country=" + region);
+    // The device's system languages, ranked, as a phone's Settings > System > Languages sets them:
+    // one list (host/system_locales.h; WINAPK_LOCALES=he-IL[,en-US] for headless runs and tests, else
+    // Windows' display language) that everything follows, as on a device. The first is the process's
+    // default locale in every category (user.language/script/country/variant on the command line:
+    // the JVM then takes none of them from Windows, whose display language and regional format it
+    // would otherwise make two defaults of); the list is LocaleList's and Configuration.getLocales()'s
+    // (-Dwinapk.locales, android.os.LocaleList); ICU's starting locale is the first too
+    // (-Dicu.locale.default below).
+    const std::string locales = winapk::host::system_locales();
+    const std::string first_locale = winapk::host::first_system_locale(locales);
+    {
+        v.push_back("-Dwinapk.locales=" + locales);
+        const winapk::host::LocaleParts parts = winapk::host::locale_parts(first_locale);
+        if (!parts.language.empty()) v.push_back("-Duser.language=" + parts.language);
+        v.push_back("-Duser.script=" + parts.script);
+        v.push_back("-Duser.country=" + parts.region);
+        v.push_back("-Duser.variant=");
     }
     v.push_back("-Dmacapk.bundle.apk=" + jvm_path(o.apk));
     v.push_back("-Dmacapk.display.density=" + std::to_string(display_density_dpi()));
@@ -1965,7 +1959,7 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
         // What the DLL's JNI_OnLoad reads (ICU's data and its starting locale), and where the
         // framework finds Android's fonts and hyphenation patterns.
         v.push_back("-Dicu.data.path=" + jvm_path(aosp->icu_data));
-        v.push_back("-Dicu.locale.default=" + winapk::host::aosp_gfx_locale());
+        v.push_back("-Dicu.locale.default=" + first_locale);
         v.push_back("-Dwinapk.aosp.fonts=" + jvm_path(aosp->fonts));
         if (!aosp->hyphen.empty()) v.push_back("-Dwinapk.aosp.hyphen=" + jvm_path(aosp->hyphen));
     }
