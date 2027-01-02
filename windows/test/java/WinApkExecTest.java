@@ -56,6 +56,26 @@ public final class WinApkExecTest {
         check("the app's process group", job > 0 && job < dash && c.get(job + 1).equals("1234:5678"), c);
         check("only the variable the app changed", c.contains("WINAPK_EXEC_TEST=set by the app")
                 && c.stream().filter("--env"::equals).count() == 1, c);
+        // The environment of the app's native code, and over it what the builder changed.
+        Map<String, String> changed = new HashMap<>(System.getenv());
+        changed.put("SET_BY_BOTH", "the builder's");
+        String[] guest = {"PATH=/system/bin", "SET_BY_NATIVE=with setenv", "SET_BY_BOTH=native's", "EMPTY="};
+        List<String> g = readBack(jdk.internal.util.WinApkExec.command(new String[] {elf.getPath()}, changed, guest));
+        List<String> vars = new ArrayList<>();
+        for (int i = 0; i < g.indexOf("--"); i++) {
+            if (g.get(i).equals("--env")) vars.add(g.get(++i));
+        }
+        check("the native code's environment, the builder's changes over it", vars.equals(Arrays.asList(
+                "PATH=/system/bin", "SET_BY_NATIVE=with setenv", "SET_BY_BOTH=the builder's", "EMPTY=")), vars);
+        List<String> untouched = readBack(jdk.internal.util.WinApkExec.command(new String[] {elf.getPath()}, null, guest));
+        check("the same for a builder whose environment the app never asked for",
+                untouched.stream().filter("--env"::equals).count() == 4 && untouched.contains("SET_BY_BOTH=native's"),
+                untouched);
+        boolean hostLeaks = false;
+        for (Map.Entry<String, String> e : System.getenv().entrySet()) {
+            hostLeaks |= vars.contains(e.getKey() + "=" + e.getValue());
+        }
+        check("none of the host's variables", !hostLeaks, vars);
         check("then the program and the app's argv", dash > 0 && c.get(dash + 1).equals(elf.getPath())
                 && c.subList(dash + 2, c.size()).equals(Arrays.asList(elf.getPath(), "a b", "c")), c);
         // What an app may put in an argument: each is read back as it was, and none is the runtime's.

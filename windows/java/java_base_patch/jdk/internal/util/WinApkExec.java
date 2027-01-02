@@ -6,8 +6,13 @@
  * as a process. Here such a file is an Android ELF executable, which Windows cannot start: the
  * command becomes winapk-runtime.exe --exec (windows/host/exec_main.cpp), which runs it
  * with the same loader, Bionic shim and Android paths as the app's native code, its argv as the app
- * gave it. A variable the app set or changed in the ProcessBuilder's environment is given to the
- * program over Android's defaults, as the shim's own posix_spawn gives it. An Android path as the
+ * gave it. Its environment is the one the app's native code has, the shim's (android.system.Os.environ:
+ * Android's variables and what the app set with setenv or Os.setenv), as the shim's own posix_spawn
+ * gives it, with the variables the app set or changed in the ProcessBuilder's environment over them.
+ * None of Windows' variables reaches the program: the ProcessBuilder's environment starts as the
+ * host's here (System.getenv), so one it still has as the host has it is not the app's. (On a device
+ * that map starts as the process's own environment and the program gets exactly the map; a variable the
+ * app removed from the map is therefore still the program's here.) An Android path as the
  * working directory is the host folder it names, as java.io names it (WinApkPaths). The program
  * joins the app's process group (winapk.app.job, the job object the runtime holds): it ends when the
  * app's process ends, as the shim's programs do.
@@ -26,6 +31,7 @@ package jdk.internal.util;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -36,6 +42,11 @@ public final class WinApkExec {
     /** The command ProcessImpl should start for `cmd`; `env` is the ProcessBuilder's environment
      *  (null when the app never asked for it). */
     public static String[] command(String[] cmd, Map<String, String> env) {
+        return command(cmd, env, guestEnvironment());
+    }
+
+    /** The same, with the environment of the app's native code given: `guest`, each "NAME=value". */
+    public static String[] command(String[] cmd, Map<String, String> env, String[] guest) {
         String root = System.getProperty("winapk.android.root");
         String runtime = System.getProperty("winapk.runtime.exe");
         if (root == null || runtime == null || cmd.length == 0) return cmd;
@@ -65,13 +76,19 @@ public final class WinApkExec {
             out.add("--app-job");
             out.add(group);
         }
+        Map<String, String> vars = new LinkedHashMap<>();
+        for (String v : guest) {
+            int eq = v == null ? -1 : v.indexOf('=');
+            if (eq > 0) vars.put(v.substring(0, eq), v.substring(eq + 1));
+        }
         if (env != null) {
             for (Map.Entry<String, String> e : env.entrySet()) {
-                if (!Objects.equals(System.getenv(e.getKey()), e.getValue())) {
-                    out.add("--env");
-                    out.add(e.getKey() + "=" + e.getValue());
-                }
+                if (!Objects.equals(System.getenv(e.getKey()), e.getValue())) vars.put(e.getKey(), e.getValue());
             }
+        }
+        for (Map.Entry<String, String> e : vars.entrySet()) {
+            out.add("--env");
+            out.add(e.getKey() + "=" + e.getValue());
         }
         out.add("--");
         out.add(host);
@@ -82,6 +99,20 @@ public final class WinApkExec {
         line[0] = runtime;
         for (int i = 0; i < out.size(); i++) line[i + 1] = asGiven ? out.get(i) : quoted(out.get(i));
         return line;
+    }
+
+    /** The environment the app's native code has, the shim's `environ`, which the framework reads for
+     *  android.system.Os (java.base names no class of the framework: by reflection, as
+     *  sun.nio.fs.WinApkPosixFileAttributeView asks android.os.Process). None in a JVM without the
+     *  framework or the shim (the overlay's own tests): the program then starts with Android's defaults. */
+    private static String[] guestEnvironment() {
+        try {
+            Class<?> os = Class.forName("android.system.Os", true, ClassLoader.getSystemClassLoader());
+            Object all = os.getMethod("environ").invoke(null);
+            return all instanceof String[] ? (String[]) all : new String[0];
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+            return new String[0];
+        }
     }
 
     /** Whether ProcessImpl itself writes each argument so that it is read back as it was: only in the mode
