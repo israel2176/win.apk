@@ -288,7 +288,10 @@ public final class WindowAnimations {
             if (sNext != null && sNext.awaited == w.attrs.token) ready(w);
         } else {
             Animation a = load(w, R.styleable.WindowAnimation_windowEnterAnimation);
-            if (a != null) w.run = new Run(a, false, w.frame.width(), w.frame.height());
+            if (a != null) {
+                Run run = new Run(a, false, w.frame.width(), w.frame.height());
+                synchronized (Compositor.LOCK) { w.run = run; }  // a frame reads it under the lock
+            }
         }
         Compositor.compose();
     }
