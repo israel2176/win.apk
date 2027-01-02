@@ -243,7 +243,7 @@ public class TaskRulesTest {
                         AospAppHost.INSTANCE.hostFocusChanged(false);
                         main().postDelayed(() -> {
                             check(count("Detail" + TOP + "false") == 1 && count("Detail.onPause") == 0,
-                                    "the host's window without the focus: onTopResumedActivityChanged(false), still resumed");
+                                    "the host's window without the focus: told it is not the top, still resumed");
                             AospAppHost.INSTANCE.hostFocusChanged(false);
                             AospAppHost.INSTANCE.hostFocusChanged(true);
                             main().postDelayed(() -> {
