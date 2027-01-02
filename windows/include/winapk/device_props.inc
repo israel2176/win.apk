@@ -65,8 +65,7 @@ WINAPK_DEVICE_PROP("ro.hardware", "apple_silicon")
 WINAPK_DEVICE_PROP("ro.hardware.egl", "emulation")
 
 // ---- the ABIs: an x86_64 device that also runs arm64-v8a code, 64-bit only. abilist32 is empty, not
-// unset: init sets all three lists. An app whose primary ABI is arm64-v8a (WINAPK_ARM64_DEVICE) has that
-// alone in the lists, in both stores (android.os.Build says why).
+// unset: init sets all three lists. They are the device's, the same in an app that runs translated.
 WINAPK_DEVICE_PROP("ro.product.cpu.abi", "x86_64")
 WINAPK_DEVICE_PROP("ro.product.cpu.abilist", "x86_64,arm64-v8a")
 WINAPK_DEVICE_PROP("ro.product.cpu.abilist32", "")

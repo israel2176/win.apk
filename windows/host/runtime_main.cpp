@@ -2723,7 +2723,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         SetEnvironmentVariableW(L"MACAPK_BROKER", L"1");
         SetEnvironmentVariableW(L"MACAPK_APK_PATH", nullptr);  // the app that started it, not the broker's
-        SetEnvironmentVariableW(L"WINAPK_ARM64_DEVICE", nullptr);  // likewise: the broker is the x86_64 device's
+        SetEnvironmentVariableW(L"WINAPK_ARM64_DEVICE", nullptr);  // likewise
         // A maintenance window: no app is open; the broker runs the jobs that are due and stops a few minutes
         // after the last (SystemServer.MAINTENANCE, BrokerJobs).
         SetEnvironmentVariableW(L"MACAPK_BROKER_MAINTENANCE", b.options.maintenance ? L"1" : nullptr);
@@ -2809,8 +2809,8 @@ int wmain(int argc, wchar_t** argv) {
     // starting Play services for an app) names another app.
     SetEnvironmentVariableW(L"MACAPK_APK_PATH", b.options.apk.c_str());
     // An app whose primary ABI is arm64-v8a is a translated one, and is shown an ARM CPU as Android's native
-    // bridge shows it one (winapk/primary_abi.h; cpuinfo.cpp, and Build.java for the ABI lists); like
-    // MACAPK_APK_PATH, always this run's own answer.
+    // bridge shows it one (winapk/primary_abi.h, src/bionic/cpuinfo.cpp); like MACAPK_APK_PATH, always
+    // this run's own answer.
     SetEnvironmentVariableW(
         L"WINAPK_ARM64_DEVICE",
         !b.options.install_only && winapk::primary_abi_is_arm64(b.options.apk.parent_path() / "lib") ? L"1" : nullptr);

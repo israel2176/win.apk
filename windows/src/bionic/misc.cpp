@@ -1228,13 +1228,6 @@ std::map<std::string, std::string>& props() {
         for (const DeviceProp& p : kDeviceProps) all.emplace(p.name, p.value);
         return all;
     }();
-    // An app that runs as an arm64 one has arm64-v8a alone in the ABI lists, as Build's SUPPORTED_ABIS does
-    // (android/os/Build.java says why, and how a device differs).
-    static const bool lists = [] {
-        if (arm64_device()) m["ro.product.cpu.abilist"] = m["ro.product.cpu.abilist64"] = "arm64-v8a";
-        return true;
-    }();
-    (void)lists;
     return m;
 }
 

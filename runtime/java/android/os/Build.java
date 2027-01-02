@@ -23,14 +23,6 @@ public class Build {
     }
 
     private static String[] macapkSupportedAbis() {
-        // An app whose primary ABI is arm64-v8a (the host sets this, windows/include/winapk/primary_abi.h)
-        // is told of an arm64 device. An open difference: on an x86_64 device with an ARM translator it
-        // reads x86_64,arm64-v8a like every app. With x86_64 listed, Virbox Protector's stub (Govee Home)
-        // loads its x86_64 library, which checks its own code, and the loader has changed that code: a raw
-        // SYSCALL instruction and a stack guard load become others in place (x86_syscall.cpp, fs_tls_patch.cpp).
-        // It then jumps to address 0xdead. This goes when those are answered with the code left as it is
-        // (docs/research/packers.md, "Virbox Protector").
-        if (System.getenv("WINAPK_ARM64_DEVICE") != null) return new String[] { "arm64-v8a" };
         String host = macapkHostAbi();
         return "x86_64".equals(host) ? new String[] { "x86_64", "arm64-v8a" } : new String[] { host };
     }

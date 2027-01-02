@@ -436,7 +436,8 @@ apps through a translator. NetEase's `libnesec-x86.so` and ijiami's
 `libexec_x86.so` lie in `lib/arm64-v8a` for the same reason, but they run in
 Win.apk, and are what it loads whether or not x86_64 is listed (below). So an
 x86_64 library in the arm64 folder does not say that an app needs an arm64
-device, which Win.apk used to take it for.
+device, which Win.apk used to take it for (#400: such an app was given
+`arm64-v8a` alone in the ABI lists, an ARM `/proc/cpuinfo` and a baseband).
 
 **The x86_64 loader checks its own code.** With x86_64 listed it jumps to
 address `0xdead` from its first constructor, before any system or libc call
@@ -462,27 +463,36 @@ concerned):
 
 | | On an x86_64 device with an ARM translator | Win.apk |
 |---|---|---|
-| `/proc/cpuinfo` in an app whose primary ABI is arm64-v8a | The translator's ARM text (`native_bridge.cc`, `MountCpuinfoForInstructionSet`) | The same |
+| `/proc/cpuinfo` in an app whose primary ABI is arm64-v8a | The translator's ARM text (`native_bridge.cc`, `MountCpuinfoForInstructionSet`) | An ARM text: the features (`fp asimd`) and the core (Cortex-A72) arm64 code is also told of by `getauxval` and `MIDR_EL1` (`include/winapk/arm64_guest.h`) |
 | `gsm.version.baseband` | Set, for every app | Set (`unknown`), for every app |
-| `SUPPORTED_ABIS` and the `abilist` properties in that app | `x86_64,arm64-v8a`, as in every app | `arm64-v8a` alone: **a difference**, kept only until the x86_64 loader runs |
+| `SUPPORTED_ABIS` and the `abilist` properties in that app | `x86_64,arm64-v8a`, as in every app | The same |
 | `Build.CPU_ABI`, `os.arch` in that app | The app's: `arm64-v8a`, `aarch64` | The PC's: `x86_64`, `amd64`, **a difference** |
 
 Measured headless under Wine (a build of `dac0a451`; "listed" is
-`x86_64,arm64-v8a` with the ARM `/proc/cpuinfo` and the baseband):
+`x86_64,arm64-v8a` with an ARM `/proc/cpuinfo` and the baseband, what Win.apk
+does; "alone" is the same with `arm64-v8a` only, which no app gained from):
 
-| App | The old rule | Listed | `arm64-v8a` alone | Loader, in all three |
+| App | The old rule | Listed | Alone | Loader, in all three |
 |---|---|---|---|---|
 | soundcore 6.4.0, 3.9.7 | Terms dialog | Terms dialog | Terms dialog | `libexec_x86.so`, `libexecmain_x86.so` |
 | soundcore 5.0.39, 5.0.30 | Terms dialog | Terms dialog | Terms dialog | `libexec.so`, `libexecmain.so`, from the assets |
 | Dreamehome 2.6.7.0 | Splash screen | Splash screen | Splash screen | `libnesec-x86.so` |
 | Govee Home 7.8.01 | Does not start: abort `0x539` | Does not start: `0xdead` | Does not start: abort `0x539` | The arm64 one, the x86_64 one when listed |
 
-**Open: Govee Home does not start.** Since every app is presented API 34 (#496),
-the arm64 loader aborts with the message `0x00000539`: below API 35, by
-its disassembly, it asks for a `libart.so`/`libdexfile.so` function that opens a
-DEX, under several names, and finds none in the stand-in. Presented API 36 in a
-test build (before #496 an app was given its own targetSdk, up to 36), it goes
-on and adds its 11 DEX files, and the app then stops on a class of its own it does not find
+With what Win.apk does now ("listed", the core a Cortex-A72): the four soundcore
+versions draw the same Terms dialog, Dreamehome its first page after the splash
+screen ("Welcome to Dreamehome App!"), OpenSudoku 5.0.1, arm64-only with no
+protector, its first screen. Govee Home ends in its x86_64 loader as before, at
+`0xdead` or, in some runs of either build, with exit code 9 and no line in the log.
+
+**Open: Govee Home does not start**, with either loader. The x86_64 one, which it
+takes as on a device that lists x86_64, needs what is said above. The arm64 one,
+with `arm64-v8a` alone listed, aborts with the message `0x00000539` since every
+app is presented API 34 (#496): below API 35, by its disassembly, it asks for a
+`libart.so`/`libdexfile.so` function that opens a DEX, under several names, and
+finds none in the stand-in. Presented API 36 in a test build (before #496 an app
+was given its own targetSdk, up to 36), it goes on and adds its 11 DEX files,
+and the app then stops on a class of its own it does not find
 (`FirebaseInitProvider`), not looked into.
 
 ## What cannot work

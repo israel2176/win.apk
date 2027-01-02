@@ -8,16 +8,16 @@
 // /proc/cpuinfo was missing and every such read failed. Like /proc/<pid>/status (paths.cpp), they
 // are real files under the android root, written when a path that names one is mapped: an
 // open, a stat, a java.io read (the JDK's path mapper is host_path too), so native and Java
-// code read one text. They are this machine's, the same for every app, written once per
-// process and only when the text differs, so a reader in another app never sees a half file.
+// code read one text. They are this machine's, written once per process
+// and only when the text differs, so a reader in another app never sees a half file.
 //
 // The text is the kernel's (arch/x86/kernel/cpu/proc.c): one block per logical processor in
 // its field order, the flags under Linux's names (arch/x86/include/asm/cpufeatures.h) for
 // what CPUID reports, the topology from GetLogicalProcessorInformationEx, the clock from
 // Windows' own record of it. What Windows does not tell a program is left out (microcode,
 // bugs), and apicid is the processor's number: a program learns its own APIC id only by
-// running on that processor. An arm64 app sees this text too: Win.apk is an x86_64 device
-// whose arm64 code is translated, and no ARM "Features" line is made up for it.
+// running on that processor. An app whose primary ABI is arm64-v8a reads an arm64 kernel's text
+// instead, as under Android's native bridge (arm64_cpuinfo_text).
 
 #include "bionic_internal.h"
 
@@ -32,6 +32,8 @@
 
 #include <intrin.h>
 #include <windows.h>
+
+#include "winapk/arm64_guest.h"
 
 namespace winapk::bionic {
 
@@ -222,21 +224,22 @@ unsigned clock_mhz(uint32_t max_leaf, const std::string& brand) {
     return static_cast<unsigned>(std::strtod(brand.c_str() + at + 1, nullptr) * 1000 + 0.5);
 }
 
+static_assert(arm64::kHwcap == 3 && arm64::kHwcap2 == 0, "the Features line below names fp and asimd alone");
+
 // What an arm64 kernel shows (arch/arm64/kernel/cpuinfo.c), for an app whose primary ABI is arm64-v8a
 // (arm64_device): Android's native bridge mounts its translator's ARM text over /proc/cpuinfo in such an
 // app's process (native_bridge.cc, MountCpuinfoForInstructionSet). The Features line is what AT_HWCAP tells
-// arm64 code (arm64::kHwcap: fp, asimd) and nothing more; the core is a Cortex-A55 (implementer 0x41, part
-// 0xd05), the most common little core. Virbox Protector reads this file and stops an app whose CPU is an
-// Intel one.
+// arm64 code (arm64::kHwcap: fp, asimd) and nothing more, and the core is the one MIDR_EL1 names
+// (arm64::kMidr). Virbox Protector reads this file and stops an app whose CPU is an Intel one.
 std::string arm64_cpuinfo_text() {
     const int count = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
     std::string text;
     char block[256];
     for (int i = 0; i < (count > 0 ? count : 1); ++i) {
         std::snprintf(block, sizeof block,
-                      "processor\t: %d\nBogoMIPS\t: 52.00\nFeatures\t: fp asimd\nCPU implementer\t: 0x41\n"
-                      "CPU architecture: 8\nCPU variant\t: 0x2\nCPU part\t: 0xd05\nCPU revision\t: 0\n\n",
-                      i);
+                      "processor\t: %d\nBogoMIPS\t: 52.00\nFeatures\t: fp asimd\nCPU implementer\t: 0x%02x\n"
+                      "CPU architecture: 8\nCPU variant\t: 0x%x\nCPU part\t: 0x%03x\nCPU revision\t: %u\n\n",
+                      i, arm64::kMidr >> 24, arm64::kMidr >> 20 & 0xf, arm64::kMidr >> 4 & 0xfff, arm64::kMidr & 0xf);
         text += block;
     }
     return text;

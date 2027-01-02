@@ -6,10 +6,9 @@
 //
 //   java -cp <android-framework.jar>;<macapk-loader.jar>;<this> com.macapk.loader.DevicePropsTest
 //
-// A plain JVM, with no app (no MACAPK_APK_PATH) and no window: the list's values are that process's. Three
+// A plain JVM, with no app (no MACAPK_APK_PATH) and no window: the list's values are that process's. Two
 // things differ in an app's process, and are checked as such: the level of an app whose minSdkVersion is
-// above the platform's, the window's density, and the ABI lists of an app whose primary ABI is arm64-v8a
-// (WINAPK_ARM64_DEVICE; run with it set to check that side).
+// above the platform's, and the window's density.
 //
 // Prints PASS/FAIL per check and "ALL PASSED" at the end; exits 1 on a failure.
 package com.macapk.loader;
@@ -34,13 +33,7 @@ public final class DevicePropsTest {
     }
 
     public static void main(String[] args) {
-        boolean arm64App = System.getenv("WINAPK_ARM64_DEVICE") != null;
         Map<String, String> list = new TreeMap<String, String>(DeviceProps.DEFAULTS);
-        if (arm64App) {
-            // What the shim's store does to the list for such an app (windows/src/bionic/misc.cpp, props()).
-            list.put("ro.product.cpu.abilist", "arm64-v8a");
-            list.put("ro.product.cpu.abilist64", "arm64-v8a");
-        }
         Map<String, String> java = SystemProperties.macapkSnapshot();
 
         // The same properties: one the list lacks would be unset for native code with no framework, one

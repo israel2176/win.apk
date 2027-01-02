@@ -6,6 +6,7 @@
 // ones the Arm ARM uses, so every case can be checked against it directly.
 
 #include "winapk/arm64_cpu.h"
+#include "winapk/arm64_guest.h"
 
 #include "arm64_internal.h"
 
@@ -300,7 +301,7 @@ void system_insn(Cpu& c, uint32_t insn) {
                 if (read) set_x(c, rt, 0);
                 return;
             case 0xc000:  // MIDR_EL1 (3,0,0,0,0): Linux emulates the read for user space
-                if (read) set_x(c, rt, 0x410fd080);  // a Cortex-A72
+                if (read) set_x(c, rt, kMidr);
                 return;
             default:
                 // The ID registers (3,0,0,x,x) read as "nothing optional", which
