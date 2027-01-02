@@ -19,8 +19,10 @@
 // the Play Store's, stays here);
 // a cached token is kept under the caller's own package (`app:<package>:...`, storageKey),
 // for an account that is signed in, whatever the request names. A runtime
-// started without --apk is the account's own side (the system broker, `--gms`), trusted as
-// GmsStore's owner is.
+// started as `--gms`, with no --apk, is the account's own side, trusted as GmsStore's owner
+// is; any other caller is refused, the system broker too: the session's owns the account
+// and reads it itself, and one started for an app's child processes alone does not own it
+// (host/runtime_main.cpp, account_owner), which its command line does not tell.
 //
 // LIFE. The first app that needs a token starts the service (GmsTokens) and waits for its
 // name; a second one started at the same time finds the name taken and exits. It exits
@@ -94,10 +96,9 @@ public class GmsTokenService extends Binder {
 
     /** {package, certificate SHA-1 (lower-case hex, or null when the APK's signature does
      *  not verify)} of the calling process, or null for the account's own side (this process,
-     *  or a runtime started as the account's owner is: --gms or --system, and no --apk). A
-     *  process that is neither, or whose command line is not known (an app's child program
-     *  among them), is refused: not naming an app does not make a caller the owner. Tests
-     *  replace it. */
+     *  or a runtime started with --gms and no --apk). A process that is neither, or whose
+     *  command line is not known (an app's child program among them), is refused: not naming
+     *  an app does not make a caller the owner. Tests replace it. */
     static volatile java.util.function.IntFunction<String[]> sIdentity = GmsTokenService::identityOfPid;
 
     private static final Map<String, String[]> sApkIdentity = new ConcurrentHashMap<>();
@@ -108,19 +109,13 @@ public class GmsTokenService extends Binder {
         if (args == null) throw new SecurityException("pid " + pid + ": how it was started is not known");
         int at = args.indexOf("--apk");
         if (at >= 0 && at + 1 < args.size()) return args.get(at + 1);
-        if (args.contains("--gms") || args.contains("--system")) return null;
+        if (args.contains("--gms")) return null;
         throw new SecurityException("pid " + pid + " runs no app and is not the account's own side");
     }
 
     static String[] identityOfPid(int pid) {
         if (pid == ProcessHandle.current().pid()) return null;
-        java.util.List<String> args;
-        try {
-            args = com.macapk.loader.WinProcesses.arguments(pid);
-        } catch (UnsatisfiedLinkError e) {
-            return null;   // a plain JVM (the tests'): no process to ask
-        }
-        String apk = appOf(pid, args);
+        String apk = appOf(pid, com.macapk.loader.WinProcesses.arguments(pid));
         if (apk == null) return null;
         java.io.File f = new java.io.File(apk);
         String key = f.getAbsolutePath() + "\n" + f.lastModified() + "\n" + f.length();

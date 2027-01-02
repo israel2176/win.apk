@@ -628,7 +628,7 @@ that differ, looked at one by one:
 | An exception's type or text: `String.getChars` into a short array is `ArrayIndexOutOfBoundsException` on Android and `StringIndexOutOfBoundsException` on JDK 21; an array index message is `length=5; index=82` on Android | `020-string`, `667-out-of-bounds` |
 | A direct `ByteBuffer` has a backing array on Android and none on HotSpot | `070-nio-buffer` |
 | A method over the JVM's 64 KB limit that the converter cannot split (it becomes a stub that throws) | `083-compiler-regressions` |
-| The harness, not the runtime: the machine's locale; a test that opens its own DEX by `DEX_LOCATION` | `092-locale`, `086-null-super` |
+| The harness, not the runtime: the machine's locale (since 2027-01-02 `run.sh` has the JVM print in UTF-8, and it passes everywhere); a test that opens its own DEX by `DEX_LOCATION` | `092-locale`, `086-null-super` |
 
 None is a wrong translation of DEX code. What an app can meet of these: the
 direct buffer's array (`buffer.array()` on a direct buffer throws here), the
@@ -642,7 +642,7 @@ type depends on the way taken, constants that are zero and null at once, dead
 and odd catch blocks. They are the harder half for a converter. `run.sh`
 assembles them with Google's smali and merges them with `d8`, as ART's build
 does: **97 of 107 pass (90.7%)**, so 486 of 518 together
-(487 on CI's machine, where `092-locale` passes too). The 10 that differ:
+(487 with `092-locale`, which passed on CI's machine only and now on every one). The 10 that differ:
 
 | Why | Tests |
 |---|---|

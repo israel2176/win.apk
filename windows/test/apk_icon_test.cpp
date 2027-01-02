@@ -40,12 +40,22 @@ void set32(Bytes& b, size_t at, uint32_t v) {
     for (int i = 0; i < 4; ++i) b[at + i] = static_cast<uint8_t>(v >> (8 * i));
 }
 
-// A UTF-8 ResStringPool.
+// A ResStringPool: UTF-8, or UTF-16, whose strings may be megabytes long, when one is longer than a UTF-8
+// length's one byte says.
 Bytes pool(const std::vector<std::string>& strings) {
     Bytes data;
     std::vector<uint32_t> offsets;
+    bool wide = false;
+    for (const std::string& s : strings) wide = wide || s.size() > 0x7f;
     for (const std::string& s : strings) {
         offsets.push_back(static_cast<uint32_t>(data.size()));
+        if (wide) {
+            put16(data, static_cast<uint16_t>(0x8000 | (s.size() >> 16)));
+            put16(data, static_cast<uint16_t>(s.size()));
+            for (char ch : s) put16(data, static_cast<uint8_t>(ch));
+            put16(data, 0);
+            continue;
+        }
         data.push_back(static_cast<uint8_t>(s.size()));
         data.push_back(static_cast<uint8_t>(s.size()));
         data.insert(data.end(), s.begin(), s.end());
@@ -58,7 +68,7 @@ Bytes pool(const std::vector<std::string>& strings) {
     put32(b, 0);
     put32(b, static_cast<uint32_t>(strings.size()));
     put32(b, 0);
-    put32(b, 0x100);
+    put32(b, wide ? 0 : 0x100);
     put32(b, static_cast<uint32_t>(28 + 4 * strings.size()));
     put32(b, 0);
     for (uint32_t o : offsets) put32(b, o);
@@ -373,6 +383,29 @@ void built_in() {
                                                          {values[1], picture("xxhdpi")}})),
                                       &icon);
         check(!ok, "a manifest that copies more text than a walk may: no icon");
+    }
+    {
+        // 60000 tags with no attribute, each named by one string of a million characters, before <application>;
+        // and an icon of 4000 configurations whose path is such a string. Gigabytes of copies, each.
+        const std::string huge(1000000, 'x');
+        Tag root{1, {{3, 0x03, 4, 4}}, std::vector<Tag>(60000, Tag{5, {}, {}})};
+        root.children.push_back(Tag{2, {{0, 0x01, 0x7f010000}}, {}});
+        const Bytes m = xml({"icon", "manifest", "application", "package", "com.example.icons", huge}, {0x01010002},
+                            root);
+        auto start = std::chrono::steady_clock::now();
+        ok = winapk::shell::find_icon(MemorySource(zip({{"AndroidManifest.xml", m},
+                                                         {"resources.arsc", arsc},
+                                                         {values[1], picture("xxhdpi")}})),
+                                      &icon);
+        check(!ok && std::chrono::steady_clock::now() - start < std::chrono::seconds(5),
+              "tags named by a string of a million characters: no icon, at once");
+        const std::vector<TypeChunk> paths(4000, TypeChunk{1, 160, {{0x03, 0}}});
+        start = std::chrono::steady_clock::now();
+        ok = winapk::shell::find_icon(MemorySource(zip({{"AndroidManifest.xml", manifest(0x7f010000)},
+                                                         {"resources.arsc", table({huge}, paths)}})),
+                                      &icon);
+        check(!ok && std::chrono::steady_clock::now() - start < std::chrono::seconds(5),
+              "paths of a million characters: no icon, at once");
     }
 }
 
