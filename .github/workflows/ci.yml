@@ -2,10 +2,12 @@
 #
 #   What changed ──┬─ Guest libraries (Ubuntu) ─────────┬─ Unit tests
 #                  ├─ Launcher check (Ubuntu, MinGW)    ├─ Runtime tests
+#                  ├─ Linux checks (ASan, UBSan, fuzz)  ├─ ART run-tests, Bionic's tests (pass lists; pull requests, nightly)
 #                  └─ Build (Windows, ccache) ──────────┼─ App smoke test (10 apps)
 #                                                       ├─ AOSP app layer: task restore; lifecycle, accessibility tree (Ubuntu, informational)
 #                                                       ├─ AOSP graphics (Skia, minikin)
 #                                                       ├─ Package (preview + installer)
+#                                                       ├─ Apps users reported ─ their report  (informational; pull requests: eight apps, nightly: all)
 #                                                       └─ Sweep 1/4 .. 4/4 ─ Sweep report  (only when asked)
 #                  ┌─ UI gate: Android's side (Ubuntu) ─┐
 #                  └─ Build (Windows) ──────────────────┴─ UI gate: probe, apps (Windows, one job each)
@@ -16,7 +18,10 @@
 # one app of each kind) and fails when one of them no longer draws. The whole
 # corpus (apps.txt, over four machines) runs only when asked for: Actions >
 # CI > Run workflow, on the branch, with "Full compatibility sweep" ticked.
-# Its report ranks what blocks apps; it fails nothing. "What changed" skips the
+# Its report ranks what blocks apps; it fails nothing. The apps users reported
+# (user_apps.txt, commercial ones, fetched from APKPure each time and never kept) run
+# on pull requests, eight of them, and every night and by hand, all, and fail nothing
+# either. "What changed" skips the
 # stages a pull request cannot affect: a launcher-only change builds, checks the
 # launcher and packages, but runs no app. A new push to a pull request cancels
 # its run still in progress.
@@ -64,6 +69,10 @@ on:
         description: 'Full compatibility sweep (every app of apps.txt, on four machines)'
         type: boolean
         default: true
+      user_apps:
+        description: 'Apps users reported (every app of user_apps.txt, fetched from APKPure, on four machines)'
+        type: boolean
+        default: true
   schedule:
     # main, every night but Shabbat's (01:17 UTC Sunday to Friday, off the hour when GitHub's
     # schedules crowd; 03:17-04:17 in Israel): the tests, the smoke set and the package. Thursday
@@ -93,6 +102,8 @@ jobs:
       full_sweep: ${{ steps.diff.outputs.full_sweep }}
       ui: ${{ steps.diff.outputs.ui }}
       google_apps: ${{ steps.diff.outputs.google_apps }}
+      user_apps: ${{ steps.diff.outputs.user_apps }}
+      user_apps_shards: ${{ steps.diff.outputs.user_apps_shards }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -147,8 +158,19 @@ jobs:
           full_sweep=false
           [[ "${{ github.event_name }}" == workflow_dispatch && "${{ inputs.full_sweep }}" == true ]] && full_sweep=true
           [[ "${{ github.event_name }}" == schedule && "${{ github.event.schedule }}" == '17 2 * * 5' ]] && full_sweep=true
-          printf 'build=%s\ntests=%s\nlauncher=%s\npackage=%s\nfull_sweep=%s\nui=%s\ngoogle_apps=%s\n' \
-            "$build" "$tests" "$launcher" "$package" "$full_sweep" "$ui" "$google_apps" | tee -a "$GITHUB_OUTPUT"
+          # The apps users reported: user_apps.py's --set. A pull request that can move an app boots the few
+          # marked "pr", on one machine; by hand and every night, all of them (Thursday's extra run is
+          # minutes after that night's own, which has them).
+          user_apps=none user_apps_shards='[1]'
+          case "${{ github.event_name }}" in
+            pull_request) [[ $tests == true ]] && user_apps=pr ;;
+            workflow_dispatch) [[ "${{ inputs.user_apps }}" == true ]] && user_apps=all ;;
+            schedule) [[ "${{ github.event.schedule }}" != '17 2 * * 5' ]] && user_apps=all ;;
+          esac
+          [[ $user_apps == all ]] && user_apps_shards='[1,2,3,4]'
+          printf 'build=%s\ntests=%s\nlauncher=%s\npackage=%s\nfull_sweep=%s\nui=%s\ngoogle_apps=%s\nuser_apps=%s\nuser_apps_shards=%s\n' \
+            "$build" "$tests" "$launcher" "$package" "$full_sweep" "$ui" "$google_apps" "$user_apps" "$user_apps_shards" |
+            tee -a "$GITHUB_OUTPUT"
 
   guest:
     name: Guest libraries (x86_64, arm64)
@@ -165,7 +187,10 @@ jobs:
       - name: Install clang + lld
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
       - name: Build guest .so files
-        run: windows/test/build_guest.sh "$RUNNER_TEMP/guest"
+        run: |
+          windows/test/build_guest.sh "$RUNNER_TEMP/guest"
+          # winapk-stubbed-imports-test's: a library with imports nobody defines, and one with none.
+          windows/test/build_stub_guest.sh "$RUNNER_TEMP/guest/stubbed"
       - name: Build end-to-end guest library and Java class
         run: windows/test/build_e2e.sh "$JAVA_HOME/include" "$JAVA_HOME/bin/javac" "$RUNNER_TEMP/guest/e2e"
       # Its native library needs clang, which the runtime tests' job has none of.
@@ -181,6 +206,7 @@ jobs:
             ${{ runner.temp }}/guest/link/*.so
             ${{ runner.temp }}/guest/link/dlext_container.bin
             ${{ runner.temp }}/guest/link/arm64/*.so
+            ${{ runner.temp }}/guest/stubbed/*.so
             ${{ runner.temp }}/guest/arm64/*.so
             ${{ runner.temp }}/guest/e2e/libwinapk_jni_guest.so
             ${{ runner.temp }}/guest/e2e/arm64/libwinapk_jni_guest.so
@@ -214,6 +240,11 @@ jobs:
           "$RUNNER_TEMP/launcher-state-test"
           g++ -std=c++17 -Wall -Wextra -Werror windows/test/log_excerpt_test.cpp -o "$RUNNER_TEMP/log-excerpt-test"
           "$RUNNER_TEMP/log-excerpt-test"
+      - name: Run the path rules test (what a path's text says, include/winapk/android_paths.h)
+        # No Windows call in it either, and -Werror here on a second compiler; the unit tests run the Windows build's.
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror windows/test/android_paths_test.cpp -o "$RUNNER_TEMP/android-paths-test"
+          "$RUNNER_TEMP/android-paths-test"
       - name: Run the report server's test (windows/report-worker, GitHub played by a stand-in)
         run: node --test windows/report-worker/test/worker.test.mjs
 
@@ -221,16 +252,43 @@ jobs:
     # The software codecs, the picture conversions, the WebM reader and AMediaMuxer's writers need
     # no Windows call: their tests also run here under AddressSanitizer and
     # UndefinedBehaviorSanitizer, on the same libraries cmake/soft_codecs.cmake builds for Windows
-    # (the Windows build runs them too).
-    name: Software codecs (Linux, ASan)
+    # (the Windows build runs them too). So do the unit tests of the code that decides with no
+    # Windows call, and a minute of libFuzzer over the app file parser Explorer runs
+    # (windows/test/sanitize). First, with nothing to install, the check that every environment
+    # variable the code reads is in windows/README.md's table.
+    name: Linux checks (the environment table, ASan, UBSan, fuzz)
     needs: changes
     if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Every environment variable read is in windows/README.md's table
+        run: python3 windows/scripts/env_table_check.py
+      - name: The device's properties, ABI and languages, the system call table, the sensor model and the sweep's backlog
+        # Nothing to install either, and no Windows call in any of them; -Werror here on a second compiler, the
+        # unit tests run the Windows build's. DeviceProps.java is generated from device_props.inc
+        # (windows/tools/gen_device_props.py): a stale one would tell Java another device than native code.
+        # The system calls' numbers against this machine's kernel headers.
+        run: |
+          python3 windows/tools/gen_device_props.py --check
+          g++ -std=c++17 -Wall -Wextra -Werror -Iwindows/include windows/test/device_props_test.cpp -o "$RUNNER_TEMP/device-props-test"
+          "$RUNNER_TEMP/device-props-test"
+          g++ -std=c++17 -Wall -Wextra -Werror -Iwindows/include windows/test/primary_abi_test.cpp -o "$RUNNER_TEMP/primary-abi-test"
+          "$RUNNER_TEMP/primary-abi-test"
+          g++ -std=c++17 -Wall -Wextra -Werror windows/test/system_locales_test.cpp -o "$RUNNER_TEMP/system-locales-test"
+          "$RUNNER_TEMP/system-locales-test"
+          g++ -std=c++17 -Wall -Wextra -Werror -Iwindows/include windows/test/linux_syscalls_test.cpp -o "$RUNNER_TEMP/linux-syscalls-test"
+          "$RUNNER_TEMP/linux-syscalls-test" /usr/include/x86_64-linux-gnu/asm/unistd_64.h /usr/include/asm-generic/unistd.h
+          g++ -std=c++17 -Wall -Wextra -Werror windows/test/sensor_model_test.cpp -o "$RUNNER_TEMP/sensor-model-test"
+          "$RUNNER_TEMP/sensor-model-test"
+          # The sweep's backlog over made-up logs, --screens over a stand-in for the runtime, and the apps
+          # users reported over a stand-in for apkeep (user_apps.txt itself must read too).
+          python3 windows/test/compat/backlog_test.py
+          python3 windows/test/compat/sweep_screens_test.py
+          python3 windows/test/compat/user_apps_test.py
       - name: Install nasm, ninja and clang's sanitizer runtime
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ninja-build clang libclang-rt-18-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ninja-build clang libclang-rt-18-dev zlib1g-dev
       - name: Build
         run: |
           cmake -S windows/test/soft_codecs -B "$RUNNER_TEMP/codecs" -G Ninja -DCMAKE_BUILD_TYPE=Release -DWINAPK_SANITIZE=ON
@@ -244,6 +302,24 @@ jobs:
           cmake --build "$RUNNER_TEMP/muxer" --target winapk-ndk-muxer-test
       - name: Run winapk-ndk-muxer-test
         run: '"$RUNNER_TEMP/muxer/winapk-ndk-muxer-test" windows/test/video "$RUNNER_TEMP"'
+      - name: The Windows-free unit tests under ASan and UBSan, and the app file parser's fuzzer
+        # After the codecs' tests, and whether they passed: what the fuzzer finds in a run (a parser's fault,
+        # seldom the change's) must not cost the run those, nor they it.
+        if: ${{ !cancelled() }}
+        run: windows/test/sanitize/run.sh "$RUNNER_TEMP/sanitize" 60
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          # A sanitizer's report, or the input the fuzzer found (crash-*, leak-*, timeout-*, oom-*).
+          name: sanitize
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/sanitize/*.log
+            ${{ runner.temp }}/sanitize/crash-*
+            ${{ runner.temp }}/sanitize/leak-*
+            ${{ runner.temp }}/sanitize/timeout-*
+            ${{ runner.temp }}/sanitize/oom-*
+          if-no-files-found: ignore
 
   build:
     name: Build (Windows x64)
@@ -484,10 +560,18 @@ jobs:
         run: ./build/winapk-exec-test.exe guest/winapk_exec_guest
       - name: Run the guest linker test
         run: ./build/winapk-linker-test.exe guest/link
+      - name: Run the stubbed imports test (the imports of a library Bionic would have refused, as the log names them)
+        run: ./build/winapk-stubbed-imports-test.exe guest/stubbed
       - name: Run the libart.so stand-in test (the hook site of ART's LoadClass)
         run: ./build/winapk-art-stand-in-test.exe
       - name: Run the raw system call test (SYSCALL in x86_64 guest code)
         run: ./build/winapk-syscall-test.exe guest
+      - name: Run the system call table test (x86_64's and arm64's numbers, what answers each)
+        run: ./build/winapk-linux-syscalls-test.exe
+      - name: Run the device properties test (the one list the shim and SystemProperties start from)
+        run: ./build/winapk-device-props-test.exe
+      - name: Run the primary ABI test (which installed apps run as arm64 apps)
+        run: ./build/winapk-primary-abi-test.exe
       - name: Run the crash report test (a guest handler declines, a minidump is written)
         run: |
           mkdir -p crash-scratch
@@ -556,11 +640,18 @@ jobs:
       - name: Run the resolver test (res_query and android_res_* against a name server of its own)
         run: ./build/winapk-resolver-test.exe
       - name: Run the Android path mapper test
-        run: ./build/winapk-paths-test.exe
+        # Then as in an app whose primary ABI is arm64-v8a, which reads an arm64 kernel's /proc/cpuinfo.
+        run: |
+          ./build/winapk-paths-test.exe
+          WINAPK_ARM64_DEVICE=1 ./build/winapk-paths-test.exe
+      - name: Run the path rules test (which paths are Android's, the permission store's name in a path)
+        run: ./build/winapk-android-paths-test.exe
       - name: Run the audio backend test
         run: ./build/winapk-audio-test.exe "$(cygpath -w "$PWD/windows/test/audio")"
       - name: Run the OpenSL ES test
         run: ./build/winapk-opensles-test.exe "$(cygpath -w "$PWD/windows/test/audio")"
+      - name: Run the built-in audio decoders test (G.711, raw PCM, Vorbis packets as MediaCodec gets them)
+        run: ./build/winapk-soft-audio-test.exe "$(cygpath -w "$PWD/windows/test/audio")"
       - name: Run the video backend test
         run: ./build/winapk-video-test.exe "$(cygpath -w "$PWD/windows/test/video")"
       - name: Run the NDK media test
@@ -575,6 +666,10 @@ jobs:
         run: ./build/winapk-user-folders-test.exe "$(cygpath -w "$PWD")"
       - name: Run the notification toast test
         run: ./build/winapk-toast-xml-test.exe
+      - name: Run the sensor model test (the PC's readings in Android's units and axes, when an event is due)
+        run: ./build/winapk-sensor-model-test.exe
+      - name: Run the system languages test (the one list LocaleList, Java's default locale and ICU start from)
+        run: ./build/winapk-system-locales-test.exe
       - name: Run the print layout test
         run: ./build/winapk-print-layout-test.exe
       - name: Run the window geometry test
@@ -811,6 +906,32 @@ jobs:
           else
             echo "::warning::no lib/src.zip in $JAVA_HOME: the Runtime overlay was not compared with the JDK's"
           fi
+      - name: Run the Runtime memory test (maxMemory is the app's heap growth limit)
+        run: |
+          # Runtime.maxMemory() answers ART's growth limit once VMRuntime set one, and totalMemory()
+          # and freeMemory() stay inside it (java_base_patch/java/lang/Runtime.java). The heap as
+          # winapk-runtime starts it: the test needs one that begins above 64 MB.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          "$JAVA_HOME/bin/javac" -d build/runtime-memory-test windows/test/java/RuntimeMemoryTest.java
+          "$JAVA_HOME/bin/java" -XX:+UseSerialGC -Xms128m -Xmx1g \
+            --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)" \
+            --add-opens java.base/java.lang=ALL-UNNAMED \
+            -cp "$(cygpath -w build/runtime-memory-test)" RuntimeMemoryTest | tee runtime-memory-test.log
+          grep -q "ALL PASSED" runtime-memory-test.log
+      - name: Run the native allocation test (native memory held by unreachable objects brings a collection)
+        run: |
+          # libcore's NativeAllocationRegistry counts each allocation's size with VMRuntime, which
+          # asks for a collection past its watermark, as ART does (aosp_gfx's
+          # libcore/util/NativeAllocationRegistry.java, runtime/java/dalvik/system/VMRuntime.java).
+          # The framework as compiled, as the other framework tests take it.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w build/java/android-framework.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/native-gc-test windows/test/java/NativeAllocationGcTest.java
+          "$JAVA_HOME/bin/java" -XX:+UseSerialGC -Xms128m -Xmx1g \
+            --patch-module "java.base=$(cygpath -w stage/lib/java_base_patch)" \
+            --add-opens java.base/java.lang=ALL-UNNAMED \
+            -cp "$(cygpath -w build/native-gc-test);$cp" NativeAllocationGcTest | tee native-gc-test.log
+          grep -q "ALL PASSED" native-gc-test.log
       - name: Reflection over the framework's classes
         run: |
           # An app's getMethod or getDeclaredField on a framework class (an analytics SDK's on
@@ -1130,6 +1251,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/device-name"
           "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/device-name-test)" android.provider.DeviceNameTest             "$(cygpath -w "$RUNNER_TEMP/device-name")" | tee device-name-test.log
           grep -q "ALL PASSED" device-name-test.log
+      - name: Run the device properties test
+        run: |
+          # android.os.SystemProperties answers the list the shim's property store is compiled from
+          # (include/winapk/device_props.inc), and android.os.Build says what the properties say, as on
+          # a device (#85, #432, #496). A plain JVM with no app and no window.
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/device-props-test windows/test/java/com/macapk/loader/DevicePropsTest.java
+          "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/device-props-test)" com.macapk.loader.DevicePropsTest \
+            | tee device-props-test.log
+          grep -q "ALL PASSED" device-props-test.log
       - name: Run the run files test
         run: |
           # Win.apk's run files in apps\<name>\ (the saved task, applinks.txt, host-urls) stay there:
@@ -1395,6 +1527,22 @@ jobs:
           MACAPK_LOG_LEVEL=7 "$JAVA_HOME/bin/java" -cp "$cp;$(cygpath -w build/installed-paths-test)" \
             com.macapk.loader.InstalledPathsTest | tee installed-paths-test.log
           grep -q "ALL PASSED" installed-paths-test.log
+      - name: Run the app uid test
+        run: |
+          # Every way of asking a package's uid answers from com.macapk.loader.AppUids, as PackageManager does
+          # on a device: with the system broker on a uid per package, off 10000 for all. Each run in a
+          # directory of its own, which app_uids.properties is written to (beside macapk.android.root).
+          export JAVA_HOME="$(cygpath -u "$JAVA_HOME")"
+          cp="$(cygpath -w build/java/android-framework.jar);$(cygpath -w stage/lib/aosp-graphics.jar);$(cygpath -w stage/lib/macapk-loader.jar);$(cygpath -w stage/lib/aosp-app.jar);$(cygpath -w stage/lib/aosp-resources.jar)"
+          "$JAVA_HOME/bin/javac" -cp "$cp" -d build/app-uid-test windows/test/java/com/macapk/loader/AppUidTest.java
+          for broker in 1 0; do
+            mkdir -p "$RUNNER_TEMP/app-uid-$broker"
+            dir="$(cygpath -w "$RUNNER_TEMP/app-uid-$broker")"
+            MACAPK_LOG_LEVEL=7 MACAPK_BROKER=$broker MACAPK_PM_REGISTRY_FILE="$dir\installed_apps.json" \
+              "$JAVA_HOME/bin/java" "-Duser.home=$dir" "-Dmacapk.android.root=$dir\android" \
+              -cp "$cp;$(cygpath -w build/app-uid-test)" com.macapk.loader.AppUidTest "$dir" | tee app-uid-test.log
+            grep -q "ALL PASSED" app-uid-test.log
+          done
       - name: Run the picked folder test
         run: |
           # com.macapk.loader.HostDocumentsProvider: a folder the user picks is primary:<path>, through
@@ -1572,6 +1720,10 @@ jobs:
           ./build/winapk-binder-test.exe "$cp;$(cygpath -w build/binder-test)" com.macapk.loader.BinderTransportTest \
             | tee binder-test.log
           grep -q "ALL PASSED" binder-test.log
+          # A binder's number is no reference to it: a second process that guesses the numbers of
+          # Binders it was never sent reaches neither (winapk-binder-test --forge).
+          ./build/winapk-binder-test.exe --capabilities "$cp" | tee binder-capabilities.log
+          grep -q "ALL PASSED" binder-capabilities.log
       - name: Run the java.io share-delete test
         run: |
           # java.io's opens as winapk-runtime binds them (host/java_io_open.cpp):
@@ -1991,12 +2143,25 @@ jobs:
           $end = ($lines | Select-String -Pattern '^## ' | Select-Object -First 1).LineNumber
           if (-not $end) { $end = $lines.Count + 1 }
           $lines[0..($end - 2)] | Add-Content $env:GITHUB_STEP_SUMMARY
+      # Each app's seconds to its first frame and private bytes at it, as the runtime's own
+      # "startup: first frame at" line has them, against windows/test/compat/smoke_budget.txt
+      # (sweep.py --check-budget; the table in the summary). Informational until the file has a few
+      # runs' numbers behind it: smoke/budget.txt, in the artifact, is the file with a line for
+      # each app that has none.
+      - name: Start time and memory against the budget (informational)
+        if: always()
+        continue-on-error: true
+        run: python windows/test/compat/sweep.py --check-budget windows/test/compat/smoke_budget.txt --out smoke
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: smoke
           path: |
             smoke/report.md
+            smoke/report.json
+            smoke/backlog.md
+            smoke/backlog.json
+            smoke/budget.txt
             smoke/logs/
             smoke/frames/
       - uses: actions/upload-artifact@v7
@@ -2012,7 +2177,8 @@ jobs:
     # build's staged runtime with AOSP's resources and views, and AOSP 14's ActivityThread running an
     # Application and two activities through their lifecycle on a plain JVM, over the in-process
     # activity manager (windows/test/aospapp). On Ubuntu. The task kept across the end of the app's
-    # process (StateRestoreTest) fails the run: every app's process restores it. The lifecycle,
+    # process (StateRestoreTest) fails the run: every app's process restores it. So does a member of
+    # Android's public API that no longer resolves (windows/test/apicheck/missing.txt). The lifecycle,
     # magnifier and accessibility steps are informational (continue-on-error on each step) and say
     # what they found in the summary.
     name: AOSP app layer
@@ -2037,6 +2203,23 @@ jobs:
         with:
           name: winapk-binaries
           path: build
+      # Android 14's public API, member by member, against the stage as shipped (windows/test/apicheck):
+      # every public and protected class, method and field of the SDK's android.jar resolved on the
+      # staged class path, over the stage's own jre. Before the steps below, which build into the
+      # stage. missing.txt beside run.sh is the list a change may not add to: the job's last step fails
+      # when a member is missing that it does not have, and this one only says so in the summary.
+      - name: The API check's own test (informational)
+        continue-on-error: true
+        run: bash windows/test/apicheck/selftest.sh "$RUNNER_TEMP/apicheck-selftest"
+      - name: Android's public API in the stage
+        continue-on-error: true
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [[ -f "$ANDROID_HOME/platforms/android-34/android.jar" ]] || yes | "$sdk" "platforms;android-34" > /dev/null
+          rc=0
+          bash windows/test/apicheck/run.sh "$ANDROID_HOME/platforms/android-34/android.jar" stage apicheck-out || rc=$?
+          cat apicheck-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       # android-all 14, Robolectric's native runtime for Linux and the ASM jars build_aosp_app.sh fetches.
       - uses: actions/cache@v6
         with:
@@ -2045,11 +2228,12 @@ jobs:
       # The stage already has AOSP's resources and views (stage_runtime.sh); only the Linux natives.
       - name: AOSP's dependencies for Linux
         run: windows/test/aospgfx/fetch.sh thirdparty/aosp-gfx-linux linux
-      # The lifecycle test, then the magnifier's (MagnifierTest: a window's child layers): one line each.
-      - name: The lifecycle and magnifier tests (informational)
+      # The lifecycle test, then the magnifier's (MagnifierTest: a window's child layers), then the task's
+      # rules (TaskRulesTest): one line each.
+      - name: The lifecycle, magnifier and task rules tests (informational)
         continue-on-error: true
         env:
-          AOSPAPP_TESTS: lifecycle magnifier
+          AOSPAPP_TESTS: lifecycle magnifier tasks
         run: |
           set -o pipefail
           rc=0
@@ -2121,19 +2305,34 @@ jobs:
             a11y.log
             a11y-out/snapshot.txt
             manifest-out/manifest-compare.txt
+            apicheck-out/
             stage/.build/aosp-app.links.txt
+      - name: No member of Android's public API was lost
+        # Last, so that a lost member does not cost the run the steps above. A run that compared nothing
+        # (no SDK was downloaded) decided nothing and fails nothing.
+        run: |
+          if ! grep -q '^\[apicheck\] against ' apicheck-out/apicheck.txt; then
+            echo "::warning::Android's public API: the check did not finish, so missing.txt was not compared"
+            exit 0
+          fi
+          lost=$(grep '^NEW ' apicheck-out/apicheck.txt | head -n 20 | sed 's/^NEW //' | paste -sd '|' | sed 's/|/, /g' || true)
+          if [[ -n "$lost" ]]; then
+            echo "::error::Android's public API: no longer resolves (not in windows/test/apicheck/missing.txt): $lost"
+            exit 1
+          fi
 
   art-tests:
     # ART's own run-tests through Win.apk's DEX converter, on HotSpot (windows/test/artrun,
     # docs/research/core-compat.md section 7): each Java or smali test of platform/art's test folder
     # compiled to DEX, converted as an app's code is and run over the build's staged framework, its
-    # output compared with ART's. On pull requests only, informational, and not one of "CI result"'s
-    # stages: the summary says how many pass and which of windows/test/artrun/pass.txt no longer do.
-    name: ART run-tests through the converter (informational)
+    # output compared with ART's. On pull requests and the night's run. How many pass is
+    # informational; that no test of windows/test/artrun/pass.txt was lost is one of "CI result"'s
+    # stages (the last step). The summary says how many pass and which of the list no longer do.
+    name: ART run-tests through the converter (pass.txt must hold)
     needs: [changes, build]
     if: >-
-      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
-      needs.changes.outputs.tests == 'true'
+      !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'schedule') &&
+      needs.build.result == 'success' && needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -2158,6 +2357,25 @@ jobs:
           windows/test/artrun/run.sh stage thirdparty/artrun artrun-out || rc=$?
           cat artrun-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - name: No test of pass.txt was lost
+        # run.sh compares and never fails on it (lost.txt: the tests of pass.txt that did not pass now;
+        # results.tsv: each test's state). A run that did not get as far as comparing (ART's tests or
+        # d8 not downloaded) decided nothing and fails nothing. A test that ran out of its minute is
+        # named and not counted: on a busy machine that is not the change's doing.
+        run: |
+          if [[ ! -f artrun-out/lost.txt || ! -f artrun-out/results.tsv ]]; then
+            echo "::warning::ART run-tests: the run did not finish, so pass.txt was not checked"
+            exit 0
+          fi
+          awk -F'\t' 'NR == FNR { state[$1] = $2; next } { print (($1 in state) ? state[$1] : "gone") "\t" $1 }' \
+            artrun-out/results.tsv artrun-out/lost.txt > artrun-out/lost-states.tsv
+          slow=$(awk -F'\t' '$1 == "timeout" { print $2 }' artrun-out/lost-states.tsv | paste -sd' ')
+          lost=$(awk -F'\t' '$1 != "timeout" { print $2 " (" $1 ")" }' artrun-out/lost-states.tsv | paste -sd, | sed 's/,/, /g')
+          [[ -z "$slow" ]] || echo "::warning::ART run-tests of pass.txt that timed out (not counted): $slow"
+          if [[ -n "$lost" ]]; then
+            echo "::error::ART run-tests of windows/test/artrun/pass.txt that no longer pass: $lost"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2171,9 +2389,11 @@ jobs:
   bionic-tests-build:
     # Bionic's own tests (AOSP 14's bionic/tests) as one Android x86_64 program, built with the NDK
     # (windows/test/bionictests/build.sh; r26d, fetched only when the program is not cached).
-    name: Bionic's tests, built (informational)
+    name: Bionic's tests, built
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true'
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'schedule') &&
+      needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2182,7 +2402,7 @@ jobs:
         id: program
         with:
           path: bionic-tests-out
-          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc', 'windows/test/jnicts/**') }}
+          key: bionic-tests-${{ hashFiles('windows/test/bionictests/build.sh', 'windows/test/bionictests/*.cpp', 'windows/src/bionic/android_ids.inc', 'windows/test/jnicts/**', 'windows/test/bionictests/ndksymbols/**', 'windows/test/bionictests/symbols.py') }}
       - name: Build
         if: steps.program.outputs.cache-hit != 'true'
         run: |
@@ -2196,6 +2416,11 @@ jobs:
           # CtsJniTestCases as an app (windows/test/jnicts), on the same NDK.
           ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/jnicts/build.sh "$RUNNER_TEMP/jnicts"
           cp "$RUNNER_TEMP/jnicts/jnicts.apk" bionic-tests-out/
+          # The NDK's other libraries' names at API 34 and the app that asks the runtime for each
+          # (windows/test/bionictests/ndksymbols), from the same NDK.
+          ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r26d" windows/test/bionictests/ndksymbols/build.sh "$RUNNER_TEMP/ndksymbols"
+          mkdir -p bionic-tests-out/ndksymbols
+          cp -r "$RUNNER_TEMP/ndksymbols/ndk" "$RUNNER_TEMP/ndksymbols/ndksymbols.apk" bionic-tests-out/ndksymbols/
       - uses: actions/cache@v6
         id: ctesque
         with:
@@ -2224,13 +2449,16 @@ jobs:
   bionic-tests:
     # That program run through the shim on Windows, a process per suite (windows/test/bionictests/run.py,
     # docs/research/core-compat.md section 8): how much of Bionic's behaviour the shim has, by
-    # Google's own tests. On pull requests only, informational, and not one of "CI result"'s
-    # stages: the summary says how many pass and which of windows/test/bionictests/pass.txt no longer do.
-    name: Bionic's tests through the shim (informational)
+    # Google's own tests. On pull requests and the night's run (when its program was built: a night
+    # the NDK's download fails skips it). How many pass is informational, and so are CtsJniTestCases
+    # and Robolectric's tests below; that no test of windows/test/bionictests/pass.txt was lost, and no
+    # symbol that missing.txt and ndk_missing.txt beside it do not have, is one of "CI result"'s
+    # stages (the last steps).
+    # The summary says how many pass and which of the list no longer do.
+    name: Bionic's tests through the shim (pass.txt must hold)
     needs: [changes, build, bionic-tests-build]
     if: >-
-      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
-      needs.bionic-tests-build.result == 'success'
+      !cancelled() && needs.build.result == 'success' && needs.bionic-tests-build.result == 'success'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -2279,6 +2507,18 @@ jobs:
           windows/test/jnicts/run.sh ./stage/bin/winapk-runtime.exe bionic-tests-out/jnicts.apk jnicts-results || rc=$?
           cat jnicts-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - name: The NDK's symbols in Win.apk
+        continue-on-error: true
+        run: |
+          # The names of the NDK's libraries other than Bionic's (x86_64, API 34) that dlsym finds in a
+          # running app (symbols.py --ndk), against ndk_missing.txt, which may only shrink: the step
+          # "No symbol was lost" fails when it grew. ndk-symbols/missing.txt in the artifact is this
+          # run's whole list.
+          rc=0
+          python windows/test/bionictests/symbols.py --ndk "$(cygpath -w "$PWD/stage/bin/winapk-runtime.exe")" \
+            "$(cygpath -w "$PWD/bionic-tests-out/ndksymbols")" "$(cygpath -w "$PWD/ndk-symbols")" || rc=$?
+          cat ndk-symbols/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
       - uses: actions/download-artifact@v8
         id: ctesque
         continue-on-error: true
@@ -2293,6 +2533,41 @@ jobs:
           windows/test/ctesque/run.sh ./stage/bin/winapk-runtime.exe ctesque-out ctesque-results || rc=$?
           cat ctesque-results/summary.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $rc
+      - name: No test of pass.txt was lost
+        # Last, so that a lost test does not cost the run the steps above. run.py's lost.txt: "<state>
+        # <test>" for each test of pass.txt that did not pass, after a failed test was run once more
+        # in a process of its own. A run that wrote none (the program
+        # listed no tests) decided nothing and fails nothing. FAIL (twice), CRASH and GONE (the test
+        # is no longer in the program) are counted; TIMEOUT and NOTRUN are named and not counted: a
+        # suite that ran out of its 90 s, or whose process did not start, on a busy machine is not
+        # the change's doing. (Python on Windows ends the file's lines with CR LF.)
+        run: |
+          if [[ ! -f bionic-results/lost.txt ]]; then
+            echo "::warning::Bionic's tests: the run did not finish, so pass.txt was not checked"
+            exit 0
+          fi
+          slow=$(awk '{ sub(/\r$/, "") } $1 == "TIMEOUT" || $1 == "NOTRUN" { print $2 " (" $1 ")" }' bionic-results/lost.txt | paste -sd, | sed 's/,/, /g')
+          lost=$(awk '{ sub(/\r$/, "") } $1 != "TIMEOUT" && $1 != "NOTRUN" { print $2 " (" $1 ")" }' bionic-results/lost.txt | paste -sd, | sed 's/,/, /g')
+          [[ -z "$slow" ]] || echo "::warning::Bionic's tests of pass.txt that did not run to their end (not counted): $slow"
+          if [[ -n "$lost" ]]; then
+            echo "::error::Bionic's tests of windows/test/bionictests/pass.txt that no longer pass: $lost"
+            exit 1
+          fi
+      - name: No symbol was lost
+        # As above, for the two lists of missing symbols: symbols.py's summaries name what is missing and was
+        # not. A count that was not made (the probe app did not reach its end) fails nothing.
+        if: always()
+        run: |
+          bad=0
+          for part in bionic-symbols ndk-symbols; do
+            if ! grep -q '^| Library ' "$part/summary.md"; then
+              echo "::warning::$part: not counted, so its list of missing symbols was not checked"
+              continue
+            fi
+            lost=$(grep 'missing that were not:' "$part/summary.md" | tr -d '*`\r' | cut -c1-1000 || true)
+            [[ -z "$lost" ]] || { echo "::error::$part: $lost"; bad=1; }
+          done
+          exit $bad
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2302,10 +2577,14 @@ jobs:
             bionic-results/results.txt
             bionic-results/summary.md
             bionic-results/lost.txt
+            bionic-results/alone.txt
             bionic-symbols/*
             bionic-results/logs/**
             jnicts-results/*.txt
             jnicts-results/run.log
+            ndk-symbols/summary.md
+            ndk-symbols/missing.txt
+            ndk-symbols/run.log
             ctesque-results/summary.md
             ctesque-results/*/results.txt
             ctesque-results/*/run.log
@@ -2315,7 +2594,9 @@ jobs:
     # NDK (windows/test/deqp/build.sh; r26d, fetched only when the app is not cached).
     name: dEQP, built (informational)
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true'
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'schedule') &&
+      needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -2342,13 +2623,13 @@ jobs:
 
   deqp:
     # Android's must-pass lists for GLES2 and EGL, in Win.apk on Windows
-    # (windows/test/deqp/run.py, docs/research/core-compat.md section 11). On pull requests only,
-    # informational, and not one of "CI result"'s stages.
+    # (windows/test/deqp/run.py, docs/research/core-compat.md section 11). On pull requests and the
+    # night's run, informational, and not one of "CI result"'s stages: it has no list of tests that
+    # must still pass.
     name: dEQP in Win.apk (informational)
     needs: [changes, build, deqp-build]
     if: >-
-      !cancelled() && github.event_name == 'pull_request' && needs.build.result == 'success' &&
-      needs.deqp-build.result == 'success'
+      !cancelled() && needs.build.result == 'success' && needs.deqp-build.result == 'success'
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -2651,7 +2932,7 @@ jobs:
     needs: [changes, build]
     if: needs.changes.outputs.full_sweep == 'true'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
@@ -2675,6 +2956,8 @@ jobs:
       # few hundred ms at 150, on main as on branches (LocalSend: its UI thread
       # waits ~1.7 s for Flutter's GL setup on the runner's software GPU, then
       # Dart does its first-run setup before the first Flutter frame).
+      # --screens: for an app that drew, each other activity another app may start, for at most four
+      # minutes an app; what they reach is in the report's backlog. Not in the smoke test.
       - name: Run the sweep
         shell: pwsh
         run: |
@@ -2683,7 +2966,7 @@ jobs:
           ./stage/bin/winapk-runtime.exe --cds-prepare --data "$PWD\cds-prepare"
           if ($LASTEXITCODE -ne 0) { Get-Content cds/dump.log -Tail 50; exit 1 }
           python windows/test/compat/sweep.py --runtime stage `
-            --apks apk-cache --out sweep --frames 300 --timeout 180 --shard ${{ matrix.shard }}/4
+            --apks apk-cache --out sweep --frames 300 --timeout 180 --screens 240 --shard ${{ matrix.shard }}/4
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -2716,8 +2999,105 @@ jobs:
           path: |
             sweep/report.md
             sweep/report.json
+            sweep/backlog.md
+            sweep/backlog.json
+            sweep/drew.txt
             sweep/logs/
             sweep/frames/
+
+  user-apps:
+    # The apps users opened issues about (windows/test/compat/user_apps.txt), each fetched from
+    # APKPure with the staged apkeep as the launcher's Google services setup does and checked with
+    # --verify-apk (user_apps.py), then booted headless by the same sweep. On a pull request the
+    # eight marked "pr", on one machine; at night and by hand all of them, on four. Informational,
+    # and not one of "CI result"'s stages: APKPure is outside and the apps change under the list,
+    # so a fetch or an app that fails is a row of the report, and a job that could not run at all
+    # does not fail the run. They are commercial apps: no APK is cached or uploaded.
+    name: Apps users reported ${{ matrix.shard }}/${{ strategy.job-total }} (informational)
+    needs: [changes, build]
+    if: needs.changes.outputs.user_apps != 'none'
+    runs-on: windows-latest
+    timeout-minutes: 150
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.user_apps_shards) }}
+    env:
+      PYTHONUTF8: '1'  # an app's version name or message need not be in the runner's code page
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false  # this job runs other people's apps
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-stage
+          path: stage
+      - name: Fetch the apps from APKPure
+        timeout-minutes: 45
+        run: >-
+          python windows/test/compat/user_apps.py --apkeep stage/bin/tools/apkeep.exe --runtime stage
+          --apks user-apks --out user-apps --set ${{ needs.changes.outputs.user_apps }}
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      # 600 frames (10 s after the first) and 300 s, not the sweep's 300 and 180: these go from a splash
+      # to their first real screen, and most are arm64, whose code is not translated yet on a first run.
+      - name: Boot them
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        shell: pwsh
+        run: |
+          if (-not (Test-Path user-apks/apps.txt)) { "nothing was fetched"; exit 1 }
+          # The staged JRE and one framework archive for all apps, as in the smoke test.
+          $env:WINAPK_CDS_DIR = "$PWD\cds"
+          ./stage/bin/winapk-runtime.exe --cds-prepare --data "$PWD\cds-prepare"
+          if ($LASTEXITCODE -ne 0) { Get-Content cds/dump.log -Tail 50; exit 1 }
+          python windows/test/compat/sweep.py --runtime stage --apps user-apks/apps.txt `
+            --apks user-apks --out user-apps --frames 600 --timeout 300
+      # By name, never user-apps/ whole nor user-apks/: nothing of an app but its log and last frame.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: user-apps-shard-${{ matrix.shard }}
+          retention-days: 3
+          path: |
+            user-apps/report.json
+            user-apps/user_apps_fetch.json
+            user-apps/fetch/*.log
+            user-apps/logs/**/*.log
+            user-apps/frames/*.bmp
+
+  user-apps-report:
+    name: Apps users reported, report (informational)
+    needs: [changes, user-apps]
+    if: ${{ !cancelled() && needs.user-apps.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: user-apps-shard-*
+          path: parts
+      # No --baseline: drew.txt is the F-Droid corpus'. The summary has the apps' table and the backlog
+      # of what stopped them; the whole report is in the artifact.
+      - name: Merge the shards
+        run: |
+          python3 windows/test/compat/sweep.py --merge parts/* --out user-apps --baseline "" \
+            --user-apps-set ${{ needs.changes.outputs.user_apps }}
+          awk '/^## /{on = /^## (Apps users reported|Backlog)/} on' user-apps/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: user-apps
+          path: |
+            user-apps/report.md
+            user-apps/report.json
+            user-apps/user_apps_fetch.json
+            user-apps/user_apps_state.txt
+            user-apps/backlog.md
+            user-apps/backlog.json
+            user-apps/logs/
+            user-apps/frames/
 
   package:
     # A ready-to-run folder for trying apps by hand (the staged runtime, with
@@ -2766,10 +3146,14 @@ jobs:
     # The one check to require (branch protection, "Require status checks to pass"): the stages
     # above each pass, or were skipped because the change cannot affect them. A failed or
     # cancelled stage fails it, and so does "What changed" itself. The compatibility sweep is not
-    # here: its report ranks what blocks apps and fails nothing.
+    # here: its report ranks what blocks apps and fails nothing. Nor are the apps users reported. Of the
+    # conformance lists, ART's run-tests and Bionic's tests are: each fails only when a test of its
+    # pass.txt was lost, or a symbol for Bionic's job (its other steps are informational,
+    # continue-on-error), and a night their tools could not be downloaded they are skipped. "AOSP app
+    # layer" fails when a member of the public API was lost. dEQP is not here.
     name: CI result
     if: always()
-    needs: [changes, guest, launcher, codecs, build, unit-tests, runtime-tests, aosp-graphics, smoke, aosp-app, ui-oracle, ui-gate, package]
+    needs: [changes, guest, launcher, codecs, build, unit-tests, runtime-tests, aosp-graphics, smoke, aosp-app, art-tests, bionic-tests, ui-oracle, ui-gate, package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

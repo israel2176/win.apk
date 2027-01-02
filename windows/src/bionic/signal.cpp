@@ -334,6 +334,8 @@ struct ThreadSignals {
     uint64_t np_addr = 0;
     int np_count = 0;
     uint64_t handlers_run = 0;  // what pause and sigsuspend wait on
+    // The handler about to run is one deliver_pending's loop runs, which looks for the next when it returns.
+    bool from_pending = false;
 };
 thread_local ThreadSignals t_sig{};
 
@@ -399,6 +401,21 @@ WINAPK_GUEST_ABI int g_sigaltstack(const GuestStack* ss, GuestStack* old) {
 
 int raise_self(int sig);
 
+// The real-time signals queued in the process and not taken yet, and how many there may be: Linux's
+// RLIMIT_SIGPENDING, which the kernel sets at its start to half the threads the memory has room for
+// (kernel/fork.c: one for every eight thread stacks of 16 KiB). Past it a signal is not queued and its
+// sender gets EAGAIN; without it a sender whose signal nobody takes filled the memory.
+std::atomic<int64_t> g_queued{0};
+int64_t max_queued() {
+    static const int64_t max = [] {
+        MEMORYSTATUSEX m{};
+        m.dwLength = sizeof(m);
+        const uint64_t memory = GlobalMemoryStatusEx(&m) ? m.ullTotalPhys : uint64_t{4} << 30;
+        return static_cast<int64_t>(std::max<uint64_t>(memory / (16 * 1024 * 8) / 2, 10));
+    }();
+    return max;
+}
+
 // ---- signals posted to a thread that is not in guest code ------------------------------
 // A thread that another one signals is redirected to the handler only when it is stopped in
 // guest code (inject). Anywhere else it may be inside Windows holding a lock the handler's own
@@ -426,9 +443,13 @@ struct ThreadPost {
         std::atomic<uint64_t> value{0};
     };
     Info info[kSigRtMin];
+    // The looks the thread that looks again (late_main) took at this one since a signal was last posted
+    // to it; -1: it is not looking, and whoever posts has it look (look_later).
+    std::atomic<int> late{-1};
     struct RealTime {
         std::mutex lock;
         std::deque<std::pair<int, SignalInfo>> all;  // in the order sent
+        ~RealTime() { g_queued -= static_cast<int64_t>(all.size()); }  // the thread ended with them
     };
     RealTime real_time;
     ~ThreadPost() {
@@ -491,10 +512,17 @@ ThreadPost::RealTime g_process_real_time;
 constexpr SignalInfo kPlain{kSiTkill, 0, 0};  // raise() and kill() are tgkill() in Bionic
 
 // Keeps what comes with `sig`, sent to the owner of the two. `waits`: one that is not taken yet is there; a
-// real-time signal is queued behind it, any other is one with it.
-void put_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig, const SignalInfo* info, bool waits) {
+// real-time signal is queued behind it, any other is one with it. False when the queue is full (max_queued):
+// the signal is not sent. Never for one that is `moved` from another queue, nor for a timer's, whose place
+// the kernel keeps from timer_create on.
+bool put_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig, const SignalInfo* info, bool waits,
+              bool moved = false) {
     const SignalInfo& from = info ? *info : kPlain;
     if (sig >= kSigRtMin) {
+        if (g_queued.fetch_add(1) >= max_queued() && !moved && from.code != kSiTimer) {
+            g_queued.fetch_sub(1);
+            return false;
+        }
         std::lock_guard<std::mutex> hold(real_time.lock);
         real_time.all.emplace_back(sig, from);
     } else if (!waits) {
@@ -502,6 +530,7 @@ void put_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig,
         infos[sig].timer = from.timer;
         infos[sig].code = from.code;
     }
+    return true;
 }
 // Takes it. False when there is no such real-time signal left: one that was posted while its thread took
 // all that were queued. `more`: another one of it waits.
@@ -518,6 +547,7 @@ bool get_info(ThreadPost::Info* infos, ThreadPost::RealTime& real_time, int sig,
     if (first == all.end()) return false;
     *out = first->second;
     const auto after = all.erase(first);
+    g_queued.fetch_sub(1);
     *more = std::any_of(after, all.end(), is_it);
     return true;
 }
@@ -536,7 +566,7 @@ void take_process_pending(uint64_t set) {
         if (!get_info(g_process_info, g_process_real_time, sig, &info, &more)) continue;
         if (more) g_process_pending.fetch_or(bit(sig));
         ThreadPost& post = own_post();
-        put_info(post.info, post.real_time, sig, &info, false);
+        put_info(post.info, post.real_time, sig, &info, false, true);
         t_sig.pending |= bit(sig);
     }
 }
@@ -588,7 +618,9 @@ void deliver_pending() {
         int sig = 1;
         while (!(ready & bit(sig))) ++sig;
         ts.pending &= ~bit(sig);
+        ts.from_pending = true;
         raise_self(sig);
+        ts.from_pending = false;
     }
 }
 
@@ -745,6 +777,12 @@ struct Arm64EsrRecord {
 };
 constexpr uint32_t kEsrMagic = 0x45535201;
 constexpr size_t kTranslatedFrame = 64 * 1024;  // more than a translated function's guest frame takes
+// Left above an arm64 handler's first frame on the alternate stack, where the kernel's signal frame is on a
+// device. A call of the handler's to a host function copies stack words from above its sp, and one with a
+// va_list from above the list's stack area (32 words), without knowing where the arguments end: started at
+// the very top, a handler with a small frame had them read past the stack's end, which may be the end of
+// what is mapped. A thread's own arm64 stack has as much above it (arm64_guest.cpp's kStackSlack).
+constexpr uint64_t kArm64AltStackTop = 1024;
 
 // The handler of an arm64 library, for a signal that interrupted `r` (null: no arm64 code): called through
 // the bridge, as any callback is, on the alternate stack if the action asks for it, else on the thread's
@@ -754,6 +792,7 @@ bool run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, a
                        uint64_t skip = 0) {
     ThreadSignals& ts = t_sig;
     ++ts.handlers_run;
+    const bool from_pending = std::exchange(ts.from_pending, false);
     alignas(16) GuestArm64Ucontext uc;
     std::memset(&uc, 0, sizeof(uc));
     uc.sigmask = ts.mask;
@@ -788,7 +827,8 @@ bool run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, a
                          !already_on_alt && commit_own_altstack(ts);
     const uint64_t alt = use_alt ? reinterpret_cast<uint64_t>(ts.altstack.sp) : 0;
     arm64::Registers left;
-    if (!arm64::call_handler(act.handler, args, alt, use_alt ? alt + ts.altstack.size : 0, skip, &left)) {
+    if (!arm64::call_handler(act.handler, args, alt, use_alt ? alt + ts.altstack.size - kArm64AltStackTop : 0, skip,
+                             &left)) {
         if (r) *r = left;
         return false;
     }
@@ -804,7 +844,7 @@ bool run_arm64_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, a
         }
     }
     set_mask(ts, uc.sigmask);
-    deliver_pending();
+    if (!from_pending) deliver_pending();
     return true;
 }
 
@@ -826,6 +866,7 @@ void run_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, CONTEXT
                  uint64_t err = 0) {
     ThreadSignals& ts = t_sig;
     ++ts.handlers_run;
+    const bool from_pending = std::exchange(ts.from_pending, false);
     alignas(16) GuestUcontext uc;
     std::memset(&uc, 0, sizeof(uc));
     context_to_ucontext(*ctx, &uc);
@@ -877,9 +918,12 @@ void run_handler(int sig, const GuestSigaction& act, GuestSiginfo* info, CONTEXT
 
     ucontext_to_context(uc, ctx);
     // rt_sigreturn restores the frame's uc_sigmask, which the handler may
-    // have edited; untouched, it is the mask from before.
+    // have edited; untouched, it is the mask from before. What that unblocks
+    // is delivered next: by deliver_pending's loop when this handler is one
+    // of its own, not from here, or every real-time signal of a queue would
+    // run its handler a call deeper than the one before, until the stack ends.
     set_mask(ts, uc.sigmask);
-    deliver_pending();
+    if (!from_pending) deliver_pending();
 }
 
 // ---- faults -------------------------------------------------------------------------
@@ -1388,8 +1432,8 @@ bool look_at(HANDLE h, ThreadPost& post, int sig, int looks) {
 struct Late {
     HANDLE thread;
     std::shared_ptr<ThreadPost> post;
-    int looks;
     DWORD wait() const {  // ms until the next look: 1 for the first 200, then more, up to 500
+        const int looks = post->late.load();
         return looks < 200 ? 1 : std::min<DWORD>((looks - 200) * 10, 500);
     }
 };
@@ -1412,13 +1456,21 @@ DWORD WINAPI late_main(void*) {
         }
         for (size_t i = 0; i < mine.size();) {
             Late& l = mine[i];
-            ++l.looks;
+            l.post->late.fetch_add(1);
             bool left = false;
             const uint64_t posted = l.post->posted.load();
             for (int sig = 1; sig <= kSigCount; ++sig) {
                 if ((posted & bit(sig)) && !look_at(l.thread, *l.post, sig, 1)) left = true;
             }
-            if (left && WaitForSingleObject(l.thread, 0) == WAIT_TIMEOUT) {
+            const bool runs = WaitForSingleObject(l.thread, 0) == WAIT_TIMEOUT;
+            if (left && runs) {
+                ++i;
+                continue;
+            }
+            // Done with it, unless a signal was posted since the look: its sender saw this entry and made
+            // none (look_later). One who posts after the -1 makes a new one, and this one goes.
+            l.post->late.store(-1);
+            if (int none = -1; runs && l.post->posted.load() && l.post->late.compare_exchange_strong(none, 0)) {
                 ++i;
                 continue;
             }
@@ -1429,10 +1481,17 @@ DWORD WINAPI late_main(void*) {
     }
 }
 
-// Has the thread above look at `thread` (whose handle it closes) from now on.
+// Has the thread above look at `thread` (whose handle it closes) from now on. One entry for a thread,
+// however many signals are posted to it: a timer that expires again and again while its thread is in
+// Windows' code would otherwise add an entry, with a handle and a suspension at every look, each time.
 void look_later(HANDLE thread, const std::shared_ptr<ThreadPost>& post) {
     std::lock_guard<std::mutex> hold(g_late_lock);
-    late().push_back({thread, post, 0});
+    if (post->late.exchange(0) >= 0) {  // it looks at this thread already: often again, for the new signal
+        CloseHandle(thread);
+        SetEvent(g_late_event);
+        return;
+    }
+    late().push_back({thread, post});
     if (!g_late_event) {
         g_late_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         HANDLE h = CreateThread(nullptr, 256 * 1024, late_main, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
@@ -1449,9 +1508,19 @@ int inject(uint32_t tid, int sig, const SignalInfo* info) {
     if (!h) return kESRCH;
     const std::shared_ptr<ThreadPost> post = post_for(tid, creation_time(h));
     // Sent before and not taken yet: the two are one, as a pending signal is on Linux.
-    put_info(post->info, post->real_time, sig, info, post->posted.load() & bit(sig));
-    post->posted.fetch_or(bit(sig));
-    if (look_at(h, *post, sig, kInjectLooks)) CloseHandle(h);
+    if (!put_info(post->info, post->real_time, sig, info, post->posted.load() & bit(sig))) {
+        CloseHandle(h);
+        return kEAGAIN;
+    }
+    if (post->posted.fetch_or(bit(sig)) & bit(sig)) {
+        // Whoever posted it first looks for the thread, or has late_main look: nothing more to do here.
+        CloseHandle(h);
+        return 0;
+    }
+    // A timer's signal comes from the kernel, which waits for nobody: timers.cpp's one thread sends
+    // them all, and a wait here for a thread that is not in guest code would make every other timer late.
+    const bool from_kernel = info && (info->code == kSiTimer || info->code == kSiKernel);
+    if (look_at(h, *post, sig, from_kernel ? 1 : kInjectLooks)) CloseHandle(h);
     else look_later(h, post);
     return 0;
 }
@@ -1762,7 +1831,7 @@ int signal_send(uint32_t tid, int sig, const SignalInfo* info) {
     if (sig == kSigStop) return 0;  // nothing to stop a windowed app for
     if (tid == 0 || tid == GetCurrentThreadId()) {
         ThreadPost& post = own_post();
-        put_info(post.info, post.real_time, sig, info, t_sig.pending & bit(sig));
+        if (!put_info(post.info, post.real_time, sig, info, t_sig.pending & bit(sig))) return kEAGAIN;
         return raise_self(sig);
     }
     return inject(tid, sig, info);
@@ -1793,19 +1862,23 @@ int signal_send_process(int sig, const SignalInfo* info, uint32_t first) {
     }
     const uint32_t tid = first_open ? first : waiting ? waiting : asleep ? asleep : open;
     if (!tid) {  // every thread blocks it: the first to unblock it takes it
-        put_info(g_process_info, g_process_real_time, sig, info, g_process_pending.load() & bit(sig));
+        if (!put_info(g_process_info, g_process_real_time, sig, info, g_process_pending.load() & bit(sig))) {
+            return kEAGAIN;
+        }
         g_process_pending.fetch_or(bit(sig));
         if (g_signal_fds.load(std::memory_order_relaxed)) fd_notify();
         return 0;
     }
     if (tid != GetCurrentThreadId() && tid != waiting) {
-        // Ignored, or the end of the process: no thread has to take it for that.
+        // Ignored, or the end of the process: no thread has to take it for that. A timer's signal is
+        // taken all the same: left outstanding, the timer would send none again, not even to a handler
+        // set later (default_action returns for the signals whose default is to ignore: SIGWINCH, SIGURG).
         const auto h = reinterpret_cast<uintptr_t>(read_action(sig).handler);
-        if (h == kSigIgn) {
+        if (h == kSigIgn || h == kSigDfl) {
+            if (h == kSigDfl) default_action(sig);
             if (info && info->code == kSiTimer) timer_signal_taken(info->timer);
             return 0;
         }
-        if (h == kSigDfl) return default_action(sig), 0;
     }
     return signal_send(tid, sig, info);
 }

@@ -72,22 +72,14 @@ void* egl_h(JNIEnv* env, jobject wrapper) {
     return reinterpret_cast<void*>(static_cast<intptr_t>(h));
 }
 
-// MACAPK_EGL14_NOHANDLE_SINGLETON (default ON). For a NULL handle AOSP hands
-// back the very objects it stored in EGL14.EGL_NO_CONTEXT / EGL_NO_DISPLAY /
+// For a NULL handle AOSP hands back the very objects it stored in EGL14.EGL_NO_CONTEXT / EGL_NO_DISPLAY /
 // EGL_NO_SURFACE, never a new wrapper (frameworks/base core/jni/
 // android_opengl_EGL14.cpp toEGLHandle; nativeClassInit sets those three
 // static fields to the same global refs). Apps compare by REFERENCE: WebRTC's
 // EglBase14Impl.createSurfaceInternal tests the new window with if_acmpeq
 // against EGL14.EGL_NO_SURFACE (Telegram 12.9.1, read off its classes.jar),
 // so the fresh EGLSurface(0) we returned sailed past that check and the app
-// drew into nothing. =0 restores the fresh wrapper.
-bool egl14_nohandle_singleton() {
-    static const bool on = [] {
-        const char* e = std::getenv("MACAPK_EGL14_NOHANDLE_SINGLETON");
-        return !(e && std::strcmp(e, "0") == 0);
-    }();
-    return on;
-}
+// drew into nothing.
 jobject g_eglNoDisplay = nullptr, g_eglNoContext = nullptr, g_eglNoSurface = nullptr;
 // The EGL14 sentinel for `slot`'s class, or null (not one of the three, or
 // EGL14 unreadable). A benign race can resolve it twice; both refs are equal.
@@ -114,7 +106,7 @@ jobject egl_no_handle(JNIEnv* env, EglClass* slot) {
 
 // Box a returned native EGL pointer into the appropriate wrapper object.
 jobject egl_box(JNIEnv* env, EglClass* slot, const char* cn, void* native) {
-    if (!native && egl14_nohandle_singleton()) {
+    if (!native) {
         if (jobject none = egl_no_handle(env, slot)) return env->NewLocalRef(none);
     }
     egl_init_cls(env, slot, cn);
@@ -170,11 +162,6 @@ struct AttribGuard {
 // that lacks its terminator from reading past OUR buffer, whatever its parity.
 // (AOSP throws IllegalArgumentException "attrib_list must contain EGL_NONE!"
 // there instead; we have never done that, and changing it is app-visible.)
-//
-// BISECT GATE: MACAPK_JNI_NO_CALLS_IN_CRITICAL=0 restores the pre-fix pin,
-// held for the same scope as before (release() marks the old early release
-// point where there was one). jni_no_calls_in_critical() is defined in the
-// gles3_bridges.inc preamble, which native_methods.cpp includes before this file.
 inline void egl_get_region(JNIEnv* e, jintArray a, jsize o, jsize n, jint* b) { e->GetIntArrayRegion(a, o, n, b); }
 inline void egl_get_region(JNIEnv* e, jlongArray a, jsize o, jsize n, jlong* b) { e->GetLongArrayRegion(a, o, n, b); }
 template <typename JArr, typename T>
@@ -183,29 +170,18 @@ class AttribListIn {
     // `off` must already have passed gl3_check_offset (0 <= off < length).
     AttribListIn(JNIEnv* e, JArr a, jint off) : env_(e), arr_(a) {
         if (!arr_) return;
-        if (jni_no_calls_in_critical()) {
-            const jsize n = env_->GetArrayLength(arr_) - off;
-            if (n <= 0) return;
-            copy_.assign(static_cast<size_t>(n) + 2, static_cast<T>(0x3038 /*EGL_NONE*/));
-            egl_get_region(env_, arr_, off, n, copy_.data());
-            list_ = copy_.data();
-        } else {
-            pinned_ = env_->GetPrimitiveArrayCritical(arr_, nullptr);
-            if (pinned_) list_ = static_cast<const T*>(pinned_) + off;
-        }
+        const jsize n = env_->GetArrayLength(arr_) - off;
+        if (n <= 0) return;
+        copy_.assign(static_cast<size_t>(n) + 2, static_cast<T>(0x3038 /*EGL_NONE*/));
+        egl_get_region(env_, arr_, off, n, copy_.data());
+        list_ = copy_.data();
     }
-    ~AttribListIn() { release(); }
     AttribListIn(const AttribListIn&) = delete;
     AttribListIn& operator=(const AttribListIn&) = delete;
     const T* get() const { return list_; }
-    // Ends a pre-fix pin (gate off); a no-op for the copy.
-    void release() {
-        if (pinned_) { env_->ReleasePrimitiveArrayCritical(arr_, pinned_, 0); pinned_ = nullptr; }
-    }
  private:
     JNIEnv* env_;
     JArr arr_;
-    void* pinned_ = nullptr;
     const T* list_ = nullptr;
     std::vector<T> copy_;
 };
@@ -294,17 +270,6 @@ typedef long long    MEGLTime;
 // HandleAllocator gives a released surface id to the NEXT surface created
 // (HandleAllocator::allocate pops mReleasedList first), which would then alias
 // the app's handle.
-//
-// BISECT GATE: MACAPK_EGL14_WINDOW_REAL=0 returns boxSurface(nullptr) from
-// eglCreateWindowSurface exactly as before; nothing is ever registered, so
-// every other bridge below takes its pre-change path.
-bool egl14_window_real() {
-    static const bool on = [] {
-        const char* e = std::getenv("MACAPK_EGL14_WINDOW_REAL");
-        return !(e && std::strcmp(e, "0") == 0);
-    }();
-    return on;
-}
 
 struct Egl14Win { void* dpy; void* app; void* cur; };
 std::vector<Egl14Win> g_egl14Wins;   // guarded by Egl14WinLock
@@ -474,8 +439,7 @@ bool egl14_win_swap(JNIEnv* env, const Egl14Win& w) {
 // namespace in native_methods.cpp (__macapk_egl14_window_swap / _resolve),
 // looked up with dlsym(RTLD_DEFAULT), the way the shim already reaches
 // CocoaEnsureNativeEglLayer. A process without them (a harness, an older
-// runtime) keeps the plain ANGLE forward. With MACAPK_EGL14_WINDOW_REAL=0 the
-// registry is always empty, so both answer "not a window".
+// runtime) keeps the plain ANGLE forward.
 
 // The pbuffer behind an app's window handle, for the shim's native bridges
 // (any other surface is returned unchanged).
@@ -601,7 +565,7 @@ jboolean EGL14_eglTerminate(JNIEnv* env, jclass, jobject dpy) {
     // before the terminate, whose error is then the one eglGetError reports.
     // (A registered window implies the upcalls resolved: create registers.)
     Egl14Win w;
-    while (egl14_window_real() && egl14_win_take(d, nullptr, &w)) {
+    while (egl14_win_take(d, nullptr, &w)) {
         jboolean ignored;
         if (!egl14_win_destroy(env, w, &ignored)) return JNI_FALSE;
     }
@@ -675,9 +639,9 @@ jboolean EGL14_eglGetConfigAttrib(JNIEnv* env, jclass, jobject dpy, jobject cfg,
 }
 jobject EGL14_eglCreateWindowSurface(JNIEnv* env, jclass, jobject dpy, jobject cfg,
                                      jobject win, jintArray attribs, jint attOff) {
-    // See "EGL14 window surfaces" above. Gate off (or no upcall class): the
-    // pre-change answer, EGL_NO_SURFACE with no error set.
-    if (!egl14_window_real() || !egl14_upcalls(env)) return boxSurface(env, nullptr);
+    // See "EGL14 window surfaces" above. No upcall class: EGL_NO_SURFACE with
+    // no error set.
+    if (!egl14_upcalls(env)) return boxSurface(env, nullptr);
     void* d = egl_h(env, dpy);
     jlong r = env->CallStaticLongMethod(g_egl14Up.cls, g_egl14Up.create, dpy, cfg, win, attribs, attOff);
     if (env->ExceptionCheck()) return nullptr;   // AOSP's IllegalArgument / UnsupportedOperation
@@ -714,7 +678,6 @@ jobject EGL14_eglCreateWindowSurface(JNIEnv* env, jclass, jobject dpy, jobject c
         // present); copy, do not pin, since EGL runs arbitrary work first.
         IntAttribs al(env, attribs, attOff);
         void* s = p ? p(d, c, layer, al.get()) : nullptr;
-        al.release();   // before any JNI call (a pre-fix pin is a critical section)
         if (s) {
             if (noteLive) noteLive();
             fprintf(stderr, "[egl14] eglCreateWindowSurface(SurfaceView) -> EGLSurface %p on "
@@ -753,7 +716,7 @@ jboolean EGL14_eglDestroySurface(JNIEnv* env, jclass, jobject dpy, jobject surf)
     void* d = egl_h(env, dpy);
     void* s = egl_h(env, surf);
     Egl14Win w;
-    if (egl14_window_real() && egl14_win_take(d, s, &w)) {
+    if (egl14_win_take(d, s, &w)) {
         jboolean r = JNI_FALSE;
         return egl14_win_destroy(env, w, &r) ? r : JNI_FALSE;
     }
@@ -891,7 +854,7 @@ jboolean EGL14_eglSwapBuffers(JNIEnv* env, jclass, jobject dpy, jobject surf) {
     void* d = egl_h(env, dpy);
     void* s = egl_h(env, surf);
     Egl14Win w;
-    if (egl14_window_real() && egl14_win_find(d, s, &w)) {
+    if (egl14_win_find(d, s, &w)) {
         // Read the frame back and queue it, then swap the (possibly new)
         // pbuffer: a pbuffer swap is only an implicit flush (EGL 1.4 §3.9.3),
         // but it is the call whose error the app reads.
@@ -951,7 +914,6 @@ jobject EGL15_eglCreateSync(JNIEnv* env, jclass, jobject dpy, jint type,
     LongAttribs al(env, attribs, attOff);  // copy, not pin: egl_h below
     const long long* alist = reinterpret_cast<const long long*>(al.get());
     void* s = p ? p(egl_h(env, dpy), type, alist) : nullptr;
-    al.release();
     return boxSync(env, s);
 }
 jboolean EGL15_eglGetSyncAttrib(JNIEnv* env, jclass, jobject dpy, jobject sync,
@@ -990,7 +952,6 @@ jobject EGL15_eglGetPlatformDisplay(JNIEnv* env, jclass, jint platform,
     LongAttribs al(env, attribs, attOff);
     const long long* alist = reinterpret_cast<const long long*>(al.get());
     void* d = p ? p(platform, reinterpret_cast<void*>(static_cast<intptr_t>(nativeDisplay)), alist) : nullptr;
-    al.release();
     return boxDisplay(env, d);
 }
 jobject EGL15_eglCreatePlatformWindowSurface(JNIEnv* env, jclass, jobject dpy, jobject cfg,
@@ -1018,7 +979,6 @@ jobject EGL15_eglCreateImage(JNIEnv* env, jclass, jobject dpy, jobject ctx,
     const long long* alist = reinterpret_cast<const long long*>(al.get());
     void* im = p ? p(egl_h(env, dpy), egl_h(env, ctx), target,
                      reinterpret_cast<void*>(static_cast<intptr_t>(buffer)), alist) : nullptr;
-    al.release();
     return boxImage(env, im);
 }
 jboolean EGL15_eglDestroyImage(JNIEnv* env, jclass, jobject dpy, jobject img) {

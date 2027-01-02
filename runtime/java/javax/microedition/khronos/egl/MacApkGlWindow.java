@@ -289,7 +289,7 @@ public final class MacApkGlWindow {
 
     // =====================================================================
     // android.opengl.EGL14 window surfaces: the upcalls of
-    // runtime/src/egl14_bridges.inc (MACAPK_EGL14_WINDOW_REAL, default ON).
+    // runtime/src/egl14_bridges.inc.
     // Called only from those bridges, on the app's own thread.
     // =====================================================================
 

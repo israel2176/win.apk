@@ -108,13 +108,21 @@ public final class GmsTokens {
             try {
                 d.writeInterfaceToken(GmsTokenService.DESCRIPTOR);
                 if (args != null) args.write(d);
+                boolean known;
                 try {
-                    s.transact(code, d, r, 0);
+                    known = s.transact(code, d, r, 0);
                 } catch (android.os.RemoteException | RuntimeException e) {
                     // The service is gone (it exits when idle): start it and ask again.
                     synchronized (GmsTokens.class) { sService = null; }
                     GoogleAuthClient.setLastError("the Google account's token service failed: " + e);
                     continue;
+                }
+                // A request the service does not know (an older build's, still running)
+                // left no reply: that is no answer, never read as one (an empty reply
+                // would read as a licence check's LICENSED).
+                if (!known) {
+                    GoogleAuthClient.setLastError("the Google account's token service does not know this request");
+                    return none;
                 }
                 // What the service threw is its answer, not asked again (a sign-in's
                 // oauth_token works once).
@@ -159,7 +167,8 @@ public final class GmsTokens {
         call(GmsTokenService.TX_INVALIDATE_VALUE, p -> p.writeString(token), null, null);
     }
 
-    /** GoogleAuthClient.fetchScopedToken, in the service. */
+    /** A token for `scope`, from the service: for an app, minted for the app itself
+     *  (GmsTokenService.scopedForApp), as AccountManager.getAuthToken's is on a device. */
     static String scoped(String account, String scope) {
         return call(GmsTokenService.TX_SCOPED, p -> { p.writeString(account); p.writeString(scope); },
                 GmsTokens::tokenOrError, null);
@@ -181,6 +190,19 @@ public final class GmsTokens {
             String err = r.readString();
             if (m == null) GoogleAuthClient.setLastError(err);
             return m;
+        }, null);
+    }
+
+    /** PlayLicenseClient's check, in the service: the googleplay token it asks Google with is
+     *  the Play Store's and stays in the Play Store's place. Null when the service is not
+     *  there (the reason in GoogleAuthClient.lastError()). */
+    static PlayLicenseClient.Result license(boolean v1, String pkg, int versionCode, long nonce) {
+        return call(GmsTokenService.TX_LICENSE, p -> {
+            p.writeInt(v1 ? 1 : 0); p.writeString(pkg); p.writeInt(versionCode); p.writeLong(nonce);
+        }, r -> {
+            int code = r.readInt();
+            String jwt = r.readString(), signedData = r.readString(), signature = r.readString();
+            return new PlayLicenseClient.Result(code, jwt, signedData, signature, r.readString());
         }, null);
     }
 

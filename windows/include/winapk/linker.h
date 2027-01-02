@@ -13,7 +13,9 @@
 //     (System.loadLibrary does, for the library it was asked for only).
 //   * system libraries: a DT_NEEDED or dlopen name from the NDK's public set
 //     (libc.so, liblog.so, libGLESv2.so, ...) is not a file. It is answered by
-//     the host shim through LinkerConfig::host.
+//     the host shim through LinkerConfig::host, unless a library of the app's
+//     is loaded under that name (its own libicuuc.so, opened by its path):
+//     bionic looks among the app namespace's loaded libraries first.
 //   * symbol lookup when linking a new library, in bionic's order: the global
 //     group first (libraries opened with RTLD_GLOBAL; nothing of libc's is in
 //     it), then the local group (the dlopen'ed root and its dependency tree,
@@ -72,6 +74,10 @@ struct LinkerConfig {
     // return System V callable addresses (or data addresses).
     SymbolResolver host;
     LoadOptions load;
+    // Told of each library loaded with imports bound to `load`'s stand-ins (a library Bionic
+    // would not have loaded), once its whole tree is linked and before its constructors run:
+    // the library's file name and those imports. The runtime logs them.
+    std::function<void(const std::string& library, const std::vector<StubbedImport>& imports)> stubbed_imports;
 };
 
 // One loaded library, or a system library answered by the host. Its address is
@@ -205,6 +211,7 @@ private:
     std::filesystem::path locate(const std::string& name, const std::filesystem::path& needer_dir) const;
     std::vector<GuestLibrary*> local_group(GuestLibrary* root) const;
     void* find_in(GuestLibrary* lib, const char* name) const;
+    void* find_in(GuestLibrary* lib, const SymbolName& name) const;
     void* resolve_linker_owned(const char* name) const;
     void run_constructors(GuestLibrary* lib);
     bool is_handle(const void* handle) const;

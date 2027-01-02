@@ -246,6 +246,10 @@ WINAPK_GUEST_ABI void AChoreographer_registerRefreshRateCallback(void* ch, void*
     {
         std::lock_guard<std::mutex> hold(c->lock);
         if (std::find(c->rate_callbacks.begin(), c->rate_callbacks.end(), r) != c->rate_callbacks.end()) return;
+        // The first one is about to hear today's rate: its first frame must not take a monitor that is not
+        // 60 Hz for a change and tell it the same period again. With others registered, a change no frame
+        // has noticed yet is still theirs to hear.
+        if (c->rate_callbacks.empty()) c->told = vsync_clock();
         c->rate_callbacks.push_back(r);
         c->rate_untold.push_back(r);
     }

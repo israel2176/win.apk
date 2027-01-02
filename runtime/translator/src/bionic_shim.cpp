@@ -66325,19 +66325,13 @@ extern "C" char* __macapk_arm64___gnu_strerror_r(
 // materialized gets its zero-state allocated instead of JNI_EXCEPTION: on a
 // device a valid non-HARDWARE bitmap always has pixel memory. Canvas.setBitmap
 // seeds its AWT image from that int[] (Canvas.java, "ORDER IS LOAD-BEARING").
-// BISECT GATE: MACAPK_ABM_RGBA_BYTES=0 restores the pre-fix answers -- the raw
-// ARGB int words, flags 0, JNI_EXCEPTION for a never-materialized bitmap, no
-// recycled check, the app's pending exception wiped (and every call made with
-// one pending failing), and a Java write made while a lock is held reverted by
-// the next unlock. The buffer bookkeeping below (own buffer, shared nested
-// locks, no AWT push when nothing changed) is common to both arms.
-// Gate: debug/abm_gate.sh (POSITIVE CONTROL: with =0, bytes ff 00 00 ff
-// written through lockPixels read back as getPixel 0xff0000ff, not 0xffff0000,
-// and the pending-exception and Java-write cases show the pre-fix losses).
+// Win.apk: upstream's switch back to the pre-fix answers, MACAPK_ABM_RGBA_BYTES=0,
+// is not read (the runtime has one behaviour, a device's), so no lock is in
+// MACAPK_ABM_MODE_RAW any more.
 // COST, MEASURED on a 1636x3362 (5.5 Mpx) bitmap, lock+unlock (the guest's own
 // writes not counted): 4.8 ms read-only, 8.5 ms with every pixel rewritten
 // translucent and 7.7 ms opaque, against 3.2 ms for the pre-fix shim that
-// converted nothing and 1.4 / 3.2 / 3.2 ms with the gate off. Scale by area; a
+// converted nothing. Scale by area; a
 // 1000x1000 frame is about a fifth of that.
 // NOT DONE: Config.HARDWARE is not refused by lock (a device returns
 // JNI_EXCEPTION: ABitmap_getPixels is null for it) and getInfo never sets
@@ -66400,30 +66394,13 @@ extern "C" char* __macapk_arm64___gnu_strerror_r(
 // The conversion a lock applies. Fixed at the first lock of a bitmap, so lock
 // and unlock always agree even if the app flips setPremultiplied() in between.
 enum {
-    MACAPK_ABM_MODE_RAW    = 0,   // gate off: the pre-fix ARGB int words
+    MACAPK_ABM_MODE_RAW    = 0,   // the pre-fix ARGB int words: no lock is in it
     MACAPK_ABM_MODE_SWAP   = 1,   // R<->B only: kOpaque / kUnpremul bitmaps
     MACAPK_ABM_MODE_PREMUL = 2,   // R<->B + premultiply: the default kPremul bitmap
 };
 
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
               "a pixel word 0xAABBGGRR is the bytes R,G,B,A only on a little-endian host");
-
-static bool macapk_abm_rgba_bytes_on() {
-    static const bool on = !(std::getenv("MACAPK_ABM_RGBA_BYTES")
-                             && std::getenv("MACAPK_ABM_RGBA_BYTES")[0] == '0');
-    return on;
-}
-
-// MACAPK_ABM_NOTIFY_EVERY_UNLOCK (default ON, v1.0.1653): a successful unlock
-// is a "pixels changed" notification whether or not the guest wrote anything --
-// jnigraphics bitmap.cpp:78 (android14) calls notifyPixelsChanged() on EVERY
-// unlock, so Bitmap.getGenerationId() moves. Our sync only bumped it when it saw
-// a changed pixel (macapkCommitArgbToAwt). =0 restores that.
-static bool macapk_abm_notify_every_unlock_on() {
-    static const bool on = !(std::getenv("MACAPK_ABM_NOTIFY_EVERY_UNLOCK")
-                             && std::getenv("MACAPK_ABM_NOTIFY_EVERY_UNLOCK")[0] == '0');
-    return on;
-}
 
 static int macapk_abm_mode(bool has_alpha, bool premultiplied) {
     return (has_alpha && premultiplied) ? MACAPK_ABM_MODE_PREMUL : MACAPK_ABM_MODE_SWAP;
@@ -66592,7 +66569,7 @@ static inline bool macapk_abm_java_moved(uint32_t w, uint32_t s, const MacapkAbm
 // rewritten: unlock 6.4 ms translucent / 5.6 ms opaque like this; 9.5 / 8.9 ms
 // judged against the Java ints (an export of every pixel), and 7.6 / 7.0 ms
 // with the round-trip test on the guest's path instead of the rare one.
-// `seen == argb` is the gate-off arm (RAW mode only, where export is the
+// `seen == argb` is the RAW mode's arm (no lock's any more; there export is the
 // identity): Java changes are then invisible and the guest's stale copy wins,
 // which is what the pre-fix shim did.
 template <int kMode>
@@ -66665,8 +66642,7 @@ struct MacapkBitmapLock {
     jobject    bitmap_ref;   // global ref, identity key for unlock
     jintArray  array_ref;    // global ref to the int[] the last sync used
     uint32_t*  pixels;       // what the guest sees: the device layout
-    uint32_t*  seen;         // `pixels` as the last sync left it; null when the
-                             // gate is off (the merge then uses the int[] itself)
+    uint32_t*  seen;         // `pixels` as the last sync left it
     size_t     java_count;   // ints in the Java array, merged at each sync
     int        mode;         // MACAPK_ABM_MODE_*
     int        refs;         // nested locks of one bitmap share one buffer
@@ -66734,12 +66710,11 @@ static void macapk_abm_void_call(JNIEnv* env, jobject bmp, const char* name) {
 // g_abm_mu is released. Every helper clears the exceptions IT causes, so none
 // is pending by the time this runs; the clear is only a backstop, because
 // Throw is not on JNI's list of calls allowed with an exception pending.
-// Inert with the gate off, which reproduces the pre-fix loss.
 struct MacapkAbmKeepPending {
     JNIEnv*    env;
     jthrowable pending;
     explicit MacapkAbmKeepPending(JNIEnv* e) : env(e), pending(nullptr) {
-        if (macapk_abm_rgba_bytes_on() && env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) {
             pending = env->ExceptionOccurred();
             env->ExceptionClear();
         }
@@ -66817,13 +66792,10 @@ int __macapk_arm64_AndroidBitmap_getInfo(JNIEnv* env, jobject jbitmap,
     const int w = macapk_abm_int_call(env, jbitmap, "getWidth");
     const int h = macapk_abm_int_call(env, jbitmap, "getHeight");
     if (w < 0 || h < 0) return MACAPK_ABM_RESULT_JNI_EXCEPTION;
-    uint32_t flags = 0;
-    if (macapk_abm_rgba_bytes_on()) {
-        const int has_alpha = macapk_abm_bool_call(env, jbitmap, "hasAlpha");
-        const int premul    = macapk_abm_bool_call(env, jbitmap, "isPremultiplied");
-        if (has_alpha < 0 || premul < 0) return MACAPK_ABM_RESULT_JNI_EXCEPTION;
-        flags = macapk_abm_flags(has_alpha == 1, premul == 1);
-    }
+    const int has_alpha = macapk_abm_bool_call(env, jbitmap, "hasAlpha");
+    const int premul    = macapk_abm_bool_call(env, jbitmap, "isPremultiplied");
+    if (has_alpha < 0 || premul < 0) return MACAPK_ABM_RESULT_JNI_EXCEPTION;
+    const uint32_t flags = macapk_abm_flags(has_alpha == 1, premul == 1);
     info->width  = (uint32_t)w;
     info->height = (uint32_t)h;
     info->stride = (uint32_t)w * 4u;               // see the config note above
@@ -66835,12 +66807,11 @@ int __macapk_arm64_AndroidBitmap_getInfo(JNIEnv* env, jobject jbitmap,
 int __macapk_arm64_AndroidBitmap_lockPixels(JNIEnv* env, jobject jbitmap,
                                             void** addrPtr) {
     if (!env || !jbitmap) return MACAPK_ABM_RESULT_BAD_PARAMETER;
-    const bool on = macapk_abm_rgba_bytes_on();
     MacapkAbmKeepPending keep(env);
     std::lock_guard<std::mutex> g(g_abm_mu);
     // bitmap.cpp:53: a recycled bitmap is !isValid() -> no address. A probe
     // that cannot answer (-1) also refuses: a lock is allowed to fail.
-    if (on && macapk_abm_bool_call(env, jbitmap, "isRecycled") != 0)
+    if (macapk_abm_bool_call(env, jbitmap, "isRecycled") != 0)
         return MACAPK_ABM_RESULT_JNI_EXCEPTION;
     // A nested lock gets the SAME address, as on a device (bitmap.cpp:53 hands
     // out the one pixel store and only takes a ref). It is also a sync point:
@@ -66849,22 +66820,19 @@ int __macapk_arm64_AndroidBitmap_lockPixels(JNIEnv* env, jobject jbitmap,
     // forever), and Java sees the guest's writes so far.
     for (MacapkBitmapLock& lk : g_abm_locks) {
         if (env->IsSameObject(lk.bitmap_ref, jbitmap)) {
-            if (on && macapk_abm_sync(env, jbitmap, lk) < 0)
+            if (macapk_abm_sync(env, jbitmap, lk) < 0)
                 return MACAPK_ABM_RESULT_JNI_EXCEPTION;
             ++lk.refs;
             if (addrPtr) *addrPtr = (void*)lk.pixels;
             return MACAPK_ABM_RESULT_SUCCESS;
         }
     }
-    int mode = MACAPK_ABM_MODE_RAW;
-    if (on) {
-        const int has_alpha = macapk_abm_bool_call(env, jbitmap, "hasAlpha");
-        const int premul    = macapk_abm_bool_call(env, jbitmap, "isPremultiplied");
-        if (has_alpha < 0 || premul < 0) return MACAPK_ABM_RESULT_JNI_EXCEPTION;
-        mode = macapk_abm_mode(has_alpha == 1, premul == 1);
-    }
+    const int has_alpha = macapk_abm_bool_call(env, jbitmap, "hasAlpha");
+    const int premul    = macapk_abm_bool_call(env, jbitmap, "isPremultiplied");
+    if (has_alpha < 0 || premul < 0) return MACAPK_ABM_RESULT_JNI_EXCEPTION;
+    const int mode = macapk_abm_mode(has_alpha == 1, premul == 1);
     jintArray jarr = macapk_abm_argb_buffer(env, jbitmap);
-    if (!jarr && on) {
+    if (!jarr) {
         // Never materialized (a fresh ARGB_8888 createBitmap: macapkArgbBuffer
         // only builds RGB_565's non-zero zero-state). Allocate the Config's
         // zero-state the way every other writer does, then read it back.
@@ -66881,9 +66849,9 @@ int __macapk_arm64_AndroidBitmap_lockPixels(JNIEnv* env, jobject jbitmap,
     size_t count = jn;
     if (w > 0 && h > 0 && (size_t)w * (size_t)h > count) count = (size_t)w * (size_t)h;
     uint32_t* px = (uint32_t*)std::malloc((count ? count : 1) * sizeof(uint32_t));
-    // What the first sync judges the guest against (gate on only).
-    uint32_t* seen = on ? (uint32_t*)std::malloc((jn ? jn : 1) * sizeof(uint32_t)) : nullptr;
-    if (!px || (on && !seen)) {
+    // What the first sync judges the guest against.
+    uint32_t* seen = (uint32_t*)std::malloc((jn ? jn : 1) * sizeof(uint32_t));
+    if (!px || !seen) {
         std::free(px);
         std::free(seen);
         env->DeleteLocalRef(jarr);
@@ -66930,7 +66898,7 @@ int __macapk_arm64_AndroidBitmap_unlockPixels(JNIEnv* env, jobject jbitmap) {
     // `== 1`, not `!= 0`: a probe that cannot answer (-1) must never throw the
     // guest's writes away, which is what it used to do whenever the app had an
     // exception pending.
-    if (macapk_abm_rgba_bytes_on() && macapk_abm_bool_call(env, jbitmap, "isRecycled") == 1) {
+    if (macapk_abm_bool_call(env, jbitmap, "isRecycled") == 1) {
         // bitmap.cpp:73-75: an invalid (recycled) bitmap is JNI_EXCEPTION and
         // nothing is committed. We still drop our side of the lock.
         rc = MACAPK_ABM_RESULT_JNI_EXCEPTION;
@@ -66940,7 +66908,7 @@ int __macapk_arm64_AndroidBitmap_unlockPixels(JNIEnv* env, jobject jbitmap) {
         const int synced = macapk_abm_sync(env, jbitmap, lk);
         if (synced < 0) {
             rc = MACAPK_ABM_RESULT_JNI_EXCEPTION;
-        } else if (synced == 0 && macapk_abm_notify_every_unlock_on()) {
+        } else if (synced == 0) {
             // Nothing changed, so the sync did not commit -- but a device still
             // notifies (bitmap.cpp:78), and a display list keyed on the
             // generation ID must see this unlock as a modification.

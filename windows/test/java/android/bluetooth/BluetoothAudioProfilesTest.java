@@ -157,6 +157,13 @@ public class BluetoothAudioProfilesTest {
         check("hands-free added", events(host.sent), "headset " + EARBUDS + " 0->1; headset " + EARBUDS + " 1->2; "
                 + "headset-active " + EARBUDS);
         host.sent.clear();
+        String[] known = host.connected;
+        host.connected = null;
+        BluetoothAudioProfiles.poll();
+        check("a list Windows could not give sends nothing", host.sent.size(), 0);
+        host.connected = known;
+        BluetoothAudioProfiles.poll();
+        check("and nothing when it is read again", host.sent.size(), 0);
         host.connected = new String[0];
         BluetoothAudioProfiles.poll();
         check("on disconnect", events(host.sent),

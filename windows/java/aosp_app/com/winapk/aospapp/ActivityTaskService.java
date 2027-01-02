@@ -32,7 +32,7 @@ public final class ActivityTaskService {
         if (android.content.pm.PackageManager.ACTION_REQUEST_PERMISSIONS.equals(intent.getAction())) {
             return requestPermissions(intent, resultTo, resultWho, requestCode);
         }
-        ActivityInfo info = app.resolver.resolveActivity(intent, resolvedType);
+        ActivityInfo info = resolveStart(intent, resolvedType);
         // Another package's activity runs in that package's process on a device: here the host
         // takes it (another installed app, the system's settings pages, the browser...).
         if (info == null || !app.info.packageName.equals(info.packageName)) {
@@ -49,6 +49,44 @@ public final class ActivityTaskService {
             app.tasks.startFrom(info, copy, callingPackage, source, resultWho, requestCode, options);
         });
         return ActivityManager.START_SUCCESS;
+    }
+
+    /** ActivityTaskSupervisor.resolveIntent for a start the app makes: the package manager's answer
+     *  (AospApp.Resolver), less what its resolution for a start leaves out when the intent names no
+     *  package and no component, and the answer is an activity of the app:
+     *    - one that is not exported, for an app that targets Android 14 (ResolveIntentHelper
+     *      .filterNonExportedComponents, IMPLICIT_INTENTS_ONLY_MATCH_EXPORTED_COMPONENTS): the app
+     *      gets ActivityNotFoundException, as on a device, unless something else answers;
+     *    - the app's own filter for a web link that is not one of its verified App Links (Android
+     *      12+, ActivityHost.macapkWebLinkLeavesApp): the browser opens it.
+     *  The next row the package manager lists then answers: another of the app's that passes, or
+     *  the first of another package, which the host takes (startOnHost). */
+    private ActivityInfo resolveStart(Intent intent, String resolvedType) {
+        ActivityInfo info = app.resolver.resolveActivity(intent, resolvedType);
+        // The package manager resolves through an intent's selector (Intent.setSelector).
+        Intent query = intent.getSelector() != null ? intent.getSelector() : intent;
+        if (info == null || query.getComponent() != null || intent.getPackage() != null || query.getPackage() != null
+                || !app.info.packageName.equals(info.packageName) || startable(intent, info)) {
+            return info;
+        }
+        System.err.println("[aosp-app] a start with no package named leaves out the app's "
+                + (info.exported ? "unverified web link filter " : "unexported ") + info.name + ": " + intent);
+        if (app.packageManager == null) return null;
+        for (android.content.pm.ResolveInfo ri : app.packageManager.queryIntentActivities(intent,
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)) {
+            ActivityInfo ai = ri != null ? ri.activityInfo : null;
+            if (ai == null) continue;
+            if (!app.info.packageName.equals(ai.packageName) || startable(intent, ai)) return ai;
+        }
+        return null;
+    }
+
+    /** Whether an activity of the app answers a start of the app's that names no package (resolveStart). */
+    private boolean startable(Intent intent, ActivityInfo info) {
+        if (!info.exported && app.info.targetSdkVersion >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return false;
+        }
+        return !com.macapk.loader.ActivityHost.macapkWebLinkLeavesApp(intent);
     }
 
     /** A start no activity of the app answers: the host's hand-off (AppHost.Start.hostStart), as
@@ -88,22 +126,23 @@ public final class ActivityTaskService {
     }
 
     /** ActivityTaskManagerService.startActivities (TaskStackBuilder, Context.startActivities): each
-     *  intent resolved first (one that resolves to nothing fails them all), then the whole stack
-     *  started in order, the last on top: only it is launched, the ones under it are made when the
-     *  user comes back to them, as ActivityStarter does with each record but the top. */
+     *  intent resolved first (one that resolves to nothing fails them all), then each started in
+     *  order as a single start is, by its flags and launch mode (Tasks.startAll), the last on top:
+     *  only it is launched, the ones under it are made when the user comes back to them, as
+     *  ActivityStarter does with each record but the top. */
     public int startActivities(IApplicationThread caller, String callingPackage, String callingFeatureId,
             Intent[] intents, String[] resolvedTypes, IBinder resultTo, Bundle options, int userId) {
         if (intents == null || intents.length == 0) return ActivityManager.START_SUCCESS;
         ActivityInfo[] infos = new ActivityInfo[intents.length];
         Intent[] copies = new Intent[intents.length];
         for (int i = 0; i < intents.length; i++) {
-            infos[i] = app.resolver.resolveActivity(intents[i],
+            infos[i] = resolveStart(intents[i],
                     resolvedTypes != null && i < resolvedTypes.length ? resolvedTypes[i] : null);
             if (infos[i] == null) return ActivityManager.START_INTENT_NOT_RESOLVED;
             copies[i] = new Intent(intents[i]);
             copies[i].setComponent(new android.content.ComponentName(infos[i].packageName, infos[i].name));
         }
-        app.tasks.handler.post(() -> app.tasks.startAll(infos, copies, callingPackage));
+        app.tasks.handler.post(() -> app.tasks.startAll(infos, copies, callingPackage, options));
         return ActivityManager.START_SUCCESS;
     }
 

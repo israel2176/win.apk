@@ -113,6 +113,7 @@ final class BluetoothAudioProfiles {
     private static final Object sLock = new Object();
     private static List<Entry> sConnected;  // as last read; null when unread
     private static long sReadAt;
+    private static boolean sKnown;  // whether Windows gave the list at the last read
     private static Thread sWatcher;
     private static Map<String, Entry> sWatched;  // what the watcher last reported, by address
 
@@ -137,7 +138,9 @@ final class BluetoothAudioProfiles {
         synchronized (sLock) {
             long now = System.nanoTime();
             if (fresh || sConnected == null || sTtlMs <= 0 || now - sReadAt > sTtlMs * 1_000_000L) {
-                sConnected = parse(sHost.connectedAudio());
+                String[] read = sHost.connectedAudio();
+                sKnown = read != null;
+                sConnected = parse(read);
                 sReadAt = now;
             }
             return sConnected;
@@ -254,7 +257,13 @@ final class BluetoothAudioProfiles {
         boolean on = sHost.enabled();
         Map<String, Entry> now = new LinkedHashMap<>();
         if (on) {
-            for (Entry e : connected(true)) now.put(e.address, e);
+            synchronized (sLock) {
+                List<Entry> read = connected(true);
+                // A list Windows could not give is not known, not empty: what was last reported stands, or
+                // one failed read would be broadcast as every headset disconnecting and connecting again.
+                if (!sKnown) return;
+                for (Entry e : read) now.put(e.address, e);
+            }
         }
         List<Intent> out = new ArrayList<>();
         synchronized (sLock) {

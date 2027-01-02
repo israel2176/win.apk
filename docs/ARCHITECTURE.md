@@ -125,9 +125,18 @@ first time it is called (`windows/host/host_natives.cpp`). Those log lines
 (`native not implemented on Windows yet`) are how missing pieces are found.
 Every call to such a stub, and to the stubs that stand in for system functions
 a guest library imports (`windows/host/guest_libs.cpp`), is also counted
-(`windows/host/stub_hits.h`); when the process exits the log ends with the ones
-this run reached and how often, the busiest first, so a report says which
-missing piece an app kept asking for and not only which it touched once.
+(`windows/host/stub_hits.h`); when the process exits, or its window's close
+ends the run, the log ends with the ones this run reached and how often, the
+busiest first, so a report says which missing piece an app kept asking for and
+not only which it touched once. A library with an import nothing defines is
+where Win.apk differs from Bionic, whose `dlopen` fails with "cannot locate
+symbol": here the import is bound to a stub and the library loads. The
+difference is logged at the load, one line per library naming each such
+import and, where its symbol version says, the library it comes from
+(`[win.apk] stub-imports: library=<file> count=<n> ...`), and totalled before
+the summary (`[win.apk] stub-imports: total=<n> functions=<n> variables=<n>
+libraries=<n>`, zero included), so the sweep's backlog counts what no run
+happened to call.
 
 A catch clause whose exception class does not exist never matches, as on ART
 (`ArtMethod::FindCatchBlock` skips a catch type it cannot resolve, for classes
@@ -241,7 +250,11 @@ and `DT_INIT_ARRAY`.
 `DT_NEEDED` tree in Bionic's order (map all, link all, constructors with
 dependencies first), answers system libraries (`libc.so`, `libm.so`,
 `libdl.so`, `liblog.so`, `libz.so`, `libandroid.so`, `libEGL.so`,
-`libGLESv2.so`...) from the shim, looks symbols up in Bionic's order (the
+`libGLESv2.so`...) from the shim (a library the app has loaded under a system
+library's name is used first, for a `DT_NEEDED` entry and for `dlopen` of the
+name, as bionic looks among the app namespace's loaded libraries before the
+system's; a file merely shipped under such a name is not mapped for a
+`DT_NEEDED` entry, as on a device, where the system's is already loaded), looks symbols up in Bionic's order (the
 `RTLD_GLOBAL` libraries, then the library's tree breadth-first with the shim
 at the place of its first system library, so an allocator an app lists
 before `libc.so` is the one its libraries call), keeps the registry of
@@ -282,7 +295,10 @@ what compiled code actually does:
   instruction would enter the Windows kernel with Linux's number, so the
   loader decodes each x86_64 library from its entry points and turns every
   `SYSCALL` it meets into `UD2`, which a vectored handler answers as the
-  Linux kernel would, through the shim (the table behind `syscall()` too).
+  Linux kernel would, through the shim. Which calls are answered, and by
+  what, is one table for both architectures and for libc's `syscall()`,
+  `include/winapk/linux_syscalls.h`: each call with x86_64's number and
+  arm64's.
   Code the guest makes executable later (a packer's decrypted text, an
   unpacked stage) runs only after its first run faulted and was scanned the
   same way. What this does not cover: `docs/research/packers.md`.
@@ -311,20 +327,20 @@ functions, every one declared with the System V calling convention
 | `execinfo.cpp` | `backtrace`: the calling thread's frames of guest code, unwound by the libraries' own `.eh_frame`; `backtrace_symbols` |
 | `pthread.cpp` | Mutexes, condition variables, rwlocks, once, keys and threads on `WaitOnAddress`, over Bionic's struct layouts; cleanup handlers (`pthread_exit` runs the pending ones); semaphores |
 | `stdio.cpp`, `fd.cpp` | One file-descriptor table shared with Java (`NativeOs`): files, `stat` in Bionic's layout, `fcntl(F_GETFL)` with the access mode the file was opened for (its handle's granted access), directories, hard links, `/dev/urandom` and `/dev/zero`; a file open here can be deleted and renamed meanwhile, as on Linux; Bionic's `fts`, `ftw` and `nftw` over the same calls (they never change directory: always `FTS_NOCHDIR`); `flock`, and `fcntl`'s record locks as the process's own across every process of the app, both on bytes no file reaches, since Windows' locks would keep others from the data; `splice` and `tee`; pipes, eventfd, signalfd and epoll; named pipes (`mkfifo`: a marker file `stat` reports as a FIFO, opened as the process's one pipe buffer for that path); `poll`, `select` (as Linux: only the longs of each set its `nfds` covers are read and written, so a set sized by `nfds` is safe, and a timeout empties the sets), `epoll_wait`. A wait sleeps until something it waits for changes: pipes, eventfds and the like wake it through one readiness counter (`WaitOnAddress`); a wait that includes sockets sleeps in `WSAPoll` on them plus a loopback datagram socket of its own that the counter's changes send a byte to; an armed timerfd shortens the sleep to its expiry. Nothing is polled on a period. epoll's `EPOLLET` is edge-triggered (an event once when it appears, again after a new edge: more written to a pipe or eventfd, a socket read that took bytes, a send that would have blocked, `EPOLL_CTL_MOD`), `EPOLLONESHOT` reports once until `EPOLL_CTL_MOD`, and an interest goes when its descriptor closes |
-| `inotify.cpp` | `inotify` over `ReadDirectoryChangesW`: a directory's or a file's creations, writes, moves and deletions, and `IN_CLOSE_WRITE` for the files the app's own native code closes; reads, opens and attribute changes, which Windows does not tell apart, never come |
-| `socket.cpp` | BSD sockets on Winsock with Linux's constants translated; `getaddrinfo`; `getifaddrs`, `if_nametoindex`, `if_indextoname` and `if_nameindex` over one list of the adapters that are up (Linux-shaped names, Windows' interface indexes). Socket options: the ones Winsock has are mapped, among them multicast membership in all its forms (`ip_mreq`, `ip_mreqn`, `MCAST_JOIN_GROUP` and the other RFC 3678 requests), `SO_LINGER`, `SO_REUSEPORT` on datagram sockets (Windows' `SO_REUSEADDR`), the TCP keep-alive times, `TCP_USER_TIMEOUT`, path-MTU discovery as "don't fragment"; options that only tune (`SO_PRIORITY`, `TCP_QUICKACK`, `IP_RECVTOS`...) succeed with one log line each; any other fails with `ENOPROTOOPT`, so code that asks for a feature (`UDP_SEGMENT`) takes its fallback. `socketpair`'s ends carry `SCM_RIGHTS` and keep a `SOCK_SEQPACKET` pair's boundaries ("Descriptors across processes") |
+| `inotify.cpp` | `inotify` over `ReadDirectoryChangesW`: a directory's or a file's creations, writes, moves and deletions, and `IN_CLOSE_WRITE` for the files the app's own native code closes; reads, opens and attribute changes, which Windows does not tell apart, never come. Changes Windows dropped are `IN_Q_OVERFLOW`, and a watch ends (`IN_DELETE_SELF`, `IN_IGNORED`) only when its directory is gone |
+| `socket.cpp` | BSD sockets on Winsock with Linux's constants translated; `getaddrinfo`; `getifaddrs`, `if_nametoindex`, `if_indextoname` and `if_nameindex` over one list of the adapters that are up (Linux-shaped names, Windows' interface indexes). Socket options: the ones Winsock has are mapped, among them multicast membership in all its forms (`ip_mreq`, `ip_mreqn`, `MCAST_JOIN_GROUP` and the other RFC 3678 requests), `SO_LINGER`, `SO_REUSEPORT` on datagram sockets (Windows' `SO_REUSEADDR`), the TCP keep-alive times, `TCP_USER_TIMEOUT`, path-MTU discovery as "don't fragment"; options that only tune (`SO_PRIORITY`, `TCP_QUICKACK`, `IP_RECVTOS`...) succeed with one log line each; any other fails with `ENOPROTOOPT`, so code that asks for a feature (`UDP_SEGMENT`) takes its fallback. `socketpair`'s ends carry `SCM_RIGHTS` and keep a `SOCK_SEQPACKET` pair's boundaries ("Descriptors across processes"), and its listener accepts only the pair's own connection. `SO_PEERCRED` gives the peer's pid with this app's uid and gid, another app's process included |
 | `fd_transfer.cpp` | A descriptor as it leaves for another process and arrives there (`winapk/fd_transfer.h`): files and shared-memory regions with their protection and seals, sockets, socketpair ends |
 | `paths.cpp` | Android's absolute paths (`/data`, `/sdcard`, `/system/fonts`, `/dev/null`) under the Android root; `/proc/self` is `/proc/<pid>` there, where Boot writes the process's `cmdline` and an open writes its `status` and its `maps` (the text native code reads, `GuestLinker::proc_maps`: the process's `app_process64` and `linker64`, then the guest libraries); `/proc/self/auxv` is the auxiliary vector `getauxval` answers from (`winapk::process_auxv`), with the caller's CPU: x86_64's, or for arm64 code the translator's features and `aarch64` (`arm64_abi.cpp`; `docs/research/packers.md`); `/system/bin/app_process64`, `/system/bin/linker64` and `/apex/com.android.runtime/bin/linker64` are files with the process's ELF header, x86_64's, and there is no 32-bit `/system/bin/linker`, as on a 64-bit-only device; `/proc/self/exe` is `app_process64` to `readlink` and to `open`, and that image's `DT_DEBUG` holds the linker's `r_debug` in memory (`include/winapk/process_image.h`; app packers choose their loader's build by them, DexProtector keys its code by `r_debug.r_brk`); the characters of an Android file name that Windows forbids, stored as U+F000 + the character as WSL does |
 | `looper.cpp` | The NDK's `ALooper` |
 | `time_zone.cpp` | `localtime`, `mktime`, `strftime` and `tzset`: Bionic's own `tzcode` (`third_party/tzcode`) over Android's zone file (`bin\aosp\tz\tzdata`); the zone is `TZ`'s or the device's, `persist.sys.timezone`, which is Windows' zone by its IANA name |
 | `misc.cpp` | Clocks, `strptime`, `mmap` on `VirtualAlloc` (with `PROT_NONE` as a reservation; a file mapped `MAP_SHARED`, or read-only, is a view of the file (`MapViewOfFile`), also `MAP_FIXED` into an untouched reservation, so writes reach the file and every mapping sees them; a writable private one is a copy); `mprotect`, `munmap` and `madvise(MADV_DONTNEED)` go region by region (`VirtualQuery`), as a range may hold reserved and committed pages of several allocations: opening a reserved page commits it, `PROT_NONE` leaves a reserved one as it is and keeps a committed one's contents, `MADV_DONTNEED` decommits and commits again in a mapping made here, system properties, the guest environment (`setenv`, `putenv`, `clearenv`), `syscall` for futex and friends and for raw `mmap`, `mprotect` and `munmap` (Gecko's allocator), `sysconf`, `uname`, `getauxval`, `sched_getaffinity` (the process's affinity), `fork`/`vfork` (-1, `ENOSYS`: a Windows process cannot be copied; `process.cpp` starts programs), `random(3)` as Bionic's (NetBSD's) generator, libm (the `long double` rounding functions on binary128), libandroid's `ATrace` (tracing off) |
 | `derived.cpp` | The calls Bionic itself makes out of other calls, in its own way over the shim's: `warn`/`err`/`error`, `sighold` and the other old signal calls, `lockf`, `ftok`, `mktemp`, `glob`, `wcwidth` (on Windows' ICU); and what the kernel refuses an app (`setresuid` to another user) |
-| `process.cpp` | Child processes: `posix_spawn`/`posix_spawnp` with their file actions, the `exec` family (the program runs as a new Windows process, the caller waits for it and ends with its status, as an exec replaces the process), `waitpid`/`wait`/`wait3`/`wait4`/`waitid` and `kill` on a child. A program is an x86_64 Android ELF executable, run by `winapk-runtime.exe --exec` (the spawning program started again, `host/exec_main.cpp`) on the same guest linker and shim, with the parent's Android paths and the environment it gave; its stdin, stdout and stderr are the parent's descriptors (a shim pipe or socket pumped through a Windows pipe). `fork` stays `ENOSYS`, an arm64 program or a script `ENOEXEC`, a missing one `ENOENT` (there is no `/system/bin/sh`). Java's `ProcessBuilder` on such a file goes the same way (`jdk.internal.util.WinApkExec` in the java.base overlay). The programs an app starts are its process group, as on Android, where the activity manager kills an app's process group when its process dies (`ProcessList.killProcessGroup`): a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` that the app's process holds (`app_process_group`; the app's process is not in it, so the system broker and the AOT worker it starts outlive it), which every program joins before it runs (`--exec --app-job <pid>:<handle>`, `join_app_process_group`; ProcessBuilder's by `winapk.app.job`) and a program's own programs are born in. A program lives as long as the app, whichever program started it (a helper that starts a daemon and exits leaves the daemon running), and none outlives the app's process however it ends, so none holds the app's files after it; a program whose app has already ended ends at once |
+| `process.cpp` | Child processes: `posix_spawn`/`posix_spawnp` with their file actions, the `exec` family (the program runs as a new Windows process, the caller waits for it and ends with its status, as an exec replaces the process), `waitpid`/`wait`/`wait3`/`wait4`/`waitid` and `kill` on a child. A program is an x86_64 Android ELF executable, run by `winapk-runtime.exe --exec` (the spawning program started again, `host/exec_main.cpp`) on the same guest linker and shim, with the parent's Android paths and the environment it gave; its stdin, stdout and stderr are the parent's descriptors (a shim pipe or socket pumped through a Windows pipe). `fork` stays `ENOSYS`, an arm64 program or a script `ENOEXEC`, a missing one `ENOENT` (there is no `/system/bin/sh`). Java's `ProcessBuilder` on such a file goes the same way (`jdk.internal.util.WinApkExec` in the java.base overlay): the same command line, every argument read back as the app gave it (`include/winapk/command_line.h`, `command_line_quoted`), the environment of the app's native code with the variables the app changed in the builder over it and none of Windows', and a device's errors for an Android path that is no program (`Cannot run program ...: error=2, No such file or directory`, 13 for a directory, 8 for a script or an arm64 program). The programs an app starts are its process group, as on Android, where the activity manager kills an app's process group when its process dies (`ProcessList.killProcessGroup`): a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` that the app's process holds (`app_process_group`; the app's process is not in it, so the system broker and the AOT worker it starts outlive it), which every program joins before it runs (`--exec --app-job <pid>:<handle>`, `join_app_process_group`; ProcessBuilder's by `winapk.app.job`) and a program's own programs are born in. A program lives as long as the app, whichever program started it (a helper that starts a daemon and exits leaves the daemon running), and none outlives the app's process however it ends, so none holds the app's files after it; a program whose app has already ended ends at once |
 | `locale.cpp` | The C and C.UTF-8 locales libc++ builds on, UTF-8 conversion, `wctype.h` |
 | `signal.cpp` | Signals delivered to guest handlers: a vectored exception handler maps access violations, illegal instructions, divide errors and breakpoints to SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGTRAP and calls the handler with Bionic's `siginfo_t` and `ucontext_t` (registers written back, so a handler can fix the fault or redirect `rip`); `SA_SIGINFO`, `SA_ONSTACK` with `sigaltstack`, `SA_RESETHAND`, `SA_NODEFER`, `sa_mask`; `raise`, `kill`, `tgkill`, `abort` synchronously (`abort()`'s log line carries the message `android_set_abort_message` kept, libc++abi's "terminating due to uncaught exception ..." among them), `pthread_kill` by suspending the target and injecting the call when it is in guest code, else by posting the signal to it and waking the wait it sleeps in (a futex, condition variable, semaphore, `pthread_join`, poll, read, sleep), which then runs the handler and returns `EINTR` or waits on (`SA_RESTART`) as Linux's call would, so a Windows lock the target holds is never under a handler; one that does not get to guest code or a wait in 20 looks is looked at from a thread of its own until it does; `kill(getpid())` and `sigqueue` go to the process: the caller unless it blocks the signal, else a thread in `sigwait` or one that does not block it; of a real-time signal every one sent waits, in order, of another one; a handler that declines three times leaves the fault to the crash report. A handler in an arm64 library is called through the arm64 bridge with arm64's `ucontext_t`; at a fault in arm64 code the JIT and the interpreter give it that instruction's registers, and what it changes, or where its `siglongjmp` goes, is where the code goes on (`arm64_guest.h`, `FaultPlace`; `prepare_to_go_on` gives up the host's frames in between), while code translated at install time gives the function's address and the registers of its last call. Not delivered: faults in HotSpot or in Windows DLLs |
 | `timers.cpp` | The timers that send a signal or call a function: `alarm`, `setitimer` and the POSIX timers (`SIGEV_SIGNAL`, `SIGEV_THREAD_ID`, `SIGEV_THREAD` on a guest thread of its own), kept by one thread of the process; expiries of a signal not taken yet are its overrun |
 | `setjmp.cpp` | `setjmp` and `longjmp` for guest code |
-| `cpuinfo.cpp` | `/proc/cpuinfo` (a block per logical processor, the flags under Linux's names for what CPUID reports, the topology Windows reports) and `/sys/devices/system/cpu/{possible,present,online}`, as an x86_64 device's kernel shows them: files under the Android root, written when a path names one |
+| `cpuinfo.cpp` | `/proc/cpuinfo` (a block per logical processor, the flags under Linux's names for what CPUID reports, the topology Windows reports) and `/sys/devices/system/cpu/{possible,present,online}`, as an x86_64 device's kernel shows them: files under the Android root, written when a path names one. An app whose primary ABI is arm64-v8a (`include/winapk/primary_abi.h`) reads an arm64 kernel's `/proc/cpuinfo`, as Android's native bridge gives one to a translated app |
 | `cacerts.cpp` | Android's `/system/etc/security/cacerts` built from the roots Windows trusts plus the JDK's |
 | `resolver.cpp` | `<resolv.h>`, `<arpa/nameser.h>` and the NDK's `android_res_*`: names and messages built and read as Bionic does, queries sent raw (UDP, TCP for a cut answer) to the name servers of the default network, the adapter with a gateway Windows prefers; `getaddrinfo` stays Windows' (`socket.cpp`) |
 | `zlib.cpp` | `libz.so` on a statically linked zlib, with the guest's `z_stream` layout converted on every call |
@@ -550,7 +566,12 @@ there; `<fenv.h>` on the guest's own FPCR and FPSR, with arm64's 8-byte
 `fenv_t` and values, also intrinsics, and an arm64 `__fe_dfl_env`); and turns a host call into guest code (a callback)
 into interpretation through an execute-fault handler, since arm64 text is
 never mapped executable. A raw system call (`SVC #0`, or the `syscall()`
-import) carries arm64's numbers, which `arm64_abi.cpp` maps onto the shim:
+import) carries arm64's numbers, which go by the same table as x86_64's
+(`include/winapk/linux_syscalls.h`), so a call answered for one is answered
+for the other; `arm64_abi.cpp` keeps only the calls with arm64's own
+structures or flag values, the memory calls the bridge must hear of, `uname`
+and `exit` (a raw `exit`, SVC 93, ends the process here, where the kernel and
+the x86_64 path end only the thread). Among the calls:
 memory (`mmap` 222, `munmap` 215, `mprotect` 226, through the same wrappers
 as the imports, so an executable mapping becomes guest code, but never a
 host image's code: an arm64 caller's `mprotect` or `MAP_FIXED` over an
@@ -751,7 +772,7 @@ Android's terms, and reaches `com.macapk.loader.TouchDispatcher` through
 | The wheel, a touchpad's two-finger scroll | `ACTION_SCROLL` from `SOURCE_MOUSE` (`AXIS_VSCROLL` / `AXIS_HSCROLL`); when no view handles it, the short finger drag every wheel step used to be | `dispatchHostWheel` |
 | Ctrl+wheel, which is also a precision touchpad's pinch | Two fingers moving apart or together around the pointer (`PinchSynth`) | `dispatchHostPinch` |
 | The right and the middle button, the pointer with no button down | A mouse (`SOURCE_MOUSE`): `BUTTON_SECONDARY` / `BUTTON_TERTIARY` with `ACTION_BUTTON_PRESS` / `_RELEASE`, which the framework answers with the context click; `ACTION_HOVER_ENTER` / `MOVE` / `EXIT`, at most one per 16 ms | `dispatchHostMouse`, `dispatchHostMouseExit` (upstream's) |
-| Keys | `KeyEvent`s (Escape is BACK) carrying the character Windows says the key types: the `WM_CHAR` behind the key-down, so the layout, AltGr and Caps Lock are in it (`plan_key_down`, `HeldKeys`) | `dispatchHostKey` |
+| Keys | `KeyEvent`s (Escape is `KEYCODE_ESCAPE`, whose fallback is BACK when no view handles it, as Android's key character map has it: `KeyCharacterMap.getFallbackAction`, sent by `InputRouter`; Alt+Left, the mouse's back button and a keyboard's Back key are BACK) carrying the character Windows says the key types: the `WM_CHAR` behind the key-down, so the layout, AltGr and Caps Lock are in it (`plan_key_down`, `HeldKeys`) | `dispatchHostKey` |
 | What a dead key and the next key make, characters beyond U+FFFF, `WM_CHAR` with no key | Text: `InputConnection.commitText`, or a key event per UTF-16 unit for a target without a connection | `dispatchHostText` |
 | Windows' text services (TSF: today's IMEs, handwriting, dictation, reconversion, the touch keyboard's suggestions) | The focused editor is the window's TSF text store (`tsf_store.h`, over `text_input_model.h`'s document): its kind as input scopes (`EditorInfo.inputType`), a copy `WindowsTextInput` sends whenever it changes, and where its `Layout` drew each character for the candidate window. Each TSF lock that wrote is one edit for the editor, applied as an input method's `setComposingRegion` / `setComposingText` (with the text service's display attributes as spans) / `commitText` / `setSelection`; the editor's own changes reach the text services as TSF's text and selection changes. Keys reach the text services first. A password's document is empty and read-only, and no input method composes in it | `WindowsTextInput`, `native_text_input.cpp` |
 | `showSoftInput` / `hideSoftInput`, `softInputMode` and `WindowInsetsController`'s `ime()`, for an app with **On-screen keyboard** on (`library\<name>.keyboard`) | A `TYPE_INPUT_METHOD` window of Win.apk's at the bottom of the display and the `ime()` insets source of its frame, so `adjustResize`, the visible frame and `WindowInsets` answer as on a phone; its keys work on the focused `InputConnection`. No `WindowInsetsAnimation` runs for it: the insets change at once | `OnScreenKeyboard.java`, `ImeService.java`, `AospWindows.java` |
@@ -775,7 +796,7 @@ how CI boots apps.
 | Android API | Windows implementation | Source |
 |---|---|---|
 | AudioTrack, SoundPool, MediaPlayer (audio) | A WASAPI mixer; WAV, Ogg Vorbis (stb_vorbis) and Ogg Opus (libopus, `soft_codecs.h`; pre-skip and end trimmed) decoded in-process, MP3, AAC and whatever Windows has through Media Foundation | `native_audio.cpp`, `audio_engine.cpp`, `audio_decode.cpp` |
-| AAudio (native) | A port of upstream's AAudio on the same mixer; write and callback modes, no capture | `native_aaudio.cpp` |
+| AAudio (native) | A port of upstream's AAudio on the same mixer; write and callback modes; input streams on the WASAPI capture (`audio_capture.h`), in read and callback modes, refused without RECORD_AUDIO as AudioRecord's are | `native_aaudio.cpp` |
 | OpenSL ES (native) | Win.apk's own, from the OpenSL ES 1.0.1 spec and Android 14's behaviour (frameworks/wilhelm): one shared engine, whose callback thread runs every callback (buffer queue, play, prefetch, object, recorder) one at a time, in order, with no lock held; players are `audio::Source`s the mixer pulls from a ring kept about two device periods (~25 ms) ahead, the app's PCM (8-bit, 16/24/32-bit, float, up to 8 channels) converted and resampled band-limited by `audio_pcm.h`; file players (fd, file, http(s)) are decoded whole by `audio_decode.cpp` when first paused or played, as Android prepares them, with prefetch events, seek and loop; decoding into a buffer queue with the PCM metadata keys; recorders fill the app's queued buffers from the microphone's capture (`audio_capture.h`), realized only when RECORD_AUDIO is held as AudioRecord asks it. Guest callbacks through `arm64::host_callable`. No effects, MIDI or 3D | `native_opensles.cpp` |
 | Microphone (AudioRecord) | WASAPI capture, resampled to the app's format | `native_audio_input.cpp` |
 | Video: MediaPlayer, VideoView | `HostVideo.Player` over `video_player.cpp`: an `IMFSourceReader` demuxes and decodes (NV12, or P010 for 10-bit; own YUV-to-ARGB conversion, aperture crop, container rotation), the audio goes into the audio engine, and a Java thread pulls each picture when the audio clock says it is due and presents it on the SurfaceView's layer, the TextureView's SurfaceTexture, or the window | `video_player.cpp`, `video_decode.cpp`, `native_media_video.cpp` |
@@ -801,11 +822,11 @@ how CI boots apps.
 | Game controllers | XInput, polled | `native_gamepad.cpp` |
 | Photos, wallpaper | The Pictures and Videos folders with shell thumbnails; the desktop wallpaper | `native_photos.cpp`, `native_wallpaper.cpp` |
 | ICU (`android.icu`) | AOSP's own ICU4J, as apps have it on a device: every calendar (Hebrew, Islamic, Chinese...), the number, date, plural, measure and relative-time formatters, collation, normalization, transliteration, Bidi; on ICU 72's data, the same file the graphics DLL reads (`bin\aosp\icu\icudt72l.dat`), and beside it the time zone tables a device's tz module gives (`zoneinfo64.res` and three more, a newer tzdata) | `lib/aosp-graphics.jar` (`aosp_gfx_take.sh`), `windows/java/aosp_gfx/android/icu/platform/AndroidDataFiles.java` |
-| SQLite | Upstream's `NativeSqlite` compiled unchanged over the SQLite amalgamation | `runtime/src/native_sqlite.cpp`, `compat/CoreFoundation` |
+| SQLite | Upstream's `NativeSqlite` over the SQLite amalgamation. A read-write connection to a file opens with AOSP 14's journal settings (`journal_mode=TRUNCATE`, `journal_size_limit`, `wal_autocheckpoint`). Unlike a device, a WAL request (`enableWriteAheadLogging`, Room's `PRAGMA journal_mode=WAL`) is answered with `TRUNCATE` | `runtime/src/native_sqlite.cpp`, `compat/CoreFoundation` |
 | `NativeActivity`, the NDK input queue, `AConfiguration` | A port of upstream's, over the guest linker and the shim's `ALooper` | `native_activity.cpp` |
 | Shared storage | The volume's Download, Pictures, Documents, Music and Movies are junctions to the user's Windows folders | `user_folders.cpp` |
 
-There is no sensor hardware behind `SensorManager`: no accelerometer is reported (nor gravity, rotation vectors or orientation, which are fused from one), as on an Android device without one, and no gyroscope or other sensor either: the list is empty, for Java and for the NDK's sensor manager (`native_sensor.cpp`). Win.apk dropped the synthetic "phone held upright" gravity and the zero-reporting gyroscope the framework used to report.
+The device's sensors are the PC's, as Windows reads them (Windows.Devices.Sensors, `native_sensor.cpp`): an accelerometer, a gyroscope and a light sensor, each only where the PC has one (a tablet, a 2-in-1, many laptops' light sensor), for Java's `SensorManager` (`HostSensors`) and the NDK's sensor manager from one list, which `PackageManager`'s `android.hardware.sensor.*` features are made from too. Values are in Android's units and axes (`sensor_model.h`: the accelerometer's sign turned and g made m/s², degrees made radians); a sensor is read when an event is due, and Windows keeps it awake only while something listens. A desktop PC has none and the list is empty, as on an Android device without them. Nothing is made up: no compass, proximity sensor or step counter, and nothing fused from the accelerometer (gravity, linear acceleration, rotation vectors, orientation); Win.apk dropped the synthetic "phone held upright" gravity and the zero-reporting gyroscope the framework used to report. Unlike a device: with Windows' display turned, x and y stay the panel's; range, resolution and power are the least Android's CDD asks and 0, not the hardware's. Not yet tried on real hardware.
 
 ### The launcher
 
@@ -900,6 +921,23 @@ saying so. `AppOpsManager`,
 `checkPermission`, `canDrawOverlays`, `areNotificationsEnabled`, the camera
 and microphone classes all answer from the store.
 
+On a device the store is system_server's, and an app that names its file gets
+`EACCES`. Here the store is a folder of the same Windows user, so the path
+mapping keeps an app's process out of it: a path into `<data>\appops` names
+nothing (not found) to the app's native code, by any spelling of it (its 8.3
+name, the `\\?\` and `\\.\` device forms) and to an Android path from Java
+(`src/bionic/paths.cpp` `in_permission_store`; the run log says
+`an app may not reach the permission store` once). The runtime's own Java
+reads the store by its host path in the same process, so by a host path Java
+is refused only what changes it: java.io's opens for writing
+(`host/java_io_open.cpp`), and `File`'s and java.nio's calls that make, write,
+move, link or delete a file, which answer as for `EACCES` (the java.base
+overlay, `WinApkPaths.refused`). What that leaves an app's Java: a read of the
+store, java.io's private natives called by reflection, and a Windows program
+it starts. Only this folder is refused: `gms\`, `staging\`, `run\` and other
+packages' data are written by the runtime's own Java and the in-process
+providers from the app's process, which no path tells from the app's.
+
 ### Google Play services
 
 Upstream provides in-process stand-ins for Play services
@@ -930,19 +968,36 @@ accounts are signed in, their non-secret data, the checkin identity), and
 `tokens.dat`, the master token and the cached tokens as text sealed with DPAPI
 for the Windows user and Win.apk's entropy (`host/data_protection.h`,
 `com.macapk.loader.DataProtection`). Only the account's owner side opens
-`tokens.dat` (`GmsStore.becomeOwner`): `--gms` (the launcher's Settings and
+`tokens.dat`: `--gms` (the launcher's Settings and
 its sign-in window), the system broker, and the **token service**,
-`winapk-runtime --gms token-service` (`GmsTokenService`). An app's process
+`winapk-runtime --gms token-service` (`GmsTokenService`). Which process that is
+the host decides, from how the process was started (`data_protection.h`
+`account_owner()`, set in `runtime_main.cpp`: `--gms`, and `--system` unless it
+is a child-processes broker); nothing in Java can say so (`GmsStore.owner()`
+asks the host). The account's files, `tokens.dat` and the broker's
+`accounts_ce.dat`, are sealed with an entropy of their own and opened by
+`DataProtection.unsealAccount`, which answers in the owner only; a file an
+earlier build sealed is written again at the owner's first read. An app's process
 sends every request that needs the master token or the token cache to the
 token service over Binder (`GmsTokens`): a scoped token
-(`getAuthToken`, the Play licence check), a token minted for the app itself
+(`getAuthToken`), minted for the calling app's own package and certificate as
+Play services' authenticator mints it on a device, where Win.apk's own
+first-party token was handed out before (with Google services on the broker's
+accounts service answers an app the same way, and only Google's own apps get
+the account's own token); the Play licence check, which runs in the service
+about the caller's own package (`TX_LICENSE`: the Play Store's token stays
+there); a token minted for the app itself
 (Sign in with Google's ID token and server auth code: the service reads the
 caller's package and signing certificate from the APK its `--apk` names, and
-refuses a request naming another), the cache (peek, set, invalidate; a cached
-`app:<package>:` token is that app's only), the account id, and the sign-in
+refuses a request naming another), the cache (peek, set, invalidate; every cached
+token is kept under the calling app's own package, `app:<package>:`, and is
+that app's only), the account id, and the sign-in
 window's `oauth_token`, which becomes the master token in the service; the app
 gets the e-mail back. The first request starts the service (`logs\gms-tokens.log`),
-which exits after five idle minutes. An older install's plain tokens in
+which exits after five idle minutes. Where this differs from a device: a scope
+the user has not granted the app yet gives `getAuthToken` no token, with the
+reason, where a device answers with Play services' consent screen
+(`KEY_INTENT`); Win.apk has that screen only in Sign in with Google. An older install's plain tokens in
 `gms_state.properties` are moved into `tokens.dat` by the first owner that
 reads the file: the launcher runs `--gms accounts` at its start while there is
 no `tokens.dat` (`seal_gms_tokens`), and an app's process that still finds
@@ -968,7 +1023,11 @@ this generically, with no per-app knowledge: a JVMTI `NativeMethodBind` records
 the real `executeVM` address, the gate returns null for the integrity program
 (nargs==0, which is what `VMRunner.invoke` expects and what a device discards
 anyway), and runs the benign resolver / method-body calls (nargs>=1) on the real
-VM under a vectored-exception crash guard. It is a no-op for a non-pairip app
+VM under a vectored-exception crash guard. The guard absorbs only access
+violations whose instruction is inside `libpairipcore`'s own image (a fault
+anywhere else, HotSpot's included, goes on to its own handler), and each one
+absorbed writes a `[pairip-gate] recovered access violation in libpairipcore
+@<address> -> null` line to the run log. It is a no-op for a non-pairip app
 (`executeVM` is never bound). The gate does not forge Play's attestation and
 does not decrypt an app's strings or its virtualized method bodies: an app whose
 pairip use is only the integrity check now runs, while one that also encrypts
@@ -986,8 +1045,13 @@ the user installed run as apps, as upstream runs them on the Mac:
 - **Binder across processes** (`windows/host/binder_win.cpp`, the natives of
   upstream's `android.os.MacApkBinderTransport`). Each process serves a named
   pipe, `\\.\pipe\winapk-<user SID>-s<session>-b-<pid>-<random>`, one thread
-  per connection. A binder travels as (endpoint, number) and comes back as the
-  same proxy, or as the same local object in its own process; oneway calls go
+  per connection. A binder travels as (endpoint, number, token) and comes back as the
+  same proxy, or as the same local object in its own process. The number is not
+  a reference: each exported object has a random 64-bit token that travels with
+  every reference to it and must come with every transaction (`DEAD_OBJECT`
+  without it; one of a process's own objects named in a parcel without its
+  token reads as a null binder); the object published by name has none, so
+  whoever may look the name up may call it; oneway calls go
   over one connection per peer, in order; a file descriptor travels as what it
   is, its handle duplicated into the receiver ("Descriptors across processes"
   below); `linkToDeath` waits on the peer's process handle.
@@ -1044,7 +1108,9 @@ the user installed run as apps, as upstream runs them on the Mac:
   token as the row's password and the gaia id as `GoogleUserId`, where Play
   services looks. The broker is one of the account's owners, so it reads the
   master token itself, and its table (`system_ce\0\accounts_ce.dat`) is
-  sealed with DPAPI as `tokens.dat` is (`AccountStore.sealedAt`; an older
+  sealed with DPAPI as `tokens.dat` is, under the account's entropy and opened in the
+  account's owner only (`AccountStore.sealedAt`; a child-processes broker is not one and
+  logs that it cannot open the table; an older
   install's plain `accounts_ce.properties` is moved into it once). It follows the file as other
   processes write it (Settings' `--gms signin-window` / `signout`, an app's
   sign-in) and broadcasts `LOGIN_ACCOUNTS_CHANGED`. `AccountManager.addAccount`
@@ -1055,7 +1121,12 @@ the user installed run as apps, as upstream runs them on the Mac:
 - **Who calls.** The calling pid is the OS's (`GetNamedPipeClientProcessId`);
   no uid travels. The broker knows a process as the package it started it as,
   or the package whose installed APK the process's command line (`--apk`)
-  names (`WinProcesses`, from the process's recorded command line); a caller
+  names (`WinProcesses`, from the process's recorded command line). Only the
+  arguments the runtime itself parses say that: a program an app runs as a
+  child (`winapk-runtime --exec ...`) is never read for an identity, since what
+  follows the program is the app's own text (`include/winapk/command_line.h`);
+  it has no uid on record and its calls arrive as uid 9999, where on Android
+  it would have its parent's. A caller
   argument that names another package, or a registration as another package
   or process, is refused with a `SecurityException` and logged; the calling
   uid any app sees is the broker's answer for that pid. A Message sent
@@ -1418,7 +1489,7 @@ with its protection).
    the app's first frame (`win32_window.cpp`, `signal_launcher_ready`), and
    the starting window goes. If the process ends first, that window says the app did
    not start, with Show log and Report a problem (`report_problem`: Send report
-   posts the versions and the log's failure lines made anonymous,
+   posts the versions and the log's failure lines made anonymous (what signs someone in, tokens, cookies and passwords, replaced too),
    `launcher/log_excerpt.h`, to the report server, `windows/report-worker/`,
    whose GitHub App opens the issue; Open on GitHub opens the issue form
    prefilled through its fields' ids in the URL, and Explorer on the run log
@@ -1552,13 +1623,13 @@ default; `--data` moves it for a direct run):
 | `logs\` | `run-<name>.log` and `run-<name>.1.log`, `last-run.log` (a hard link to the newest run log), `install-<name>.log`, `gms.log`, `gms-tokens.log` (the Google token service), `install-helper.log`, `package-backfill.log`, `hs_err_pid*.log` |
 | `store-app\` | The Store's app: `installed.sha256` (the SHA-256 of the release asset installed, for the daily check), and `apk-store.apk` while it downloads or waits to be installed. An older install's `store\` (F-Droid's catalog) is removed at start |
 | `installed_apps.json` | The installed-apps registry the package manager answers from |
-| `appops\` | `app-ops.json`, `signing-key.pub`, `signing-key.p256` |
-| `gms\` | `gms_state.properties` (the signed-in accounts and what any process may know), `tokens.dat` (the master token and cached tokens, sealed with DPAPI; only the account's owner side opens it), the `accounts.present` marker, `photo-<account>.img` |
+| `appops\` | `app-ops.json`, `signing-key.pub`, `signing-key.p256`. A path into it names nothing to an app's process (see "Permissions") |
+| `gms\` | `gms_state.properties` (the signed-in accounts and what any process may know), `tokens.dat` (the master token and cached tokens, sealed with DPAPI under the account's own entropy; only the account's owner side opens it, and the host says which process that is), the `accounts.present` marker, `photo-<account>.img` |
 | `app_uids.properties`, `system_ce\0\`, `installer-of-record.properties`, `run\system-ready` | With Google services on: per-package uids, the accounts service's store (`accounts_ce.dat`, sealed with DPAPI), which app installed which, the broker's readiness |
 | `logs\system.log`, `logs\services\` | The system broker and the apps it starts as service hosts |
 | `aot-cache\` | Whole arm64 translations shared between apps, `<key>.aot.dll` (kept under 2 GB, least recently used first); a `*.tmp` is a write in progress, or one a killed worker left (deleted when an hour old) |
 | `cds\` | The framework archive (`host/cds.h`): `framework-<graphics>-<key>.jsa` (`aosp`; `aospres`, `aospviews` with AOSP's resources or views; each kept), `.ok` once it has mapped whole, `.fails` (failures in a row; at two it is not made again for that key), `dump.log` (the last dump), a `<stem>.<pid>.classlist` while a first start records (and a dump's `.merged.classlist` and `.part` while it runs; a cut-off one's are deleted by the next dump), and `patch-digests.txt` (the patch folders' digests under a stamp of their listing, so a start does not hash them again) |
-| `cache\` | The runtime's shared caches: `aosp-fonts\` (the `fonts.xml` on Windows' CJK fonts that `/system/etc/fonts.xml` is, for AOSP's graphics and native text stacks such as Flutter's), `fwview\` (the framework's resolved resources), `monet\`, `apk-verify\` (APK signature verdicts), `applinks\<package>.properties` (App Link verdicts per domain, written only when a sign-in needed one: 7 days, an unreachable site 1 hour, dropped when the APK changes), `applinks-outside\<package>.properties` (the same, for links opened outside the app, keyed on the APK file) |
+| `cache\` | The runtime's shared caches: `aosp-fonts\` (the `fonts.xml` on Windows' CJK fonts that `/system/etc/fonts.xml` is, for AOSP's graphics and native text stacks such as Flutter's), `fwview\` (the framework's resolved resources), `monet\`, `apk-verify\` (APK signature verdicts), `apk-assets\` (the copy of an APK whose resources an app loaded from a file descriptor, `<pid>-<n>.apk`, deleted when its ApkAssets is closed, an ended process's at the next process's first such load), `applinks\<package>.properties` (App Link verdicts per domain, written when a sign-in needed one or the app first started a web link on one of its declared autoVerify hosts: 7 days, an unreachable site 1 hour, dropped when the APK changes), `applinks-outside\<package>.properties` (the same, for links opened outside the app, keyed on the APK file) |
 | `run\<package>.pid` | Each running app's run lock |
 | `staging\` | The install helper's staging area, and the files of the stores' install sessions; what nothing wrote to for three days (as long as Android keeps a session) is removed when the launcher starts |
 | `updates\` | `releases.json` and `releases.etag` (GitHub's list of releases from the last update check), `Win.apk-Setup-<version>.exe` (a downloaded update, until it is installed) |
@@ -1619,7 +1690,7 @@ Windows alone refuses. What a phone keeps and Windows cannot: the group,
 other and execute bits, set-id, and a directory's mode.
 
 Settings live in `HKCU\Software\Win.apk`: `Theme`, `Language`, `PhoneSize`,
-`Landscape` (absent means landscape; 0 means portrait), `DesktopShortcut`,
+`Landscape` (1 means landscape; absent or 0 means portrait), `DesktopShortcut`,
 `UserFolders`, `AotBackground` (absent means on: the background arm64
 translation),
 `ShortcutVersion`, `AutoUpdate` (absent means on), `GoogleServices` (absent
@@ -1649,7 +1720,7 @@ The GitHub Actions workflows:
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | Pull requests touching `windows/` or `runtime/`, and by hand; a push to `main` only builds (to leave its compile cache to pull requests) and fills the UI gate's caches | One pipeline of jobs. *What changed* decides which stages a pull request needs. The guest test libraries build on Ubuntu, and a launcher-only change gets a one-minute MinGW compile with warnings as errors. Everything else builds once on `windows-latest` (MSYS2 CLANG64, ccache) and stages the runtime. That output goes as artifacts to the jobs that run side by side: *Unit tests* (every test program), *Runtime tests* (the Java tests, GL, an APK booted headless and in a window, class-data sharing, a stage missing a graphics file stopping with its error line, the framework tests that draw in `winapk-runtime --java-test`, the GMS CLI), *App smoke test* (the ten apps of `windows/test/compat/smoke.txt`, one of each kind, on AOSP's graphics; it fails when one no longer draws or ran on Java2D's), *AOSP graphics* (AOSP 14's `android.graphics` on Robolectric's native Skia and minikin inside `winapk-runtime.exe`, `windows/test/aospgfx/`: milestone 1 of drawing with Android's own graphics, in `windows/README.md`), and *Package* (a preview folder with the JRE the build baked and the installer). The smoke test and the sweep run on that JRE, with one framework archive made first (`--cds-prepare`) and shared by the apps, and the smoke test records the apps' classes into the `framework-classlist` artifact, the source of `windows/java/winapk-framework.classlist`. The whole compatibility sweep runs only by hand (Run workflow, "Full compatibility sweep"): split over four machines (`sweep.py --shard`) and joined by *Sweep report* into one ranked report. The *UI gate* holds a change to the framework, the host or the loader to "only closer to Android, never further": on Ubuntu, Android's lines for the UI probe and the apps of `windows/test/screens/gate.txt` (Robolectric; cached by what they are made from, so built again only when the probe, the screens oracle or the pinned APKs change) and the base commit's framework jars; then on Windows, one job per target, Win.apk's lines at the base (`main`'s own CI build of that commit while it is kept, else the head's build with the base's jars) and at the head, side by side, each on its commit's default graphics (the summary names which: Java2D at a base from before AOSP's became the default), and `windows/test/uiprobe/regress.py`, which fails the job on a line that matched Android before and not now, moved further from it, or is gone. A new push cancels the run in progress |
+| `ci.yml` | Pull requests touching `windows/` or `runtime/`, and by hand; a push to `main` only builds (to leave its compile cache to pull requests) and fills the UI gate's caches | One pipeline of jobs. *What changed* decides which stages a pull request needs. The guest test libraries build on Ubuntu, and a launcher-only change gets a one-minute MinGW compile with warnings as errors. Everything else builds once on `windows-latest` (MSYS2 CLANG64, ccache) and stages the runtime. That output goes as artifacts to the jobs that run side by side: *Unit tests* (every test program), *Runtime tests* (the Java tests, GL, an APK booted headless and in a window, class-data sharing, a stage missing a graphics file stopping with its error line, the framework tests that draw in `winapk-runtime --java-test`, the GMS CLI), *App smoke test* (the ten apps of `windows/test/compat/smoke.txt`, one of each kind, on AOSP's graphics; it fails when one no longer draws or ran on Java2D's), *AOSP graphics* (AOSP 14's `android.graphics` on Robolectric's native Skia and minikin inside `winapk-runtime.exe`, `windows/test/aospgfx/`: milestone 1 of drawing with Android's own graphics, in `windows/README.md`), and *Package* (a preview folder with the JRE the build baked and the installer). The smoke test and the sweep run on that JRE, with one framework archive made first (`--cds-prepare`) and shared by the apps, and the smoke test records the apps' classes into the `framework-classlist` artifact, the source of `windows/java/winapk-framework.classlist`. The whole compatibility sweep runs only by hand (Run workflow, "Full compatibility sweep"): split over four machines (`sweep.py --shard`) and joined by *Sweep report* into one ranked report. *Apps users reported* boots, the same way, the apps people opened issues about (`windows/test/compat/user_apps.txt`), fetched from APKPure on each run and never kept: eight of them on a pull request, all of them at night and by hand; it is informational and fails nothing. The *UI gate* holds a change to the framework, the host or the loader to "only closer to Android, never further": on Ubuntu, Android's lines for the UI probe and the apps of `windows/test/screens/gate.txt` (Robolectric; cached by what they are made from, so built again only when the probe, the screens oracle or the pinned APKs change) and the base commit's framework jars; then on Windows, one job per target, Win.apk's lines at the base (`main`'s own CI build of that commit while it is kept, else the head's build with the base's jars) and at the head, side by side, each on its commit's default graphics (the summary names which: Java2D at a base from before AOSP's became the default), and `windows/test/uiprobe/regress.py`, which fails the job on a line that matched Android before and not now, moved further from it, or is gone. A new push cancels the run in progress |
 | `windows-release.yml` | By hand only, with a tag | Builds (stamping the tag's version into `Win.apk.exe`), packages with the JRE `bake_jre.sh` makes from Temurin 21, smoke-tests the package, builds the installer and publishes a GitHub release (a pre-release when its `prerelease` input is ticked) |
 | `ui-sweep.yml` | By hand only, with an F-Droid package or an APK URL, and a branch | Not a test: the screens sweep of one app (`windows/test/screens/screens.sh`), Android's side on Ubuntu and Win.apk's on Windows (the branch's newest CI build), compared; `oracle.txt`, `ours.txt`, `diff.txt`, `summary.txt` and both sides' pictures are the artifact |
 | `pages.yml` | A push to `main` touching `site/`, `docs/images/` or the launcher's icon, and by hand | Deploys the project's web page (`site/`, with the screenshots and icon copied in) to GitHub Pages |
@@ -1675,8 +1746,8 @@ sets from its tag; a `ci.yml` build is the newest release tag + `-dev.<run>`
 
 ## What is not there
 
-As of this writing: DRM (`MediaDrm`, `AMediaDrm`), real sensor input,
-static ELF TLS, W^X thunk pools with unwind tables,
+As of this writing: DRM (`MediaDrm`, `AMediaDrm`), sensors beyond the PC's
+accelerometer, gyroscope and light sensor, static ELF TLS, W^X thunk pools with unwind tables,
 code signing, 32-bit ARM,
 and the Play Store features listed above. `windows/PORTING.md`, section 7,
 has the finer gaps and section 8 the plan.

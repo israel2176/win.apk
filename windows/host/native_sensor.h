@@ -1,5 +1,5 @@
 // native_sensor.h -- libandroid's <android/sensor.h> for an app's native code:
-// a sensor manager with no sensors (native_sensor.cpp).
+// the PC's accelerometer, gyroscope and light sensor, none on a PC without (native_sensor.cpp).
 
 #pragma once
 

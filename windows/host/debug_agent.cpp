@@ -512,17 +512,28 @@ DWORD WINAPI serve(void*) {
     JavaVMAttachArgs args{JNI_VERSION_1_8, name, nullptr};
     if (g_vm->AttachCurrentThreadAsDaemon(reinterpret_cast<void**>(&env), &args) != JNI_OK) return 1;
     const std::wstring pipe_name = winapk::debug::pipe_name(GetCurrentProcessId());
-    auto listen = [&] {
+    auto listen = [&](bool first) {
         for (;;) {
-            HANDLE pipe = CreateNamedPipeW(pipe_name.c_str(), PIPE_ACCESS_DUPLEX,
+            // The name is this process's only while it made the pipe: the first end must be the pipe's first
+            // (FILE_FLAG_FIRST_PIPE_INSTANCE), or an end made under a pipe another account created before
+            // this process had its pid would answer beside that account's, by its security.
+            HANDLE pipe = CreateNamedPipeW(pipe_name.c_str(),
+                                           PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
                                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                                            PIPE_UNLIMITED_INSTANCES, 1 << 16, 4096, 0,
                                            winapk::binder::owner_pipe_security());
-            if (pipe != INVALID_HANDLE_VALUE) return pipe;
+            if (pipe != INVALID_HANDLE_VALUE || first) return pipe;
             Sleep(1000);
         }
     };
-    HANDLE pipe = listen();
+    HANDLE pipe = listen(true);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        std::fprintf(stderr, "[win.apk] debug mode: the thread agent's pipe is not this process's to make (error %lu): "
+                             "no agent in this run\n", GetLastError());
+        std::fflush(stderr);
+        g_vm->DetachCurrentThread();
+        return 1;
+    }
     for (;;) {
         const bool connected = ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
         if (connected) {
@@ -543,7 +554,7 @@ DWORD WINAPI serve(void*) {
         }
         // The next connection's end exists before this one closes: the launcher's next question, sent the
         // moment it has read this answer to its end, always finds the pipe.
-        HANDLE next = listen();
+        HANDLE next = listen(false);
         if (connected) FlushFileBuffers(pipe);  // until the reader has it all, or is gone
         DisconnectNamedPipe(pipe);
         CloseHandle(pipe);

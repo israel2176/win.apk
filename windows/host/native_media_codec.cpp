@@ -403,6 +403,20 @@ jlong JNICALL Mux_size(JNIEnv*, jclass, jlong h) {
 
 void JNICALL Mux_close(JNIEnv*, jclass, jlong h) { g_writers.remove(h); }
 
+// The audio mimes the host's AudioDecoder opens here: MediaCodecList's audio decoders and
+// MediaCodec.createDecoderByType's answer, as nativeVideoSupportedMimes is for video.
+jobjectArray JNICALL Dec_audioMimes(JNIEnv* env, jclass) {
+    const std::vector<std::string>& mimes = vd::supported_audio_mimes();
+    jclass str = env->FindClass("java/lang/String");
+    jobjectArray out = env->NewObjectArray(static_cast<jsize>(mimes.size()), str, nullptr);
+    for (size_t i = 0; i < mimes.size() && out; ++i) {
+        jstring s = env->NewStringUTF(mimes[i].c_str());
+        env->SetObjectArrayElement(out, static_cast<jsize>(i), s);
+        env->DeleteLocalRef(s);
+    }
+    return out;
+}
+
 constexpr const char* kClass = "com.macapk.loader.HostMedia";
 
 const HostMethod kMethods[] = {
@@ -416,6 +430,7 @@ const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(kClass, "nativeDemuxSeek", "(JJI)Z", Demux_seek),
     WINAPK_HOST_NATIVE(kClass, "nativeDemuxClose", "(J)V", Demux_close),
     WINAPK_HOST_NATIVE(kClass, "nativeFrameAt", "(Ljava/lang/String;J[I)[I", Frame_at),
+    WINAPK_HOST_NATIVE(kClass, "nativeAudioDecoderMimes", "()[Ljava/lang/String;", Dec_audioMimes),
     WINAPK_HOST_NATIVE(kClass, "nativeEncAvailable", "(Z)Z", Enc_available),
     WINAPK_HOST_NATIVE(kClass, "nativeEncOpenVideo", "(IIIFFII)J", Enc_openVideo),
     WINAPK_HOST_NATIVE(kClass, "nativeEncOpenAudio", "(III)J", Enc_openAudio),

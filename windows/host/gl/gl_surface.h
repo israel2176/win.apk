@@ -5,7 +5,9 @@
 // draws nothing on it: ANGLE has one Direct3D 11 immediate context per display and no lock between
 // contexts that share nothing, so a context of the host's in use beside the app's GL threads
 // corrupts ANGLE's state (gl_surface.cpp, native_cocoa.cpp's gl_tick). The app's frames leave the
-// display as pixels, read back on the app's own thread (gl_read_current).
+// display on the GPU, copied on the app's own thread into textures the compositor's device opened
+// (shared_frames.h), or, where they cannot be shared, as pixels read back on that thread
+// (gl_read_current).
 //
 // The display is ANGLE on Direct3D 11; without a usable GPU (a server, CI)
 // Direct3D's WARP rasterizer or ANGLE's software Vulkan (SwiftShader) stands

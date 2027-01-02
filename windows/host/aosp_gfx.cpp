@@ -2,9 +2,11 @@
 #include "aosp_gfx.h"
 
 #include "aosp_gfx_redirect.h"
+#include "system_locales.h"
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 
 #include <jvmti.h>
 #include <windows.h>
@@ -156,15 +158,16 @@ bool aosp_app_prepare(const fs::path& lib) {
 
 const std::filesystem::path* aosp_app_jar() { return g_app_on ? &g_app_jar : nullptr; }
 
-std::string aosp_gfx_locale() {
-    // WINAPK_LOCALES (runtime_main.cpp): the device's first system language over Windows'.
-    if (const char* l = std::getenv("WINAPK_LOCALES"); l && *l) {
-        const std::string s(l);
-        return s.substr(0, s.find(','));
-    }
+std::string system_locales() {
+    // Windows' display language, which the user reads Windows in: the phone's language for an app
+    // (the JVM's own default locale is made of the same setting). Not the regional format
+    // (GetUserDefaultLocaleName), a second setting a device has no counterpart of.
+    std::string windows_name;
     wchar_t name[LOCALE_NAME_MAX_LENGTH];
-    if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) > 0) return utf8(name);
-    return "en-US";
+    if (LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), name, LOCALE_NAME_MAX_LENGTH, 0) > 0)
+        windows_name = utf8(name);
+    const char* l = std::getenv("WINAPK_LOCALES");
+    return system_locales_from(l ? l : "", windows_name);
 }
 
 bool aosp_gfx_load(JavaVM* vm, JNIEnv* env) {

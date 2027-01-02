@@ -1,7 +1,9 @@
 // GmsOwnCopyTest -- which GooglePlayServicesUtilLight an app gets: its own copy of
 // play-services-basement whenever it bundles one, whatever R8 made of its members' names,
 // Win.apk's class only when it has none. On a phone the platform has no such class (issue
-// #384). A plain JVM with a JDK (the app's classes are compiled here):
+// #384). And what that copy asks PackageManager before it says SUCCESS: the store and Play services
+// installed, enabled and signed by Google's certificate. A plain JVM with a JDK (the app's classes are
+// compiled here):
 //
 //   javac -cp "<android-framework.jar>;<macapk-loader.jar>" -d out windows/test/java/com/macapk/loader/GmsOwnCopyTest.java
 //   java -cp "<android-framework.jar>;<macapk-loader.jar>;out" com.macapk.loader.GmsOwnCopyTest
@@ -64,6 +66,32 @@ public final class GmsOwnCopyTest {
         }
     }
 
+    /** What an app's own copy asks PackageManager before it answers SUCCESS (basement's
+     *  GooglePlayServicesUtilLight.isGooglePlayServicesAvailable and GoogleSignatureVerifier): the store and
+     *  Play services both installed and enabled, each signed, by the same certificate, Google's, and Play
+     *  services no older than the copy (12451000, the version code this test's copies carry). Anything else is
+     *  SERVICE_MISSING, SERVICE_INVALID or SERVICE_VERSION_UPDATE_REQUIRED, which Firebase takes for no Play
+     *  services at all. */
+    @SuppressWarnings("deprecation")
+    static void packageManagerAnswers() throws Exception {
+        android.content.pm.PackageManager pm = new MacApkPackageManager("com.example.app");
+        android.content.pm.PackageInfo store =
+                pm.getPackageInfo("com.android.vending", android.content.pm.PackageManager.GET_SIGNATURES);
+        android.content.pm.PackageInfo gms =
+                pm.getPackageInfo("com.google.android.gms", android.content.pm.PackageManager.GET_SIGNATURES);
+        eq("the store: one signature", store.signatures == null ? -1 : store.signatures.length, 1);
+        eq("Play services: one signature", gms.signatures == null ? -1 : gms.signatures.length, 1);
+        if (failed > 0) return;
+        eq("the store's and Play services' signatures are equal", store.signatures[0], gms.signatures[0]);
+        eq("Play services' signature is Google's", gms.signatures[0],
+                com.macapk.gms.GoogleGmsCertificate.signature());
+        eq("the store is enabled", store.applicationInfo != null && store.applicationInfo.enabled, true);
+        eq("Play services are enabled", gms.applicationInfo != null && gms.applicationInfo.enabled, true);
+        eq("Play services are no older than a bundled basement", gms.versionCode >= 12451000, true);
+        eq("getApplicationInfo finds Play services enabled",
+                pm.getApplicationInfo("com.google.android.gms", 0).enabled, true);
+    }
+
     public static void main(String[] args) throws Exception {
         Path tmp = Files.createTempDirectory("gms-own-copy-test");
 
@@ -95,6 +123,8 @@ public final class GmsOwnCopyTest {
         r = run(none, tmp);
         eq("no basement: the class's loader", r[0], "platform");
         eq("no basement: available", r[1], "0");
+
+        packageManagerAnswers();
 
         if (failed > 0) {
             System.err.println(failed + " check(s) failed");

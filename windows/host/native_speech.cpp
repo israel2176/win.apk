@@ -50,10 +50,13 @@ jbyteArray JNICALL Speech_synthesize(JNIEnv* env, jclass, jstring voice, jstring
     return out;
 }
 
+void JNICALL Speech_stop(JNIEnv*, jclass) { speech::stop(); }
+
 #define SPEECH "com.macapk.loader.HostSpeech"
 const HostMethod kMethods[] = {
     WINAPK_HOST_NATIVE(SPEECH, "nativeVoices", "()[Ljava/lang/String;", Speech_voices),
     WINAPK_HOST_NATIVE(SPEECH, "nativeSynthesize", "(Ljava/lang/String;Ljava/lang/String;DD)[B", Speech_synthesize),
+    WINAPK_HOST_NATIVE(SPEECH, "nativeStop", "()V", Speech_stop),
 };
 #undef SPEECH
 

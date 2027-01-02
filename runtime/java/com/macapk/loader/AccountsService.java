@@ -318,6 +318,28 @@ final class AccountsService extends Binder {
         }
     }
 
+    /** Whether `pkg` is one of Google's own apps (Play services, the Play Store, the services
+     *  framework): an installed package whose verified APK Google's certificate signed, the
+     *  rotation lineage included. Only these get a token minted under the account's own
+     *  identity (GoogleAuthClient.fetchScopedToken: Play services' and, for the googleplay
+     *  scope, the Play Store's), as on a device only Play services' authenticator holds the
+     *  credential that mints them. The package that claimed com.google first is not enough:
+     *  with Play services not installed, any app that declares an authenticator for the type
+     *  manages it. */
+    private boolean googlesOwn(String pkg) {
+        SystemServer.PackageRecord pr = system.packageRecord(pkg);
+        return pr != null && com.macapk.gms.GoogleGmsCertificate.isGoogleSigner(ApkVerification.of(pr.apkPath));
+    }
+
+    /** {package, the SHA-1 of its signing certificate as Google's client_sig wants it (null when
+     *  the APK's signature does not verify)}: the identity the token service reads from a calling
+     *  process's APK (GmsTokenService.identityOfPid), here from the broker's own record of it. */
+    private String[] identityOf(String pkg) {
+        SystemServer.PackageRecord pr = system.packageRecord(pkg);
+        if (pr == null) return null;
+        return new String[] { pkg, com.macapk.gms.GmsTokenService.certSha1(ApkVerification.of(pr.apkPath)) };
+    }
+
     private static String key(String name, String type) { return name + "\n" + type; }
 
     private boolean declares(String pkg, String permission) {
@@ -481,7 +503,9 @@ final class AccountsService extends Binder {
                     // return it: GMS uses it and never reaches the LST path. Real token,
                     // real endpoint, account we own -- nothing forged. The type log is a
                     // diagnostic for which token types GMS actually requests.
-                    if (tok == null && t != null && com.macapk.gms.GoogleAuthenticator.handles(a)) {
+                    // Only for Google's own apps: the token minted here is the account's (a bare
+                    // type) or names whichever app the key does, which is Play services' to say.
+                    if (tok == null && t != null && com.macapk.gms.GoogleAuthenticator.handles(a) && googlesOwn(pkg)) {
                         // GMS caches scoped tokens under the key <callerPkg>:<callerCertSha1>:<service>
                         // (service e.g. "oauth2:<scopes>" or "AndroidCheckInServer"). Mint the token
                         // FOR that caller+cert against Google's real /auth from the account's master
@@ -500,7 +524,11 @@ final class AccountsService extends Binder {
                                 java.util.Map<String, String> resp = com.macapk.gms.GoogleAuthClient
                                         .fetchAppToken(a.name, service, pkg2, sig2, false, false, true, null);
                                 if (resp != null) { minted = resp.get("Auth"); expiry = resp.get("Expiry"); }
-                                if (minted == null) {
+                                // Only where the app the key names is itself one of Google's: for
+                                // any other app Google's refusal stands, as on a device, or the
+                                // app would be handed the account's own token through Play
+                                // services' authenticator (getAuthToken's fall-through below).
+                                if (minted == null && googlesOwn(pkg2)) {
                                     // The hosted-app mint (app+client_sig) is refused for a
                                     // FIRST-PARTY-only scope the caller is not a registered API-console
                                     // OAuth client for (e.g. experimentsandconfigs ->
@@ -571,6 +599,11 @@ final class AccountsService extends Binder {
                 case TX_INVALIDATE_AUTH_TOKEN: {
                     String type = d.readString(), token = d.readString();
                     store.invalidateToken(type, token);
+                    // A Google account's tokens that getAuthToken mints here are kept in GmsStore
+                    // (runSession): the value goes from there too, or the next getAuthToken would
+                    // answer the token the app has just given back.
+                    try { com.macapk.gms.GoogleAuthenticator.invalidateAuthToken(type, token); }
+                    catch (Throwable ignored) {}
                     r.writeNoException();
                     return true;
                 }
@@ -741,11 +774,21 @@ final class AccountsService extends Binder {
                 // /auth (GoogleAuthenticator -> GoogleAuthClient), which is the faithful
                 // path for an account we manage. Falls through to the registered
                 // authenticator if we cannot handle it or the mint fails.
+                //
+                // FOR WHOM. On a device Play services' authenticator mints the token for the
+                // calling uid's package and signing certificate (KEY_CALLER_UID), and Google
+                // gives one where the user granted that app the scope: no app gets a token
+                // minted for Play services or the Play Store. So only Google's own apps get the
+                // account's own token here; any other caller gets the token service's answer for
+                // an app (GmsTokenService.scopedForApp), under the package and certificate of
+                // the broker's record of it, kept under its own package.
                 if (tokenAccount != null && tokenType != null
                         && com.macapk.gms.GoogleAuthenticator.handles(tokenAccount)) {
                     try {
-                        Bundle minted = com.macapk.gms.GoogleAuthenticator
-                                .getAuthTokenBundle(tokenAccount, tokenType);
+                        Bundle minted = googlesOwn(caller)
+                                ? com.macapk.gms.GoogleAuthenticator.getAuthTokenBundle(tokenAccount, tokenType)
+                                : com.macapk.gms.GoogleAuthenticator.getAuthTokenBundleForApp(
+                                        tokenAccount, tokenType, identityOf(caller));
                         String tok = minted == null ? null
                                 : minted.getString(AccountManager.KEY_AUTHTOKEN);
                         if (tok != null) {

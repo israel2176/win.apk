@@ -72,6 +72,11 @@ public final class AndroidPathsTest {
         eq("File forbidden characters getPath", odd.getPath(), D + "/databases/1||.entitystore");
         eq("File forbidden characters getName", odd.getName(), "1||.entitystore");
         eq("File colon getName", new File(D + "/files/ab:c").getName(), "ab:c");
+        // Which paths are Android's is one rule with the runtime's table (winapk/android_paths.h):
+        // a file URL's path is the drive path, a name with a colon in the root is a name.
+        eq("File of a file URL's path", new File("/C:/a/b").getPath(), "C:\\a\\b");
+        eq("File colon in the root", new File("/a:b").getPath(), "/a:b");
+        eq("File drive letter with no separator", new File("/C:").getPath(), "/C:");
 
         // ---- java.nio.Path ----
         Path p = Paths.get(D + "/files");
@@ -192,6 +197,28 @@ public final class AndroidPathsTest {
             eq("command-line file text", new String(java.nio.file.Files.readAllBytes(flags.toPath()),
                     java.nio.charset.StandardCharsets.UTF_8), "chrome --single-process\n");
             tru("delete command-line file", hostFlags.delete());
+        }
+
+        // ---- a file an app's process may not change (WinApkPaths.refused) ----
+        // The permission store is refused by the runtime's table, to a process that runs an app.
+        // A JVM without the table runs none: a folder of the store's name is a folder like any
+        // other, through java.io and java.nio (the refusal itself needs winapk-runtime).
+        {
+            java.lang.reflect.Method refused =
+                    Class.forName("jdk.internal.util.WinApkPaths").getMethod("refused", String.class);
+            File store = new File(new File(root, "appops-test-" + ProcessHandle.current().pid()), "appops");
+            File grants = new File(store, "app-ops.json"), moved = new File(store, "moved.json");
+            eq("no table, nothing refused", refused.invoke(null, grants.getPath()), Boolean.FALSE);
+            eq("nor by an Android path", refused.invoke(null, "/data/../../appops/app-ops.json"), Boolean.FALSE);
+            tru("mkdirs appops", store.mkdirs());
+            java.nio.file.Files.write(grants.toPath(), new byte[] { 1 });
+            tru("createNewFile beside it", new File(store, "new").createNewFile());
+            tru("renameTo in appops", grants.renameTo(moved));
+            java.nio.file.Files.move(moved.toPath(), grants.toPath());
+            java.nio.file.Files.copy(grants.toPath(), moved.toPath());
+            java.nio.file.Files.delete(moved.toPath());
+            tru("delete in appops", grants.delete() && new File(store, "new").delete());
+            tru("delete appops", store.delete() && store.getParentFile().delete());
         }
 
         if (failed == 0) System.err.println("AndroidPathsTest: all checks passed");

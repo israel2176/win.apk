@@ -43,7 +43,7 @@ struct Matrix {
     int rv = 0, gu = 0, gv = 0, bu = 0;
 
     Matrix(int standard, bool full, int bit_depth) {
-        double kr = 0.299, kb = 0.114;  // BT.601, also what an unsaid standard is taken for
+        double kr = 0.299, kb = 0.114;  // BT.601 (callers pass effective_standard's answer)
         if (standard == ColorAspects::kBt709) kr = 0.2126, kb = 0.0722;
         if (standard == ColorAspects::kBt2020) kr = 0.2627, kb = 0.0593;
         const double kg = 1.0 - kr - kb;
@@ -132,7 +132,8 @@ inline uint32_t argb_of(int r, int g, int b, int add) {
 template <typename T>
 void rows_to_argb(const Picture& p, int first, int end, uint32_t* out) {
     const int depth = sizeof(T) == 1 ? 8 : p.bit_depth;
-    const Tables& t = tables_for(p.color.standard, p.color.range == ColorAspects::kFull, depth);
+    const Tables& t = tables_for(effective_standard(p.color.standard, p.width, p.height),
+                                 p.color.range == ColorAspects::kFull, depth);
     const int top = (1 << depth) - 1;
     // A corrupt 16-bit sample beyond the depth reads the table's last entry, not past it.
     auto at = [top](T v) { return sizeof(T) == 1 ? static_cast<int>(v) : std::min<int>(v, top); };
@@ -331,10 +332,22 @@ bool usable(const Picture& p) {
 
 }  // namespace
 
+int effective_standard(int standard, int width, int height) {
+    if (standard != 0) return standard;
+    // AOSP 14's frameworks/av media/module/foundation/ColorUtils.cpp, its sizes and their order:
+    // 4K (2.35:1 allowed) or larger is BT.2020, PAL's size or smaller BT.601, either way up.
+    if (width >= 3840 || height >= 3840 || static_cast<int64_t>(width) * height >= 3840 * 1634)
+        return ColorAspects::kBt2020;
+    if ((width <= 720 && height > 480 && height <= 576) || (height <= 720 && width > 480 && width <= 576))
+        return ColorAspects::kBt601Pal;
+    if ((width <= 720 && height <= 480) || (height <= 720 && width <= 480)) return ColorAspects::kBt601Ntsc;
+    return ColorAspects::kBt709;
+}
+
 void yuv420_to_argb(const uint8_t* y, int y_stride, const uint8_t* uv, int uv_stride, int width, int height,
-                    bool sixteen_bit, bool bt709, bool full_range, int rotation, uint32_t* out) {
+                    bool sixteen_bit, int standard, bool full_range, int rotation, uint32_t* out) {
     // NV12 and P010 have their chroma interleaved: rows of Cb,Cr pairs, read with a step of 2.
-    const Matrix m(bt709 ? ColorAspects::kBt709 : ColorAspects::kBt601Ntsc, full_range, sixteen_bit ? 16 : 8);
+    const Matrix m(standard, full_range, sixteen_bit ? 16 : 8);
     std::vector<uint32_t> line(static_cast<size_t>(width));
     std::vector<uint16_t> u(static_cast<size_t>((width + 1) / 2)), v(u.size());
     for (int r = 0; r < height; ++r) {

@@ -1,6 +1,7 @@
 // native_log.cpp -- com.macapk.loader.NativeLog on Windows.
 
 #include "host_natives.h"
+#include "winapk/linker.h"
 #include "winapk/log_line.h"
 
 #include <cstdio>
@@ -155,14 +156,30 @@ void JNICALL pairip_capture_nmb(jvmtiEnv* jvmti, JNIEnv* /*env*/, jthread /*thre
 thread_local CONTEXT g_gate_resume;
 thread_local volatile bool g_gate_active = false;
 thread_local volatile bool g_gate_faulted = false;
+thread_local void* g_gate_fault_rip = nullptr;
+
+// The faulting instruction has to be inside libpairipcore's own mapped image.
+// executeVM calls back into Java through JNI, and HotSpot's JIT takes access
+// violations on purpose there (implicit null checks, safepoint polls); those
+// faults are HotSpot's to recover, and swallowing them would corrupt the VM.
+// The self-check that false-detonates reads unmapped memory from libpairipcore's
+// own x86_64 code, so its faulting rip lies in that image and no other.
+bool fault_in_pairipcore(const void* rip) {
+    winapk::GuestLinker* linker = winapk::GuestLinker::process();
+    const winapk::ElfImage* img = linker ? linker->image_containing(rip) : nullptr;
+    return img && img->soname() == "libpairipcore.so";
+}
 
 LONG CALLBACK pairip_gate_veh(EXCEPTION_POINTERS* ep) {
-    if (g_gate_active && ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
-        g_gate_active = false;
-        g_gate_faulted = true;
-        RtlRestoreContext(&g_gate_resume, nullptr);  // jump back to run_real_executeVM_guarded
-    }
-    return EXCEPTION_CONTINUE_SEARCH;
+    if (!g_gate_active || ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+        return EXCEPTION_CONTINUE_SEARCH;
+    void* rip = reinterpret_cast<void*>(ep->ContextRecord->Rip);
+    if (!fault_in_pairipcore(rip)) return EXCEPTION_CONTINUE_SEARCH;
+    g_gate_active = false;
+    g_gate_faulted = true;
+    g_gate_fault_rip = rip;
+    RtlRestoreContext(&g_gate_resume, nullptr);  // jump back to run_real_executeVM_guarded; does not return
+    return EXCEPTION_CONTINUE_SEARCH;             // unreachable, keeps the compiler happy
 }
 
 void ensure_gate_veh() {
@@ -177,7 +194,18 @@ jobject run_real_executeVM_guarded(void* fn, JNIEnv* env, jclass cls, jbyteArray
     *faulted = false;
     g_gate_faulted = false;
     RtlCaptureContext(&g_gate_resume);        // resume point; the VEH returns execution here on a fault
-    if (g_gate_faulted) { *faulted = true; return nullptr; }
+    if (g_gate_faulted) {
+        *faulted = true;
+        // A recovered fault is always worth a line: on a device the self-check's
+        // result is discarded, so this is invisible to the app, but it tells the
+        // reader that pairip's integrity VM detonated and was absorbed here.
+        char b[96];
+        std::snprintf(b, sizeof b, "[pairip-gate] recovered access violation in libpairipcore @%p -> null\n",
+                      g_gate_fault_rip);
+        winapk::write_stderr_line(b);
+        std::fflush(stderr);
+        return nullptr;
+    }
     g_gate_active = true;
     jobject r = reinterpret_cast<Fn>(fn)(env, cls, program, args);
     g_gate_active = false;

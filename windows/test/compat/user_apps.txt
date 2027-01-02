@@ -1,0 +1,103 @@
+# The apps users reported: the ones people opened issues about (israel2176/win.apk, read 2027-01-02)
+# and the ones docs/APPS.md lists as tried. user_apps.py fetches each from APKPure with the staged
+# apkeep and sweep.py boots what came, headless; the merged report's "Apps users reported" has a row
+# for each. They are commercial apps: none is kept in the repository, a cache or an artifact.
+#
+# One app per line, nine fields separated by TABS (not spaces):
+#
+#   package  version  arch  sha256  signer  issues  expect  set  note
+#
+#   version  APKPure's version name; - takes the newest
+#   arch     x86_64 or arm64-v8a; - the newest version with code for either, x86_64 where it has both
+#   sha256   the fetched file's; - takes any
+#   signer   --verify-apk's SIGNER for it; - while unknown
+#   issues   #N,#N, the reports; - for an app of docs/APPS.md with no issue
+#   expect   what is known of its headless run today, from the issues' closing comments and pull requests:
+#            draws (its first screen), login (a login or terms screen, no further without an account or a
+#            device), fails (known not to draw: the note says why), unknown
+#   set      pr: one of the few a pull request boots too (the most reported of those expected to draw);
+#            - only the night's run and a run by hand
+#   note     the app's name, the version reported, what its first screen should be
+#
+# The signers are of the files APKPure gave on 2027-01-02, each one --verify-apk read as the line's package
+# with a signature that verifies. No version or hash is pinned: a run takes the newest, as a user who
+# installs the app today does, and a file another signer made is not run.
+#
+# The report prints the line of each app fetched with no signer pinned ("Not pinned"), to copy here. An
+# app the sweep judges "drew" stopped at some first screen; the frame it keeps, read against the note,
+# says whether it is the expected one.
+#
+# Most reports first (then the newest), as the issues had them.
+com.oceanwing.soundcore	-	-	-	eab2b0ae8a490a58a5ed1fcae81f503df001892f0b2655ffc031511af5a3867f	#181,#240,#307,#372,#380,#426,#427,#435,#439	login	pr	Anker soundcore (earbuds). 6.4.0 draws its terms dialog; 5.0.30 does not start (#426 #439: its packer's x86_64 libexec.so in an arm64 APK closes it)
+com.android.chrome	-	-	-	f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83	#191,#428,#437,#443,#492	fails	-	Chrome (reported at 151 to 158, arm64): APKPure's is the Trichrome build, whose code is in a static shared library package that does not come with it (#264: "requires the 64-bit native library"); the standalone builds users installed draw (#191)
+com.provisionhome.app	-	-	-	f20c3481a3ee99340f9c8c0ecf3c0f1c77c1ee91e1b79a33f1e9f015389a7ae0	#360,#365,#410,#411,#431	login	pr	Provision Home (security camera); live view needs a camera account
+com.dreame.smartlife	-	-	-	4a30175c6fddd90184bbb6c4f8aca8307da2af8fe4884bb25638f8cc8c20386c	#182,#310,#409,#514	login	pr	Dreamehome (robot vacuum, reported at 2.6.7.0; NetEase packer): the splash, then its login
+com.whatsapp	-	-	-	fb920d381bee1b2093f27dc8f13d994da629dc91887d0529b35c9a2dc4f4a6c2	#227,#243,#371,#412	login	pr	WhatsApp (reported at 2.26.47.82): the terms screen; registration needs a phone number
+com.alibaba.aliexpresshd	-	-	-	4fc3b267393ea2351c4716b37e6910517f197eb479bc43d9c9a5a46d49dd700e	#210,#323,#422	draws	pr	AliExpress (8.179.3 arm64; 8.180.1 was found armeabi-v7a only): the home page, no login
+com.mi.health	-	-	-	c9009d01ebf9f5d0302bc71b2fe9aa9a47a432bba17308a3111b75d7b2149025	#364,#395,#420	fails	-	Mi Fitness: needs more than one process, which only "Use Google services" gives (#395); the sweep runs without
+com.ideomobile.discount	-	-	-	25f68205d3c26b98db6b4f9628d7163f9eb1d5dee75301085dac8da3c1f31e12	#185,#326,#408	login	pr	Bank Discount: the arm64 build opens (#185)
+com.tranzmate	-	-	-	c42f9060274bc622dd53d1ac25dc1c0167c3023ec3d87649c3c9ec10e3ad7db0	#279,#285,#308	draws	pr	Moovit (arm64): draws (#238's sweep); the reports were an armeabi-v7a-only file from a store
+be.bmid.itsme	-	-	-	a599330e231c3b5a67130251fa047b43b6e9f4baefc84e9ddd211ef026975501	#359,#510	fails	-	itsme (Belgian eID): its protector needs ART's frames and Play Integrity (#359)
+com.icecoldapps.fileconverter	-	-	-	b289d7207e9631bc49e76e7a30e0f0f70d9af764e6418069477c20153c1f7eba	#404,#405	fails	-	File Converter (arm64): pairip; the reports were a modified build
+com.socialnmobile.dictapps.notepad.color.note	-	-	-	4e92275e4f7853f3df65171071f0b6841b063520ee93d9bb2db647baec695b98	#180,#373	draws	pr	ColorNote: its welcome page, ColorNote over Privacy Policy and Next
+com.exovoid.weather.app	-	-	-	e3e87254c289ac37f185980b55fe13feec0dc2330530835fb3a01c50d7de39a4	#229,#367	fails	-	Weather XL (x86_64): Google's pairip
+com.MizrahiTefahot.nh	-	-	-	7ad42df1c311753c0961b0896ea9dc0fbb35b4a840a0a9f29e61d877912a418e	#223,#278	fails	-	Mizrahi Tefahot (bank, arm64): draws in a window, no frame headless, where its splash waits for a WebView2 that is not there (#264); #278 was an armeabi-v7a-only file
+com.xtooltech.XtoolAnyscan	-	-	-	2a21ba732ae06ce55f9b043263459c5873e9af5296bd024e8aef8c6d0d270eab	#183,#246	unknown	-	XTool AnyScan (car diagnostics): needs its Bluetooth adapter
+com.roborock.smart	-	-	-	f42ff8e9fdae0791d82f54fb6edcf245028a2680e40460822afacc6ce270643b	#196,#217	login	-	Roborock (robot vacuum)
+com.waze	-	-	-	03637f6c5d8f604e6fdb79a6ffbfa578de4e318f8da22fc6106665247f8807d7	#186,#188	draws	-	Waze (arm64, libwaze.so); an armeabi-v7a-only file was reported too (#188)
+com.fingersoft.hillclimb	-	-	-	aa169a9753e2ff6676ac26e4af3573fb387f05c66de80dc352ce3324bd9ab08f	#517	unknown	-	Hill Climb Racing: open, NoClassDefFoundError GoogleApiAvailabilityLight
+moe.rukamori.archivetune	-	-	-	-	#516	unknown	-	ArchiveTune: open, a screenshot only; not on APKPure on 2027-01-02
+com.StudioFurukawa.PixelCarRacer	-	-	-	44df7d6e17a324ba16ea9aaf5f90181e9c234a7fac49653c02bdf96fd6705862	#512	unknown	-	Pixel Car Racer (GameMaker): open
+be.belfius.directmobile.android	-	-	-	-	#511	fails	-	Belfius Mobile: open; a protector, as itsme's; not on APKPure on 2027-01-02
+com.wejoy.weplay.ar	-	-	-	f7ab934da7b55bc2d6c5d410a3e0a9a5b9c88135caaa0c2531e702ebf0de9426	#509	fails	-	WePlay (arm64): open; crashes in libpairipcore.so
+com.ilham.app	-	-	-	-	#508	unknown	-	Ilham: open; not on APKPure on 2027-01-02
+com.guoshi.httpcanary	-	-	-	e3c8674e9725ada404b7d1c463312ea9d2821bcc22f6df8ae41c8496d56062c5	#444	fails	-	HttpCanary: the libjiagu packer needs libart.so
+com.mxtech.videoplayer.pro	-	-	-	-	#442	unknown	-	MX Player Pro: OutOfMemoryError not reproduced (#442); a paid app, APKPure does not have it
+com.ideomobile.MercantileBusiness	-	-	-	25f68205d3c26b98db6b4f9628d7163f9eb1d5dee75301085dac8da3c1f31e12	#441	login	-	Mercantile Business+ (bank)
+com.yandex.yango	-	-	-	aca405ded8b25cb2e8c6da69425d2b4307d087c1276fc06ad5942731ccc51dba	#440	login	-	Yango (taxi): a phone number to go on
+com.gengcon.android.jccloudprinter	-	-	-	a28df9b469effd88ceaa5e2ed3b66f416488649464d9bf66526e4d8ed113f0a4	#433	fails	-	NIIMBOT (arm64): its protection closes it
+dji.mimo	-	-	-	bfd8b85c293b04a52c9fda36b07198238f46ef95931425892406614ffb5d6417	#432	fails	-	DJI Mimo: AppGuard refuses a CPU that is not a phone's
+com.quiz.earn.money.game	-	-	-	ab5428d3bf7569c63213448922dbcb8c196712e9669485dee7e9c21ffd7da1b3	#430	unknown	-	Quiz & Earn: closed, its ad network declined; not Win.apk's
+me.pou.app	-	-	-	184058684847b151d09a3e08449a23b48c67f1614ef95cab211fc080dd26e248	#429	draws	-	Pou (x86_64)
+com.xiaomi.smarthome	-	-	-	b031fe98a4dbb0d4d82661787f25de643182b378e9ef632d8adea75aab58f2d8	#421	login	-	Xiaomi Home: the report was a modified build; the original was fixed
+com.whatsapp.w4b	-	-	-	fb920d381bee1b2093f27dc8f13d994da629dc91887d0529b35c9a2dc4f4a6c2	#414	login	-	WhatsApp Business (arm64): the terms screen
+id.elektronikservis.simulator	-	-	-	0cca2110207aef673a11450e8bca04fd60f36d8608987b9b5f2e737b029e8ebf	#413	draws	-	Servis Jaya (arm64, .NET)
+com.piceacorp.robot	-	-	-	2c27b77af7e5c7d1d66010837c6d22c76204b429891b888167897f5144a1b9f5	#375	login	-	3i Home (Flutter, robot vacuum)
+org.meuhedet.android	-	-	-	a9fda78baed4a099bd52d58a06377c19d0bd98d115d01dcd8a36b1395df03525	#374	login	-	Meuhedet (health fund)
+com.netgear.android	-	-	-	-	#347	login	-	Arlo Legacy (arm64); not on APKPure on 2027-01-02
+com.truecaller	-	-	-	7712b5f255f2c85b8b164519116ac4381bb9a3582dcdd2b73ac06ee7464913ae	#322	unknown	-	Truecaller (reported at 26.45.5, arm64): closed without a word on what was found
+com.iend.hebrewcalendar	-	-	-	a1413b5dd832a88a466fc502c7838ce6a60b4eb5e5405bdf67a1de7d39d6cd5b	#266	draws	-	HaLuach HaIvri (Hebrew calendar)
+co.il.move_club.leumitfit	-	-	-	a19d80f58b6b67e487cc3ecf2d2428f1001128fe481c60fb74153923db4319a8	#245	unknown	-	Leumit Fit: the report was an armeabi-v7a-only file, which Win.apk refuses; APKPure has an arm64 build (1.30.2)
+com.pcentra.ravkavonlinemobile	-	-	-	75be6f59f43ac729296fca4192f77539b79a43dd707b2097a3d6245d3cc31297	#255	unknown	-	Rav-Kav Online (the package is #329's); needs a card reader to go on
+org.sefaria.sefaria	-	-	-	fd86ba9963c271d95fe60d0b0fa167ea261545be0cd0df696401f3add0eec687	#228	draws	-	Sefaria
+com.alphainventor.filemanager	-	-	-	95cc44ed264818e2ac6c883f61496fa4c83d32a1c8fa59cae324b25868afc8c2	#224	draws	-	File Manager + (drew in #238's sweep, which names the package)
+com.accuweather.android	-	-	-	46120af63fcc75ca5844d181a87c66e284cb0e1d6b7f7fa56d3254720ba68e02	#213	draws	-	AccuWeather
+clalit.android	-	-	-	12e9c3ebe445c37a80c907b90f8abb7fd1a7aaff289ba252431fe3a977039c3f	#211	fails	-	Clalit (arm64): Appdome leaves it black or closes it, past its splash at most (#211)
+com.mosko.bus	-	-	-	59eb395028b3d6df4ec9218247541b52fa93f8fe53702f17c7a34dd08b2b17d0	#208	draws	-	Otobus Karov (bus times)
+com.citycar.flutter	-	-	-	3f1e0a0b61ed1becafac27c457cd1fcc4ed6d58ab123790a8fdea199d8f2cde5	#203	login	-	City Car (Flutter)
+com.accurate.channel.forecast.live.weather	-	-	-	10b18cf738adda423b7372ec9670f4d77b9740d319bb1fd0faab6a43d0acaf2e	#198	draws	-	Live weather
+org.telegram.messenger	-	-	-	49c1522548ebacd46ce322b6fd47f6092bb745d0f88082145caf35e14dcc38e1	#195	draws	-	Telegram (arm64): its first screen; a phone number to go on
+com.tadiran.mytadiran.prod	-	-	-	b5673de6965fa0e594cdf4a24a6183248086b2bcca16562084a995d506d57f29	#179	login	-	MyTadiran (air conditioner remote)
+com.baseus.intelligent	-	-	-	f21077f28b009f3f968a3ca9d01c5dc81107d1f8f83d42300ccd08b4e87732d3	-	login	-	Baseus (arm64): boots (docs/APPS.md)
+com.govee.home	-	-	-	94257a44978717e568b00c24bfcc385ec2f1cfeaf42885bbeb3232c94907eb43	-	fails	-	Govee Home (arm64): Virbox's x86_64 loader checks its own code and ends the app (docs/APPS.md)
+il.co.yellow.app	-	-	-	c8bdab1bc72d5ef2eb4a94f5c6205d18d47ac96b7c8e06bc1c67af748924b971	-	unknown	-	Yellow: partly, its map needs Google services (docs/APPS.md)
+com.nfo.me.android	-	-	-	7ec6897fb885c2e40b45aae5bdbe8e1e2f7018bbde1f929638fdbe90ed69c072	-	login	-	Me - Caller ID (arm64): boots (docs/APPS.md)
+com.lionscribe.hebdate	-	-	-	dcaa99627068c02ddbe77c34f6223d33cc41aad088c6be8edf796398862ab58d	-	fails	-	HebDate (x86_64): DexProtector, does not start (docs/APPS.md)
+
+# Reported, and not in the list. Maintainer: a line above for each once its package is known.
+#
+# The issues name no package (a name in popular.txt is not confirmed by the issue):
+#   Wolt                              #317        popular.txt has com.wolt.android
+#   Rhythm ("Ketzev", music player)   #472
+#   Zing (Jewish music)               #423
+#   Sonol (fuel stations)             #222        the reported file was armeabi-v7a only
+#   MX Player                         #474        names no edition; the Pro one (#442) is above
+#
+# A package is known, and APKPure is not a source for what was reported:
+#   com.aurora.store                  #275        in apps.txt, at F-Droid's version (the report was 4.8.4)
+#   com.game.silksong                 #436        an unofficial build with no publisher of its own
+#   com.sportzx.live                  #434        no trusted source (the issue's closing comment)
+#   com.example.rec                   #515        a com.example build, someone's own app
+#
+# One line per package, so of soundcore's two reported versions only the newest is run: 5.0.30,
+# which does not start (#426 #439), would need a line pinned to it in place of the one above.

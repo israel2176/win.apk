@@ -62,10 +62,12 @@
 
 #include "exec_main.h"
 #include "aosp_gfx.h"
+#include "system_locales.h"
 #include "hwui_host.h"
 #include "aot_guard.h"
 #include "cds.h"
 #include "crash_report.h"
+#include "data_protection.h"
 #include "debug_agent.h"
 #include "guest_libs.h"
 #include "host_natives.h"
@@ -101,6 +103,7 @@
 #include "winapk/protector_compat.h"
 #include "winapk/arm64_aot.h"
 #include "winapk/mini_bionic.h"
+#include "winapk/primary_abi.h"
 
 namespace macapk::sqlite {
 void RegisterNativeSqliteMethods(JNIEnv* env);  // runtime/src/native_sqlite.cpp
@@ -994,27 +997,6 @@ std::wstring aot_sysroot(const fs::path& clang) {
 }
 
 fs::path arm64_libs(const fs::path& base) { return base.parent_path() / "lib" / "arm64"; }
-
-// Whether the app's arm64 library folder also holds an x86_64 library. App protectors (Virbox's
-// lib<x>_x86.so, NetEase's libnesec-x86.so, ijiami's libexec_x86.so) put one there for an x86 device
-// that runs ARM apps through a translator (Houdini): the stub picks it when Build.SUPPORTED_ABIS
-// names x86_64, and it expects that translator's hooks around it. Win.apk is not that device, so
-// such an app is shown an arm64 one instead (WINAPK_ARM64_DEVICE: Build.SUPPORTED_ABIS, /proc/cpuinfo,
-// gsm.version.baseband). Measured: Govee Home's Virbox stub loaded the x86_64 library and crashed.
-bool arm64_libs_carry_x86_64(const fs::path& base) {
-    std::error_code ec;
-    for (const auto& e : fs::directory_iterator(arm64_libs(base), ec)) {
-        if (e.path().extension() != L".so") continue;
-        HANDLE h = CreateFileW(e.path().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        unsigned char head[20] = {};
-        DWORD got = 0;
-        const bool read = ReadFile(h, head, sizeof head, &got, nullptr) && got == sizeof head;
-        CloseHandle(h);
-        if (read && std::memcmp(head, "\x7f" "ELF", 4) == 0 && (head[18] | head[19] << 8) == 62) return true;
-    }
-    return false;
-}
 
 fs::path with_suffix(const fs::path& so, const wchar_t* suffix) { return so.wstring() + suffix; }
 
@@ -1932,30 +1914,23 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
         const std::string country = windows_country();
         if (!country.empty()) v.push_back("-Dwinapk.country=" + country);
     }
-    // WINAPK_LOCALES=he-IL[,en-US]: the device's system languages, ranked, as a phone's Settings >
-    // System > Languages sets them, instead of Windows' locale (headless runs and tests). The first is
-    // the process's default locale (user.language/script/country: Locale.getDefault), as a device
-    // makes its first system language; the list is LocaleList's and Configuration.getLocales()'s
-    // (-Dwinapk.locales, android.os.LocaleList), and ICU's starting locale (aosp_gfx_locale).
-    const std::wstring locales = env_var(L"WINAPK_LOCALES");
-    if (!locales.empty()) {
-        const std::string list = utf8(locales);
-        v.push_back("-Dwinapk.locales=" + list);
-        std::string first = list.substr(0, list.find(','));
-        for (char& c : first) if (c == '_') c = '-';
-        std::string lang, script, region;
-        size_t start = 0;
-        for (int part = 0; start <= first.size(); ++part) {
-            const size_t end = std::min(first.find('-', start), first.size());
-            const std::string sub = first.substr(start, end - start);
-            if (part == 0) lang = sub;
-            else if (sub.size() == 4 && script.empty() && region.empty()) script = sub;
-            else if ((sub.size() == 2 || sub.size() == 3) && region.empty()) region = sub;
-            start = end + 1;
-        }
-        if (!lang.empty()) v.push_back("-Duser.language=" + lang);
-        v.push_back("-Duser.script=" + script);
-        v.push_back("-Duser.country=" + region);
+    // The device's system languages, ranked, as a phone's Settings > System > Languages sets them:
+    // one list (host/system_locales.h; WINAPK_LOCALES=he-IL[,en-US] for headless runs and tests, else
+    // Windows' display language) that everything follows, as on a device. The first is the process's
+    // default locale in every category (user.language/script/country/variant on the command line:
+    // the JVM then takes none of them from Windows, whose display language and regional format it
+    // would otherwise make two defaults of); the list is LocaleList's and Configuration.getLocales()'s
+    // (-Dwinapk.locales, android.os.LocaleList); ICU's starting locale is the first too
+    // (-Dicu.locale.default below).
+    const std::string locales = winapk::host::system_locales();
+    const std::string first_locale = winapk::host::first_system_locale(locales);
+    {
+        v.push_back("-Dwinapk.locales=" + locales);
+        const winapk::host::LocaleParts parts = winapk::host::locale_parts(first_locale);
+        if (!parts.language.empty()) v.push_back("-Duser.language=" + parts.language);
+        v.push_back("-Duser.script=" + parts.script);
+        v.push_back("-Duser.country=" + parts.region);
+        v.push_back("-Duser.variant=" + parts.variant);
     }
     v.push_back("-Dmacapk.bundle.apk=" + jvm_path(o.apk));
     v.push_back("-Dmacapk.display.density=" + std::to_string(display_density_dpi()));
@@ -1964,7 +1939,7 @@ std::vector<std::string> jvm_options(const BootArgs& b) {
         // What the DLL's JNI_OnLoad reads (ICU's data and its starting locale), and where the
         // framework finds Android's fonts and hyphenation patterns.
         v.push_back("-Dicu.data.path=" + jvm_path(aosp->icu_data));
-        v.push_back("-Dicu.locale.default=" + winapk::host::aosp_gfx_locale());
+        v.push_back("-Dicu.locale.default=" + first_locale);
         v.push_back("-Dwinapk.aosp.fonts=" + jvm_path(aosp->fonts));
         if (!aosp->hyphen.empty()) v.push_back("-Dwinapk.aosp.hyphen=" + jvm_path(aosp->hyphen));
     }
@@ -2654,6 +2629,11 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     if (!resolve_paths(&b.options)) return 2;
+    // Who holds the Google account (data_protection.h): the launcher's --gms verbs, the token service among
+    // them, and the system broker; never an app's run. A child-processes broker serves one app's child
+    // processes and holds no account either (SystemServer.CHILD_PROCESSES_ONLY).
+    winapk::host::data_protection::account_owner() =
+        b.options.gms || (b.options.system && env_var(L"MACAPK_BROKER_CHILD_PROCESSES") != L"1");
     // AOSP's graphics (aosp_gfx.h), for every JVM with the framework this runtime makes: an app's run,
     // --cds-prepare's key, the install's icon (AppMeta), --gms, --verify-apk and --system. The framework
     // has no other graphics, so a file missing or a DLL that does not load stops all of them here, with
@@ -2743,6 +2723,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         SetEnvironmentVariableW(L"MACAPK_BROKER", L"1");
         SetEnvironmentVariableW(L"MACAPK_APK_PATH", nullptr);  // the app that started it, not the broker's
+        SetEnvironmentVariableW(L"WINAPK_ARM64_DEVICE", nullptr);  // likewise
         // A maintenance window: no app is open; the broker runs the jobs that are due and stops a few minutes
         // after the last (SystemServer.MAINTENANCE, BrokerJobs).
         SetEnvironmentVariableW(L"MACAPK_BROKER_MAINTENANCE", b.options.maintenance ? L"1" : nullptr);
@@ -2763,6 +2744,7 @@ int wmain(int argc, wchar_t** argv) {
     // --verify-apk too: it only reads the file; and --java-test, a test's main.
     if (b.options.gms || b.options.verify || b.options.app_links || b.options.java_test) {
         SetEnvironmentVariableW(L"MACAPK_APK_PATH", nullptr);
+        SetEnvironmentVariableW(L"WINAPK_ARM64_DEVICE", nullptr);
         HANDLE t = CreateThread(nullptr, 64 * 1024 * 1024, gms_thread, &b, STACK_SIZE_PARAM_IS_A_RESERVATION,
                                 nullptr);
         if (!t) return 1;
@@ -2826,10 +2808,12 @@ int wmain(int argc, wchar_t** argv) {
     // value inherited from the process that started this one (the broker
     // starting Play services for an app) names another app.
     SetEnvironmentVariableW(L"MACAPK_APK_PATH", b.options.apk.c_str());
-    // An app that ships an x86 translator's sidecar is shown an arm64 device (arm64_libs_carry_x86_64);
-    // like MACAPK_APK_PATH, always this run's own answer.
-    SetEnvironmentVariableW(L"WINAPK_ARM64_DEVICE",
-                            !b.options.install_only && arm64_libs_carry_x86_64(b.options.apk) ? L"1" : nullptr);
+    // An app whose primary ABI is arm64-v8a is a translated one, and is shown an ARM CPU as Android's native
+    // bridge shows it one (winapk/primary_abi.h, src/bionic/cpuinfo.cpp); like MACAPK_APK_PATH, always
+    // this run's own answer.
+    SetEnvironmentVariableW(
+        L"WINAPK_ARM64_DEVICE",
+        !b.options.install_only && winapk::primary_abi_is_arm64(b.options.apk.parent_path() / "lib") ? L"1" : nullptr);
     if (b.options.install_only) {
         // The app's code is converted (its child JVM) while this process's JVM writes the app's icon and
         // name (AppMeta, on boot_thread): neither needs the other (the icon comes from the APK's

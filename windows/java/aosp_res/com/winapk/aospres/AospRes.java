@@ -194,10 +194,6 @@ public final class AospRes implements ResBackend {
 
     @Override public void setResourceIndex(Object i) { index = i; }
 
-    @Override public void prefetchFrameworkTable() {
-        if (!VIEWS) ResourceIndex.prefetchFrameworkTable();  // AOSP's views: AOSP's table only
-    }
-
     @Override public void setPackageName(String pkg) { packageName = pkg != null ? pkg : ""; }
 
     @Override public String indexApplicationThemeName(Object i) {
@@ -771,12 +767,8 @@ public final class AospRes implements ResBackend {
      *  Resources, as ActivityThread does after ResourcesManager. */
     private static void followConfigurationChanges() {
         if (sFollowing) return;
-        android.content.Context app;
-        try {  // Win.apk's Application.macapk_get (this jar compiles against android-all's)
-            app = (android.content.Context) android.app.Application.class.getMethod("macapk_get").invoke(null);
-        } catch (ReflectiveOperationException e) {
-            return;
-        }
+        // Null before the bind: the next override made asks again.
+        android.content.Context app = Compat.systemContext(null);
         if (app == null) return;
         sFollowing = true;
         app.registerComponentCallbacks(new android.content.ComponentCallbacks() {

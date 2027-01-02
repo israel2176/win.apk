@@ -115,8 +115,15 @@ public final class HostSpeechService extends TextToSpeechService {
 
     @Override public int onLoadVoice(String name) { return onIsValidVoiceName(name); }
 
-    // An utterance stopped: its callback refuses the sound from then on, which ends the loop below.
-    @Override protected void onStop() {}
+    // An utterance stopped: its callback refuses the sound from then on, which ends the loop below, and
+    // Windows stops rendering it (TextToSpeechService: onStop interrupts the synthesis in progress), so the
+    // next utterance does not wait for the rest of a long text.
+    private volatile int mStops;
+
+    @Override protected void onStop() {
+        mStops++;
+        HostSpeech.nativeStop();
+    }
 
     @Override protected void onSynthesizeText(SynthesisRequest request, SynthesisCallback callback) {
         HostVoice voice = named(request.getVoiceName());
@@ -126,8 +133,10 @@ public final class HostSpeechService extends TextToSpeechService {
             return;
         }
         String text = request.getCharSequenceText().toString();
+        int stops = mStops;
         byte[] sound = HostSpeech.nativeSynthesize(voice.id, text, request.getSpeechRate() / 100.0,
                 request.getPitch() / 100.0);
+        if (sound == null && stops != mStops) return;  // stopped: the callback takes nothing more
         if (sound == null) {
             NativeLog.w("HostSpeech", voice.name + " could not speak a text of " + text.length() + " characters");
             callback.error(TextToSpeech.ERROR_SYNTHESIS);

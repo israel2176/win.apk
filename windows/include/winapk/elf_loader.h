@@ -51,6 +51,25 @@ using SymbolResolver = std::function<void*(const char* name)>;
 // (elf_tls.h) and its offset in that module's block. False if nobody has it.
 using TlsSymbolResolver = std::function<bool(const char* name, size_t* module, uint64_t* offset)>;
 
+// A symbol's name with its hashes. They are the name's, not a library's: a lookup that asks every
+// library of a tree for one name (the linker's scope, for each undefined symbol) computes them once.
+struct SymbolName {
+    explicit SymbolName(const char* name);
+    const char* text;
+    uint32_t gnu_hash;   // DT_GNU_HASH's
+    uint32_t sysv_hash;  // DT_HASH's
+};
+
+// An undefined, non-weak import nobody defines, bound to LoadOptions::unresolved's or
+// unresolved_object's stand-in instead of failing the load as Bionic does ("cannot locate symbol").
+struct StubbedImport {
+    std::string name;
+    // The library the import's symbol version names (DT_VERNEED: where the static linker found
+    // it, "libmediandk.so"); empty for an import with no version.
+    std::string from;
+    bool object = false;  // a variable (STT_OBJECT), bound to memory and not to a function
+};
+
 struct LoadOptions {
     // Rewrite %fs:0x28 stack-guard loads to %gs:0x28. Turning it off is only
     // useful to show that guest code built with a stack protector crashes
@@ -121,6 +140,7 @@ public:
     // are in memory at the call, as bionic's dlsym does: a packed library puts
     // them right in its own constructors.
     void* dlsym(const char* name) const;
+    void* dlsym(const SymbolName& name) const;
 
     // The library's TLS module id (elf_tls.h), or 0 if it has no PT_TLS.
     size_t tls_module() const { return tls_module_; }
@@ -153,6 +173,8 @@ public:
     // SYSCALL instructions of an x86_64 library made into UD2 at load (x86_syscall.h).
     size_t syscall_sites_patched() const { return syscall_sites_patched_; }
     size_t relocations_applied() const { return relocs_applied_; }
+    // The imports link() bound to a stand-in, each once, in the order the relocations met them.
+    const std::vector<StubbedImport>& stubbed_imports() const { return stubbed_imports_; }
 
 private:
     ElfImage() = default;
@@ -171,6 +193,13 @@ private:
     void run_finalizers();
 
     bool in_image(uint64_t vaddr, size_t len) const;
+    // The dynamic symbol `index`, or nullptr when the table does not reach that far inside the
+    // image; the string at `offset` of DT_STRTAB, or nullptr when none ends inside the table.
+    // What a relocation or a hash table names comes from the file, or from what the library's
+    // own code wrote over it.
+    const elf::Sym* symbol(uint64_t index) const;
+    const char* string_at(uint64_t offset) const;
+    std::string import_provider(uint32_t sym) const;
     template <typename T> T* at(uint64_t vaddr) const {
         return reinterpret_cast<T*>(bias_ + vaddr);
     }
@@ -201,6 +230,7 @@ private:
     uint64_t relr_ = 0, relrsz_ = 0, android_rela_ = 0, android_relasz_ = 0;
     uint64_t init_ = 0, fini_ = 0;
     uint64_t init_array_ = 0, init_arraysz_ = 0, fini_array_ = 0, fini_arraysz_ = 0;
+    uint64_t versym_ = 0, verneed_ = 0, verneednum_ = 0;
 
     std::filesystem::path path_;    // the library's name (LoadOptions::name, else the file)
     std::filesystem::path source_;  // the file it was read from
@@ -208,6 +238,7 @@ private:
     std::string soname_;
     std::vector<std::string> needed_;
     size_t nsyms_ = 0;
+    std::vector<StubbedImport> stubbed_imports_;
     std::unordered_map<std::string, uint64_t> tls_exports_;  // offsets in the TLS block
     std::vector<uint64_t> irelative_slots_;  // vaddrs; resolved after protect
     std::vector<int64_t> irelative_addends_;

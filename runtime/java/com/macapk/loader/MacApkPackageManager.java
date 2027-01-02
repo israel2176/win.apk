@@ -1358,6 +1358,12 @@ public final class MacApkPackageManager extends PackageManager {
             }
         }
         if (info.applicationInfo != null) {
+            // The installed package's uid, as its own process and the broker
+            // have it (AppUids): the archive parse above is of a file, which
+            // has none, and a list of installed apps must not answer another
+            // uid than getApplicationInfo and Binder's calling uid do.
+            Manifest rm = registryManifest(row);
+            info.applicationInfo.uid = AppUids.installedUid(row.pkg, rm != null ? rm.sharedUserId : null);
             // AOSP: FLAG_INSTALLED is set for every package installed for the
             // user (the archive parse is of a not-yet-installed file, so it
             // correctly leaves it clear -- this row IS installed).
@@ -1760,13 +1766,24 @@ public final class MacApkPackageManager extends PackageManager {
     // BOTH routes (android:parentActivityName AND the PARENT_ACTIVITY
     // meta-data), so this was purely our gap.
     //
-    // The activity/receiver maps come from Manifest.parse, which
-    // MacApkPackageManager loads LAZILY off its own apkPath rather than being
-    // handed them by Boot: the parse is a few ms, happens at most once, and
-    // keeping it here avoids threading another constructor argument through
-    // Application/Boot for data only this class consumes.
+    // The activity/receiver maps come from Manifest.parse: the parse whoever
+    // made this package manager handed it (macapkSetManifest), else one it
+    // does LAZILY off its own apkPath, at most once.
     private volatile Manifest lazyManifest;
     private volatile boolean  lazyManifestTried;
+
+    /** The manifest of apkPath, from who made this package manager having parsed it already (Boot
+     *  for the app, SystemClient.pmFor for a broker's package): manifest() answers from it instead
+     *  of reading the same APK with the same parser a second time in one start. Android's package
+     *  manager parses a package once and answers every query from that. Nothing changes a parsed
+     *  Manifest, and its services and meta-data maps are shared with this class already. */
+    public void macapkSetManifest(Manifest m) {
+        if (m == null) return;  // manifest() reads it itself, as before
+        synchronized (this) {
+            lazyManifest = m;
+            lazyManifestTried = true;
+        }
+    }
 
     private Manifest manifest() {
         if (lazyManifestTried) return lazyManifest;
@@ -4732,14 +4749,9 @@ public final class MacApkPackageManager extends PackageManager {
         ApplicationInfo info = parsed != null ? parsed.applicationInfo(flags) : null;
         final boolean aosp = info != null;
         if (!aosp) info = ownAppInfo(flags);
-        info.uid              = AppUids.SINGLE;
         // THIS package's app uid (AppUids, per package with the broker on; the
-        // field's default otherwise) -- also when this PM answers for a peer.
-        if (AppUids.enabled()) {
-            Manifest um = manifest();
-            int u = AppUids.uidFor(this.packageName, um != null ? um.sharedUserId : null);
-            if (u > 0) info.uid = u;
-        }
+        // single uid otherwise) -- also when this PM answers for a peer.
+        info.uid              = AppUids.installedUid(this.packageName, parsed != null ? parsed.sharedUserId : null);
         info.minSdkVersion    = this.minSdk;
         info.targetSdkVersion = this.targetSdk;
         // `<application android:enabled>`. This field defaulted to true and was
@@ -4844,6 +4856,19 @@ public final class MacApkPackageManager extends PackageManager {
         // apart relies on it: Play services' Chimera writes its module config in
         // device-protected storage and then deletes the credential-protected
         // copy, which was the file just written while both were one directory.
+        //
+        // No migration from the one-directory days (up to v1.1.0, where this was
+        // `deviceProtectedDataDir = ddir`): what an app wrote there through a
+        // device-protected context lies in shared_prefs/, databases/ and files/
+        // beside what it wrote through its default one, under the names it
+        // chose, and nothing on disk says which context a file came from. Moving
+        // by guess would take credential-protected files away from the context
+        // that reads them, so nothing is moved: after the update an app's
+        // device-protected storage starts empty, as after "Clear storage" of
+        // that half alone, and the old files stay where the default context
+        // finds them. An app that moves its files itself, Android's way
+        // (moveSharedPreferencesFrom / moveDatabaseFrom from its
+        // credential-protected context), gets them: the source is that directory.
         info.credentialProtectedDataDir = ddir;
         info.deviceProtectedDataDir     = ddir != null && ddir.startsWith("/data/user/0/")
             ? "/data/user_de/0/" + ddir.substring("/data/user/0/".length()) : ddir;

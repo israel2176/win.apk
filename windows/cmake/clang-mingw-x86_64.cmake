@@ -15,6 +15,8 @@ set(CMAKE_C_COMPILER_TARGET ${WINAPK_TRIPLE})
 set(CMAKE_CXX_COMPILER_TARGET ${WINAPK_TRIPLE})
 set(CMAKE_RC_COMPILER x86_64-w64-mingw32-windres)
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
+# The DLLs too: GNU ld does not find winpthreads for a static libstdc++ (winapk-shell.dll).
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld")
 # GCC's mingw-w64 libstdc++ keeps its thread_locals (std::call_once's) in
 # emulated TLS and threads on winpthreads; clang must reference them the same
 # way, or the link ends in undefined __once_callable and pthread_* symbols.

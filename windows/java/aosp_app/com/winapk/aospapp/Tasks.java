@@ -37,6 +37,7 @@ import android.app.servertransaction.LaunchActivityItem;
 import android.app.servertransaction.PauseActivityItem;
 import android.app.servertransaction.ResumeActivityItem;
 import android.app.servertransaction.StopActivityItem;
+import android.app.servertransaction.TopResumedActivityChangeItem;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -127,6 +128,13 @@ public final class Tasks {
     private AospApp owner;
     /** The task is behind (the window minimized, or moved back by the app or Back at its root). */
     private boolean inBackground;
+    /** The host's window has Windows' input focus: the task is the focused one. */
+    private boolean hostFocused = true;
+    /** ActivityTaskSupervisor.mTopResumedActivity: the activity told it is the top resumed one. */
+    private Record topResumed;
+    /** ProcessProfileRecord.mPendingUiClean: an activity of the process has been resumed since its
+     *  last TRIM_MEMORY_UI_HIDDEN. */
+    private boolean pendingUiClean;
     /** The window was closed: every activity goes, and the empty task ends the process. */
     private boolean terminating;
     private java.util.concurrent.CountDownLatch terminated;
@@ -236,6 +244,7 @@ public final class Tasks {
             if (r.state == State.RESUMED || r.state == State.PAUSING || r.state == State.PAUSED) {
                 r.state = State.STOPPING;
                 stopping.remove(r);
+                updateTopResumed();
                 ClientTransaction tx = ClientTransaction.obtain(app, r.token);
                 tx.setLifecycleStateRequest(StopActivityItem.obtain(0));
                 schedule(tx);
@@ -376,10 +385,13 @@ public final class Tasks {
         if (inBackground || terminating) return;
         inBackground = true;
         System.err.println("[aosp-app] the task behind (the host's window minimized or the task moved back)");
+        // Another task is the focused one now: the top hears it before it is stopped.
+        updateTopResumed();
         // Nothing of it is on show, a transition neither: what waited for one stops now.
         stopWaiting();
         Record r = top();
         if (r == null || r.state != State.RESUMED) return;
+        if (finishNoHistory(r)) return;
         r.state = State.STOPPING;
         ClientTransaction tx = ClientTransaction.obtain(app, r.token);
         tx.setLifecycleStateRequest(StopActivityItem.obtain(0));
@@ -397,14 +409,58 @@ public final class Tasks {
             if (owner.launch != null) startLaunch(owner.launch);
             return;
         }
-        if (r.state == State.STOPPED || r.state == State.STOPPING || r.state == State.PAUSED) resume(r);
+        // One never launched is the top when the one over it went while the task was behind (a
+        // no-history activity over a record startActivities put under it): made now.
+        if (r.state == State.STOPPED || r.state == State.STOPPING || r.state == State.PAUSED
+                || !r.launched && r != pendingLaunch) {
+            resume(r);
+        }
+        updateTopResumed();
     }
 
     boolean inBackground() { return inBackground; }
 
+    /** The host's window lost Windows' input focus to another program's, or has it again: the task
+     *  is not the focused one, or is again, as a task on show in multi-window that the user left
+     *  for another. Its top stays resumed and is told it is no longer the top resumed activity, or
+     *  is again (onTopResumedActivityChanged). */
+    void hostFocus(boolean focused) {
+        if (hostFocused == focused) return;
+        hostFocused = focused;
+        updateTopResumed();
+    }
+
+    /** ActivityTaskSupervisor.updateTopResumedActivityIfNeeded: the top resumed activity is the
+     *  focused task's resumed one (none while the host's window has not the focus, or the task is
+     *  behind). The one that was is told first, then the one that is
+     *  (ActivityRecord.scheduleTopResumedActivityChanged), each once per change. Asked whenever a
+     *  record becomes resumed or stops being it (before the transaction that pauses, stops or
+     *  destroys it, as setState comes before it there; after the one that launches it, which makes
+     *  the client's record) and when the task's focus changes. Android waits for the first to
+     *  report back before it tells the second (activityTopResumedStateLost), two processes being
+     *  two queues; here both are transactions on the one main thread, run in this order. */
+    private void updateTopResumed() {
+        Record t = top();
+        Record next = hostFocused && !inBackground && t != null && t.launched && t.state == State.RESUMED ? t : null;
+        if (next == topResumed) return;
+        if (topResumed != null) scheduleTopResumed(topResumed, false);
+        topResumed = next;
+        if (next != null) scheduleTopResumed(next, true);
+    }
+
+    private void scheduleTopResumed(Record r, boolean onTop) {
+        ClientTransaction tx = ClientTransaction.obtain(app, r.token);
+        tx.addCallback(TopResumedActivityChangeItem.obtain(onTop));
+        schedule(tx);
+    }
+
     // ---- The host's windows over the task (com.macapk.loader.SpecialAccessHandler.Cover) ----
 
     private Record covered;
+    /** The task's last activity went under the host's window (a no-history one the window hid, or
+     *  one that finished meanwhile): the window is in the task's place, as the activity of the
+     *  system's it stands for would be in the task, which ends when the window goes (uncover). */
+    private boolean emptyCovered;
 
     /** A window of the host's over the app (as an activity of the system's would be): the resumed
      *  top paused, and stopped too when the window hides it. */
@@ -413,7 +469,9 @@ public final class Tasks {
         if (r == null || r.state != State.RESUMED) return;
         covered = r;
         if (opaque) {
+            if (finishNoHistory(r)) return;
             r.state = State.STOPPING;
+            updateTopResumed();
             ClientTransaction tx = ClientTransaction.obtain(app, r.token);
             tx.setLifecycleStateRequest(StopActivityItem.obtain(0));
             schedule(tx);
@@ -428,10 +486,21 @@ public final class Tasks {
         if (result != null) result.run();
         Record r = covered;
         covered = null;
+        // A no-history activity went when the window hid it: the one under it comes back.
+        if (r != null && r.finishing) {
+            r = top();
+            if (r != null && r.state == State.RESUMED) r = null;
+        }
         if (r != null && r == top() && !r.finishing && !inBackground) resume(r);
         else if (r == null) {
             Record t = top();
             if (t != null && t.state == State.RESUMED && !t.results.isEmpty()) resumeWithResults(t);
+        }
+        boolean ended = emptyCovered && task.isEmpty() && !terminating;
+        emptyCovered = false;
+        if (ended) {
+            inBackground = true;
+            owner.taskEmpty();
         }
     }
 
@@ -612,14 +681,16 @@ public final class Tasks {
      *  on top; the resumed activity is paused first. */
     void start(ActivityInfo info, Intent intent, String from, Record resultTo, String resultWho, int requestCode) {
         try {
-            startInner(info, intent, from, resultTo, resultWho, requestCode);
+            startInner(info, intent, from, resultTo, resultWho, requestCode, true);
         } finally {
             persist();
         }
     }
 
+    /** `launch` is false for the starts of startActivities under its last: the same rules, but what
+     *  such a start ends at is not resumed or made, the next start going on top of it at once. */
     private void startInner(ActivityInfo info, Intent intent, String from, Record resultTo, String resultWho,
-                            int requestCode) {
+                            int requestCode, boolean launch) {
         int flags = intent.getFlags();
         int mode = info.launchMode;
         // ActivityStarter.computeLaunchingTaskFlags / startActivityInner, for the one task: what is
@@ -650,7 +721,7 @@ public final class Tasks {
                 task.remove(existing);
                 task.add(existing);
                 existing.newIntents.add(new com.android.internal.content.ReferrerIntent(intent, from));
-                bringToTop(existing);
+                if (launch || existing.state == State.RESUMED) bringToTop(existing);
                 return;
             }
             if (existing != null) {
@@ -666,7 +737,7 @@ public final class Tasks {
                         || (flags & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0;
                 if (reuse) {
                     existing.newIntents.add(new com.android.internal.content.ReferrerIntent(intent, from));
-                    bringToTop(existing);
+                    if (launch || existing.state == State.RESUMED) bringToTop(existing);
                     return;
                 }
                 finish(existing, android.app.Activity.RESULT_CANCELED, null);
@@ -676,20 +747,38 @@ public final class Tasks {
                         || (flags & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0)) {
                     // singleTop: the top instance gets the intent instead.
                     t.newIntents.add(new com.android.internal.content.ReferrerIntent(intent, from));
-                    bringToTop(t);
+                    if (launch || t.state == State.RESUMED) bringToTop(t);
                     return;
                 }
             }
         }
         Record r = new Record(info, intent, from, resultTo, resultWho, requestCode);
-        r.options = mStartOptions;
         Record prev = top();
+        if (!launch) {
+            // Under the top of startActivities: in the task, made when it is revealed. Its box is
+            // the window's then (windowOnRevealed).
+            r.ownsBox = prev == null || occludesParent(info);
+            task.add(r);
+            return;
+        }
+        r.options = mStartOptions;
         windowOnStart(r, prev == null);
         task.add(r);
-        if (prev != null) toTop(r);
-        if (prev != null && prev.state == State.RESUMED) {
+        // TaskFragment.resumeTopActivity: the resumed activity is paused first, and one already
+        // pausing (finished by this start: FLAG_ACTIVITY_CLEAR_TASK, a clear-top that makes its
+        // target again) is waited for; `r` is launched when it reports paused. The resumed one is
+        // the top, but for startActivities' last start, whose records under it are over it.
+        Record resumed = null, pausing = null;
+        for (Record c : task) {
+            if (c.state == State.RESUMED) resumed = c;
+            else if (c.state == State.PAUSING) pausing = c;
+        }
+        if (prev != null || pausing != null) toTop(r);
+        if (resumed != null) {
             pendingLaunch = r;
-            pause(prev, true);
+            pause(resumed, true);
+        } else if (pausing != null) {
+            pendingLaunch = r;
         } else {
             realStart(r);
         }
@@ -720,21 +809,22 @@ public final class Tasks {
         return null;
     }
 
-    /** startActivities: every record on the task in order, the last one started as a start is (the
-     *  resumed activity paused first); the others wait, not launched, until revealed. */
-    void startAll(ActivityInfo[] infos, Intent[] intents, String from) {
-        Record prev = top();
-        int last = infos.length - 1;
-        for (int i = 0; i < last; i++) task.add(new Record(infos[i], intents[i], from, null, null, -1));
-        Record r = new Record(infos[last], intents[last], from, null, null, -1);
-        task.add(r);
-        if (prev != null && prev.state == State.RESUMED) {
-            pendingLaunch = r;
-            pause(prev, true);
-        } else {
-            realStart(r);
+    /** ActivityStartController.startActivities: each intent started in order by the rules of a single
+     *  start, its flags and launch mode deciding (TaskStackBuilder's first intent clears the task:
+     *  FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK), none for a result. Only the last is
+     *  launched (the resumed activity paused first) and takes the options; the others wait in the
+     *  task, not made, until revealed. */
+    void startAll(ActivityInfo[] infos, Intent[] intents, String from, Bundle options) {
+        try {
+            int last = infos.length - 1;
+            for (int i = 0; i <= last; i++) {
+                mStartOptions = i == last && options != null ? android.app.ActivityOptions.fromBundle(options) : null;
+                startInner(infos[i], intents[i], from, null, null, -1, i == last);
+            }
+        } finally {
+            mStartOptions = null;
+            persist();
         }
-        persist();
     }
 
     /** The transition to `r` is prepared (AppTransition.prepareAppTransition, with the start's options): its
@@ -766,7 +856,9 @@ public final class Tasks {
         r.reported = new Configuration(config);
         r.launched = true;
         r.state = State.RESUMED;
+        pendingUiClean = true;
         schedule(tx);
+        updateTopResumed();
         // Resumed, it has no saved state (ActivityRecord.activityResumedLocked: setSavedState(null)).
         forgetState(r);
     }
@@ -780,6 +872,7 @@ public final class Tasks {
 
     private void pause(Record r, boolean userLeaving) {
         r.state = State.PAUSING;
+        updateTopResumed();
         ClientTransaction tx = ClientTransaction.obtain(app, r.token);
         tx.setLifecycleStateRequest(PauseActivityItem.obtain(r.finishing, userLeaving, 0, false, false));
         schedule(tx);
@@ -807,8 +900,34 @@ public final class Tasks {
         }
         tx.setLifecycleStateRequest(ResumeActivityItem.obtain(false /* isForward */, false));
         r.state = State.RESUMED;
+        pendingUiClean = true;
         schedule(tx);
+        updateTopResumed();
         forgetState(r);
+    }
+
+    /** AppProfiler.trimMemoryUiHiddenIfNecessaryLSP: a process that has shown UI gets
+     *  TRIM_MEMORY_UI_HIDDEN once, when none of it is on show any more and nothing else keeps the
+     *  process above PROCESS_STATE_IMPORTANT_BACKGROUND: every activity stopped or gone (one that
+     *  is paused, under a dialog of the host's, or still stopping counts as it does in OomAdjuster:
+     *  not yet), and no foreground service. The next resume makes it due again. Asked whenever one
+     *  of those changes: an activity stopped or destroyed, the last foreground service ended. */
+    void trimUiHidden() {
+        if (!pendingUiClean || app == null || terminating) return;
+        for (Record r : task) {
+            if (!r.launched) continue;
+            if (r.state == State.RESUMED || r.state == State.PAUSING || r.state == State.PAUSED
+                    || r.state == State.STOPPING) {
+                return;
+            }
+        }
+        if (owner.services.hasForeground()) return;
+        pendingUiClean = false;
+        try {
+            app.scheduleTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        } catch (RemoteException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // ---- Up navigation (Task.navigateUpTo, ActivityRecord.shouldUpRecreateTaskLocked) ----
@@ -885,7 +1004,10 @@ public final class Tasks {
         }
         if (r.state == State.RESUMED) {
             pause(r, false);
-        } else if (r.state == State.PAUSED || r.state == State.STOPPED || !r.launched && r != pendingLaunch) {
+        } else if (r.state == State.PAUSED || r.state == State.STOPPING || r.state == State.STOPPED
+                || !r.launched && r != pendingLaunch) {
+            // One whose stop is still on its way is destroyed after it (the client takes them in
+            // order): left for its stop's report, nothing destroyed it then.
             destroy(r);
         }
         persist();
@@ -903,9 +1025,47 @@ public final class Tasks {
         }
         r.state = State.DESTROYING;
         stopping.remove(r);
+        updateTopResumed();
         ClientTransaction tx = ClientTransaction.obtain(app, r.token);
         tx.setLifecycleStateRequest(DestroyActivityItem.obtain(r.finishing, 0));
         schedule(tx);
+    }
+
+    /** ActivityRecord.isNoHistory: android:noHistory in the manifest, or FLAG_ACTIVITY_NO_HISTORY on
+     *  the intent that started it. */
+    private static boolean isNoHistory(Record r) {
+        return (r.intent.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0
+                || (r.info.flags & ActivityInfo.FLAG_NO_HISTORY) != 0;
+    }
+
+    /** Whether `r` is on show behind what is over it: every activity above it translucent or floating. */
+    private boolean visibleBehind(Record r) {
+        if (inBackground) return false;
+        for (int i = task.size() - 1; i >= 0; i--) {
+            Record c = task.get(i);
+            if (c == r) return true;
+            if (!c.finishing && c.ownsBox) return false;
+        }
+        return false;
+    }
+
+    /** ActivityRecord.stopIfPossible for `r`, about to be stopped: a no-history activity is finished
+     *  instead ("stop-no-history"), whatever takes it off screen: the next activity resumed and idle,
+     *  the task moved behind, a full-screen page of the host's over it. Its result target gets
+     *  RESULT_CANCELED, as from finishIfPossible, and it is destroyed where it would have been
+     *  stopped (the executor passes through onPause and onStop). Not at the session's end: Android
+     *  does not finish one for the device going to sleep. True when `r` was finished. */
+    private boolean finishNoHistory(Record r) {
+        if (r.finishing || !isNoHistory(r)) return false;
+        System.err.println("[aosp-app] no-history finish of " + r.info.name);
+        r.finishing = true;
+        if (r.resultTo != null && r.requestCode >= 0) {
+            r.resultTo.results.add(new ResultInfo(r.resultWho, r.requestCode, android.app.Activity.RESULT_CANCELED,
+                    null));
+        }
+        destroy(r);
+        persist();
+        return true;
     }
 
     // ---- The host window's orientation (DisplayContent.updateOrientation, for one window) ----
@@ -1054,6 +1214,9 @@ public final class Tasks {
             } else if (s.finishing) {
                 destroy(s);
             } else if (s.state == State.PAUSED) {
+                // Still on show behind a translucent activity, it is not one Android stops, so not
+                // one it finishes either.
+                if (!visibleBehind(s) && finishNoHistory(s)) continue;
                 s.state = State.STOPPING;
                 stopping.remove(s);
                 ClientTransaction tx = ClientTransaction.obtain(app, s.token);
@@ -1079,6 +1242,7 @@ public final class Tasks {
             r.marshalledPersistent = SavedTask.marshall(persistent);
         }
         persist();
+        trimUiHidden();
         checkShutDown();
     }
 
@@ -1090,9 +1254,12 @@ public final class Tasks {
         stopping.remove(r);
         com.winapk.aospviews.WindowAnimations.activityDestroyed(r.token);
         persist();
+        trimUiHidden();
         if (!task.isEmpty()) return;
         if (terminating) {
             if (terminated != null) terminated.countDown();
+        } else if (covered != null) {
+            emptyCovered = true;
         } else {
             inBackground = true;
             owner.taskEmpty();

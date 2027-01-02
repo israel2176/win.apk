@@ -70,6 +70,11 @@ public final class AospAppHost implements AppHost {
         if (app != null) app.tasks.handler.post(app.tasks::toBack);
     }
 
+    @Override public void hostFocusChanged(boolean focused) {
+        AospApp app = AospApp.get();
+        if (app != null) app.tasks.handler.post(() -> app.tasks.hostFocus(focused));
+    }
+
     @Override public com.macapk.loader.SpecialAccessHandler.Cover hostCover(boolean opaque) {
         return new com.macapk.loader.SpecialAccessHandler.Cover() {
             @Override public void cover() {

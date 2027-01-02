@@ -53,7 +53,9 @@ in the log: a split on its own ("Full install must include a base package"),
 a base that requires its splits without them, such as a Play app's
 `base.apk` without its `config.arm64_v8a` part
 (`INSTALL_FAILED_MISSING_SPLIT`), and parts of another app or another
-version. The app's install from before is then left as it was.
+version. Loose files whose parts are not all signed by the same developer are
+not installed either (**App not installed.**, naming the part). The app's
+install from before is then left as it was.
 
 Any of these starts an install:
 
@@ -321,10 +323,13 @@ In an app:
 | An input method (Chinese, Japanese, Korean, handwriting, dictation, the emoji panel) | Text. The text being composed shows in the field itself, as on a phone; the input method can also reread and change text already typed (reconversion, corrections), and it is told what the field is for (a number, a phone number, an e-mail address, a web address, a search). In a password field no input method composes: what you type goes in as typed. A field that is not a text field the app draws itself shows it in a small window of Windows' until it is final |
 | Touch a text field on a PC with a touchscreen | Windows' touch keyboard opens, where a phone would open its keyboard (with digits for a number field, the @ key for an e-mail address, as Windows lays it out for its own fields), and closes when the app closes its keyboard or the field goes. Windows decides as for its own programs: with a keyboard attached it may not open (Settings > Time & language > Typing > Touch keyboard) |
 | An app's **On-screen keyboard** on (its details page) | A keyboard at the bottom of the app's window when it asks for one, and the app's screen made shorter for it, as on a phone: digits for a number field, English and (with Hebrew among Windows' languages) Hebrew letters for the rest. Back or ▾ closes it. Your own keyboard types as before |
-| **Escape**, **Alt+Left**, the mouse's back button | Android's Back |
+| **Escape** | Android's Escape key. An app that does nothing with it gets Back, as on a phone with a keyboard: the screen goes back, a dialog closes |
+| **Alt+Left**, the mouse's back button, a keyboard's Back key | Android's Back |
+| A controller's buttons in an app that reads none | As on a phone: **B** goes back, **A** presses what has the focus |
+| Switch to another program (Alt+Tab, a click elsewhere) | The app's window loses the focus, as an app on a split screen when you touch the other one: the app keeps running (it is not paused), a game may pause itself, and keys held down are released. Coming back gives the focus back |
 | **Ctrl+Shift+F12** | A snapshot of the display for a problem report: the app's picture as it drew it and the window as you see it, in the logs folder (`snapshot-<app>-<time>-frame.png` and `-window.png`), with a line in the app's log giving its density and the scale it is shown at. A short sound says it is saved |
 | Close the window | The app quits as an Android app leaves the screen: the window goes at once, the app is paused, stopped and destroyed (so it saves what it saves on a phone), and then it ends. An app that does not answer is ended after two seconds |
-| Minimize the window | The app goes to the background (paused and stopped), and comes back when you restore the window |
+| Minimize the window | The app goes to the background (paused and stopped, and told to free what only its screens need), and comes back when you restore the window. A screen the app marked as not kept (`noHistory`) is closed when left, as on a phone |
 | Resize or snap the window | A display of the new size; the app lays itself out again |
 | Maximize the window | The phone turned on its side, as large as the screen: the app lays itself out for landscape. An app that only works upright stays upright, as tall as the screen |
 
@@ -414,7 +419,7 @@ when the dialog opens. Esc or the window's ✕ closes a dialog without an answer
 | Shortcut | **Desktop shortcut**: adds or removes the app's desktop shortcut. The Start menu one is always there |
 | Performance | Only for an app with only ARM code: **Optimizing for this PC…** while its translation runs in the background (with the parts done so far), and **This app has only ARM code** when a library is too large to translate whole, so an x86_64 build of the app, if one exists, runs faster. See [ARM apps](arm-apps.md) |
 | Troubleshooting | **Log** (View the app's recent logs): **Show log** opens the log window on the app's last run (or its install, before the first run). **Report a problem** (sends the app's details and errors to the project, no GitHub account needed, or opens GitHub's form): for a problem met inside the app; see [Reporting a problem](troubleshooting.md#reporting-a-problem). With **Debug mode** on in Settings, **Threads** opens the [Threads window](#debug-mode-the-threads-window) on this app |
-| Storage | **The app's file** (**The app's files** for one that came as a bundle: its `.apk` and splits): its size, and **Show** opens Explorer on it. **Run files**: what Win.apk prepared to run the app, its folder under `apps\`, and **Open**. **User data**: **Clear storage…** asks, then stops the app and deletes everything it saved; the app opens as if it was just installed and asks for its permissions again. **Cache**: **Clear cache** deletes its temporary files (a file a running app has open stays). Both are as on a phone |
+| Storage | **The app's file** (**The app's files** for one that came as a bundle: its `.apk` and splits): its size, and **Show** opens Explorer on it. **Run files**: what Win.apk prepared to run the app, its folder under `apps\`, and **Open**. **User data**: **Clear storage…** asks, then stops the app and deletes everything it saved; the app opens as if it was just installed and asks for its permissions again (special access you gave it, such as All files access, stays; the InfoBar says so if the permissions could not be reset). **Cache**: **Clear cache** deletes its temporary files (a file a running app has open stays). Both are as on a phone. The sizes are measured after the page opens and say **Calculating…** until then. A folder that is a junction or a link to somewhere else is neither counted nor emptied |
 | Manage | **Stop** (while it runs) and **Remove** |
 
 Each action has one place: the details page, plus the right-click menu for
@@ -430,7 +435,7 @@ its own. Each setting takes effect the next time an app opens unless noted.
 
 | Section | Setting | What it does |
 |---|---|---|
-| Appearance | **Theme** | Follow Windows (the default), Light or Dark. Applies at once |
+| Appearance | **Theme** | The library's: Follow Windows (the default), Light or Dark. Applies at once. Apps have a phone's dark theme when Windows' mode for apps is dark (Windows Settings > Personalization > Colors > Choose your mode), and follow a change while they run: an app with a dark theme of its own switches to it |
 | Appearance | **Language** | Follow Windows (the default), Hebrew (עברית) or English. Applies at once; see [Hebrew and right-to-left](#hebrew-and-right-to-left) |
 | Apps | **App window size** | The size apps open at, in dp (density-independent pixels, as on a phone). **Auto** is 360 × 800 dp. Presets range from 320 × 480 to a 10-inch tablet. An app whose window you resized opens at its saved size |
 | Apps | **Default orientation** | Portrait or landscape, for every app that has no choice of its own. The default is portrait, the shape of a phone, which is what apps are laid out for. Apps that require an orientation always open in it; an app's details page changes it for that app |
@@ -508,7 +513,9 @@ phone.
 
 ## Language and country
 
-Apps see your Windows display language as the phone's language. The country
+Apps see your Windows display language as the phone's language. Dates, numbers
+and currencies in apps follow that language too, as on a phone, not Windows'
+**Regional format**. The country
 an app is told you are in (the one a phone takes from its SIM card and mobile
 network) is Windows' **Settings > Time & language > Region > Country or
 region**, not the language's: Windows shown in English (United States) with
@@ -660,7 +667,7 @@ permissions** forgets them all. Turning a permission off stops the app if it
 is running, as Android does.
 
 Granting a permission does not create the data behind it: a PC has no
-SIM, SMS or sensors, so an app that is granted those finds them empty.
+SIM, SMS or body sensors, so an app that is granted those finds them empty.
 Contacts and the call log are the phone's: one address book and one call log
 that every app shares, kept in Win.apk's Android file system
 (`%LOCALAPPDATA%\Win.apk\android\data\data\com.android.providers.contacts`).
@@ -676,9 +683,13 @@ asks Android for contacts or the call log, but unlike a phone the address book
 is not locked away in a system app: it is a file every app's process opens,
 and all apps run as your Windows user, so an app that reads that file directly
 is not stopped by a missing **Contacts** or **Call logs** permission. Install
-only apps you trust with what is in it. Apps are told of no sensor at all (no accelerometer, gyroscope,
-compass, light or step sensor), as on a phone without them: a tilt-steered
-game finds none, and an app that needs one says so or leaves that part out.
+only apps you trust with what is in it. Apps get the PC's own accelerometer, gyroscope and light sensor where it
+has them (a tablet, a 2-in-1, many laptops' light sensor; not yet tried on
+real hardware), and no other sensor (no compass, proximity or step sensor).
+A PC without a sensor reports none, as a phone without it: on a desktop PC a
+tilt-steered game finds none, and an app that needs one says so or leaves
+that part out. With Windows' display turned to portrait, tilt left and right
+and tilt forward and back are still the panel's, a quarter turn off.
 The camera and microphone use the PC's webcam and microphone, behind
 Windows' own privacy switches (Settings > Privacy). An app that asks the
 system camera for a picture (a "take a photo" button) gets Win.apk's camera
@@ -764,7 +775,11 @@ on (the default), the library checks about once a day when it opens and every
 hour while it stays open, once a day has passed since the last check. The
 check downloads only GitHub's list of releases and sends nothing about you or
 your apps (the request names itself `Win.apk-updater`). Versions are compared
-by their numbers: `v1.1.0-rc1` is newer than 1.0.0.
+by their numbers: `v1.1.0-rc1` is newer than 1.0.0. A check that fails says
+why: GitHub could not be reached (with Windows' error number: check the
+internet connection), GitHub answered with a status (403 or 429 usually means
+too many requests from your network: try again in an hour), or its answer
+could not be read.
 
 When a newer version is out, the InfoBar says so with **What's new**, which
 opens Settings at Updates: the new version's row with **Update**, and its
@@ -874,6 +889,11 @@ Win.apk's own.
 becomes an empty one of Win.apk's own again, and your files stay where they
 are.
 
+When an app asks you to choose a folder for it to use, the root of a fixed
+drive (`C:\`) is refused, as Android refuses the root of a phone's storage:
+choose a folder inside it. The root of a USB stick or a memory card can be
+chosen.
+
 ## Logs
 
 The log window (an app's details page, **Troubleshooting > Show log**, or Ctrl+L) shows
@@ -937,7 +957,8 @@ details page (**Troubleshooting > Threads**, that app only) or with Ctrl+T.
 
 A process opened before debug mode was on has no agent: its threads are
 still all listed, with what Windows knows (ID, name, CPU, the module they
-started in), and the window says to reopen the app. With debug mode off
+started in), and the window says to reopen the app. So has one whose log says
+`the thread agent's pipe is not this process's to make`. With debug mode off
 nothing is started in the apps: no agent, no pipe.
 
 ## Removing apps and uninstalling
@@ -949,7 +970,8 @@ nothing is started in the apps: no agent, no pipe.
   where it left off, unless you tick **Also remove accounts and data saved by the app**:
   then its data folders (`android\data\data\<package>` and `android\data\user_de\0\<package>`) and its folders in
   shared storage (`Android\data` and `Android\obb`) go too, as uninstalling
-  does on a phone. Your own files in your Windows folders are never touched.
+  does on a phone: the app's own folders only, never another app's whose name
+  starts the same. Your own files in your Windows folders are never touched.
 - **Settings > Troubleshooting > Clear library** uninstalls every app of the
   library and removes its shortcuts (app data is kept). An app whose files are
   in use (it is still running and could not be closed) is left whole, and the
@@ -1025,7 +1047,7 @@ bin\winapk-runtime.exe [--data <dir>] [--jdk <dir>] [--lib <dir>] --app-links <l
 | `--apk-set-to <file> <app.apk>...` | Write each file's package and split name to `<file>`, a line each (`<package>`, tab, `<split>`, tab, `<file>`): how the library tells which of several `.apk` files opened together are one app's parts |
 | `--app-links <apk> hosts <folder>` | Write the app's App Links (each `android:autoVerify` host, with the start of the paths its filters take) to `<folder>\applinks.txt` and print them (`LINK` lines: host, tab, path prefix) |
 | `--app-links <apk> check <url> <folder>` | Whether the link should open in the app: one of its VIEW + BROWSABLE + DEFAULT filters takes it and the site's `assetlinks.json` names the app (`VERDICT` `ok`, `no-filter`, `no` or `fail`, and `PACKAGE`); verdicts are kept in `<folder>`. Exits 0 ok, 4 no filter, 5 the site does not name the app, 6 the site could not be asked |
-| `--verify-apk <file>` | Print an app file's package and whether its signature verifies and Google signed it (`PACKAGE`, `VERIFIED`, `REASON`, `SCHEME`, `LINEAGE`, `GOOGLE` lines), its native code's ABIs, minSdkVersion, targetSdkVersion and version (`ABIS`, `MINSDK`, `TARGETSDK`, `VERSIONCODE`, `VERSIONNAME`) and the newest API level Win.apk presents (`SDK`), as the Google services setup asks |
+| `--verify-apk <file>` | Print an app file's package and whether its signature verifies and Google signed it (`PACKAGE`, `VERIFIED`, `REASON`, `SCHEME`, `LINEAGE`, `GOOGLE` lines), its native code's ABIs, minSdkVersion, targetSdkVersion and version (`ABIS`, `MINSDK`, `TARGETSDK`, `VERSIONCODE`, `VERSIONNAME`) and the API level Win.apk presents (`SDK`), as the Google services setup asks |
 
 Exit codes: 0 done, 2 wrong arguments, 3 when `--install-only` finds the app
 running, or the install is refused as Android refuses it (its reason in the log). `--gms` exits 0 done, 1 error (an `ERROR` line on standard output),

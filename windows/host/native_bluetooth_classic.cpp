@@ -301,6 +301,8 @@ jobjectArray JNICALL Classic_connectedAudio(JNIEnv* env, jclass) {
             GUID guids[32];
             DWORD count = 32;
             const DWORD rc = BluetoothEnumerateInstalledServices(nullptr, &info, &count, guids);
+            // ERROR_MORE_DATA leaves the number the device has in `count`: only the 32 given are in `guids`.
+            if (count > 32) count = 32;
             const int mask = (rc == ERROR_SUCCESS || rc == ERROR_MORE_DATA) ? audio_profiles(guids, count) : 0;
             if (mask) {
                 out.push_back(utf8(info.szName));

@@ -17,6 +17,7 @@
 //   (none)                kStarting   library          begin(): launch(), start_play()
 //   kStarting             kRunning    run's thread     attach(): the runtime started
 //   kStarting             kEnded      run's thread     ended(): it did not start, or was stopped before it did
+//   kStarting             kEnded      library          ended(): the run's thread could not be made
 //   kRunning              kReady      run's thread     ready(): the ready event
 //   kRunning, kReady      kEnded      run's thread     ended(): the process exited
 //   kEnded                (none)      library          finish(): kRunExited

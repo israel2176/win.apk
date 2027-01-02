@@ -204,19 +204,11 @@ public final class MediaCodec {
      *  whatever thread got there first. */
     private static boolean macapkCanDecode(String mime) {
         if (mime == null) return false;
-        if (MediaFormat.MIMETYPE_AUDIO_AAC.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_MPEG.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_OPUS.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_FLAC.equals(mime)
-         || MediaCodecInfo.MIMETYPE_AUDIO_ALAC.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_AC3.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_EAC3.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_AMR_NB.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_AMR_WB.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_G711_ALAW.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_G711_MLAW.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_RAW.equals(mime)
-         || MediaFormat.MIMETYPE_AUDIO_VORBIS.equals(mime)) return true;
+        // Win.apk: the audio decoders are the ones the host opens on this PC
+        // (HostMedia.nativeAudioDecoderMimes), not upstream's AudioToolbox
+        // set: a mime start() could not open gets createDecoderByType's
+        // IOException, as on a device without that decoder.
+        if (mime.startsWith("audio/")) return isAudioMimeSupported(mime);
         if (mime.startsWith("video/")) {
             // A stale runtime can make the native probe throw UnsatisfiedLinkError;
             // treating that as "cannot decode" is the honest answer and matches
@@ -284,6 +276,7 @@ public final class MediaCodec {
     // the honest "no codec" shape (dequeueOutputBuffer never yields a buffer).
     private long mDec = 0;
     private int  mFormatId = 0, mSampleRate = 0, mChannels = 0;
+    private int  mPcmEncoding = 2;   // ENCODING_PCM_16BIT: what the decoders give
     private byte[] mCsd0 = null;
     private boolean mStarted = false, mFormatReported = false;
     // MACAPK_MEDIA_PROBE (com.macapk.loader.MediaStats): playback-attempt
@@ -675,6 +668,9 @@ public final class MediaCodec {
         mInCap = resolveInputCapacity(format, mIsVideo);
         ByteBuffer csd = format.getByteBuffer("csd-0", null);
         if (csd != null) { mCsd0 = new byte[csd.remaining()]; csd.duplicate().get(mCsd0); }
+        // Win.apk: a raw PCM decoder passes its input through, as Android's
+        // does: the output's PCM encoding is the input format's.
+        mPcmEncoding = mFormatId == 12 ? format.getInteger(MediaFormat.KEY_PCM_ENCODING, 2) : 2;
         if (mFormatId == 13) {
             // Vorbis is not AudioConverter-backed (media_decode.mm dispatches
             // it to audio_vorbis_decode.mm's stb_vorbis wrapper instead -- see
@@ -789,6 +785,20 @@ public final class MediaCodec {
     // MediaCodecList/MediaCodecInfo are expected to read the SAME
     // NativeMedia methods rather than keep a second, hand-maintained list
     // that could drift from what this class actually opens a decoder for.
+    /** Win.apk: whether the host has an audio decoder for the mime on this PC.
+     *  The host's list is the one home of that answer: MediaCodecList's audio
+     *  decoders are filtered on it too, and the NDK's AMediaCodec reads it. */
+    static boolean isAudioMimeSupported(String mime) {
+        String[] mimes;
+        try {
+            mimes = com.macapk.loader.HostMedia.nativeAudioDecoderMimes();
+        } catch (LinkageError e) {
+            return false;   // no host natives (a plain JVM): no decoder
+        }
+        if (mimes == null) return false;
+        for (String m : mimes) if (m.equals(mime)) return true;
+        return false;
+    }
     private static boolean isVideoMimeSupported(String mime) {
         // libvpx: always present where it is built in (see isVp8()'s doc); a
         // host without it (Windows) lists them below only when it decodes them.
@@ -1702,7 +1712,7 @@ public final class MediaCodec {
         int sr = mDec != 0 ? com.macapk.loader.NativeMedia.nativeDecOutSampleRate(mDec) : mSampleRate;
         int ch = mDec != 0 ? com.macapk.loader.NativeMedia.nativeDecOutChannels(mDec) : mChannels;
         MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_RAW, sr, ch);
-        f.setInteger(MediaFormat.KEY_PCM_ENCODING, 2);  // ENCODING_PCM_16BIT
+        f.setInteger(MediaFormat.KEY_PCM_ENCODING, mPcmEncoding);
         return f;
     }
     public MediaFormat getInputFormat() { return new MediaFormat(); }

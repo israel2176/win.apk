@@ -45,6 +45,11 @@ public final class Message implements Parcelable {
     /*package*/ static final int FLAGS_TO_CLEAR_ON_COPY_FROM = FLAG_IN_USE;
     /*package*/ int flags;
 
+    /** AOSP's lock of the message pool (hidden; no pool here), which PooledLambdaImpl makes its own
+     *  pools with: without it no PooledLambda of AOSP's classes loads (ApplicationThread
+     *  .scheduleTrimMemory among them). */
+    public static final Object sPoolSync = new Object();
+
     public Message() {}
 
     public static Message obtain() { return new Message(); }

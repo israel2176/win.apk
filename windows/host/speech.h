@@ -31,8 +31,13 @@ struct Sound {
 // The voices installed; empty where Windows has none.
 std::vector<Voice> voices();
 
-// `text` spoken by voice `id` at `rate` and `pitch` (1 is the voice's own). False when Windows could not.
+// `text` spoken by voice `id` at `rate` and `pitch` (1 is the voice's own). False when Windows could not, or
+// stop() was called while it did.
 bool synthesize(const std::wstring& id, const std::wstring& text, double rate, double pitch, Sound* out);
+
+// Ends the synthesize under way on another thread, which answers false without waiting for Windows to render
+// the rest; nothing to one that starts later.
+void stop();
 
 // The 16-bit PCM of a WAV file, into `out`. False for any other format.
 bool parse_wav(const std::vector<uint8_t>& file, Sound* out);

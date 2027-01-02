@@ -6,7 +6,6 @@
 package com.macapk.loader;
 
 import android.app.Activity;
-import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Bundle;
 
@@ -14,12 +13,6 @@ import java.lang.reflect.Method;
 
 public final class ActivityHost {
     private static final String TAG = "Mac.apk.ActivityHost";
-
-
-    // ---- START RESOLUTION (v1.0.1652; docs/cross-app-launch-and-implicit-
-    // start-design_2026-09-26.md stages 2a/2b/2d/2e). Each is read ONCE (the JDK
-    // caches the environment at startup, so this is the value a per-call read
-    // returns) and "0" restores the exact pre-change start path.
 
     private static android.app.Application app;
     private static ClassLoader appCl;
@@ -966,174 +959,23 @@ public final class ActivityHost {
         }
     }
 
-    /**
-     * Stages 2a/2b/2e (START_RESOLVE): route one start through the ONE
-     * resolver. Returns the intent to launch in THIS app -- the caller's own
-     * object for an explicit start, or a COPY carrying the resolved component
-     * for an implicit one (the caller's intent is never mutated) -- or null
-     * when the start was performed on the host or dropped.
-     *
-     * Order, as ActivityStarter: resolution errors first. ActivityNotFoundException
-     * (START_ANF) leaves on the caller's thread with AOSP's message shapes.
-     *
-     * Two deliberate, stated divergences until the cross-app stages land
-     * (docs/cross-app-launch-and-implicit-start-design_2026-09-26.md):
-     *  - an EXPLICIT start of a component in ANOTHER package our PM reports as
-     *    installed (a Mac.apk registry app, a GMS stand-in) keeps the pre-change
-     *    path (performLaunch misses and logs). Throwing "not found" for an app
-     *    that IS installed would be a lie; stage 3a hands it to that app.
-     *  - an EXPLICIT start of an undeclared class in OUR package still launches
-     *    (Class.forName finds it). A device throws; our manifest view of a split
-     *    bundle's feature activities is not yet trusted enough to throw on it.
-     */
-    private static Intent macapkRouteStart(Intent intent) {
-        // Every start (ActivityStarter.java:688-691). Inert today:
-        // Bundle.hasFileDescriptors is a constant false.
-        if (intent.hasFileDescriptors()) {
-            throw new IllegalArgumentException("File descriptors passed in Intent");
-        }
-        final String own = app != null ? app.getPackageName() : null;
-        final ComponentName cn = intent.getComponent();
-        if (cn != null) {
-            final String pkg = cn.getPackageName();
-            // A caller may pin the exact Settings component returned by our
-            // resolver. It performs the same real host check as the implicit
-            // Keyguard intent, before cross-app resolution is considered.
-            if (DeviceCredentialHandler.isCredentialIntent(intent) && resolveImplicitToHost(intent)) return null;
-            if (own == null || own.equals(pkg)) return intent;
-            // The platform package installer, pinned by the caller (a store
-            // picks InstallStart out of queryIntentActivities and setClassName()s
-            // it): performed by the installer surface, as the implicit start is.
-            if (MacApkPackageManager.macapkIsInstallerPackage(pkg)
-                    && InstallIntentHandler.isInstallIntent(intent)
-                    && resolveImplicitToHost(intent)) {
-                return null;
-            }
-            // The camera app's capture activity, pinned from the row the PM
-            // lists (CameraCaptureHandler.resolveInfo).
-            if (CameraCaptureHandler.isCameraComponent(cn) && CameraCaptureHandler.isCaptureIntent(intent)
-                    && resolveImplicitToHost(intent)) {
-                return null;
-            }
-            // Stage 3a: a component of ANOTHER installed Mac.apk app is handed to
-            // that app (resolveForStart: not narrowed by package visibility).
-            if (macapkCrossAppStart(own, intent, null)) return null;
-            if (macapkPackageInstalled(pkg)) return intent;
-            throw macapkAnf(intent);
-        }
-        java.util.List<android.content.pm.ResolveInfo> rows = java.util.Collections.emptyList();
-        try {
-            android.content.pm.PackageManager pm = app != null ? app.getPackageManager() : null;
-            if (pm != null) {
-                // resolveForStart: registry rows are not narrowed by package
-                // visibility (MacApkPackageManager stage 4).
-                rows = MacApkPackageManager.macapkQueryForStart(pm, intent,
-                        android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
-            }
-        } catch (Throwable t) {
-            NativeLog.w(TAG, "start: resolver threw (" + t + ") -- host path only");
-        }
-        // A WEB intent not pinned to a package never resolves to the app's OWN
-        // deep-link row: Android 12+ opens an unverified web link in the browser
-        // (DomainVerificationManager; ComputerEngine
-        // filterCandidatesWithDomainPreferredActivitiesLPr), and we never
-        // perform Digital Asset Links verification. Without this, an app's own
-        // "open in browser" for its own site would route straight back into it,
-        // because the PM lists the app's row before the host browser row.
-        final boolean web = macapkIsWebIntent(intent) && intent.getPackage() == null;
-        final boolean exportedOnly = intent.getPackage() == null && macapkCallerTargetsU();
-        android.content.pm.ResolveInfo pick = null;
-        for (android.content.pm.ResolveInfo ri : rows) {
-            if (ri == null || ri.activityInfo == null) continue;
-            final boolean mine = own != null && own.equals(ri.activityInfo.packageName);
-            if (mine && web) continue;
-            if (exportedOnly && !ri.activityInfo.exported) continue;
-            pick = ri;
-            break;
-        }
-        if (pick == null) {
-            // The host still performs what the PM does not list (the package
-            // uninstaller's surface); only after that is the start unresolved.
-            if (resolveImplicitToHost(intent)) return null;
-            throw macapkAnf(intent);
-        }
-        if (own != null && own.equals(pick.activityInfo.packageName)) {
-            Intent copy = new Intent(intent);
-            copy.setComponent(new ComponentName(own, pick.activityInfo.name));
-            NativeLog.i(TAG, "startActivity implicit (action=" + intent.getAction()
-                    + ") -> own " + pick.activityInfo.name);
-            return copy;
-        }
-        // Mac.apk's GMS stand-in has no process of its own: its sign-in activity
-        // (a framework class) runs as an activity of the CALLING app's task, so
-        // the for-result round trip is the ordinary in-app one. On a device the
-        // component's package is com.google.android.gms; here it is the caller's
-        // (the activity reads its request from the intent, never from that).
-        if (own != null && com.macapk.gms.GoogleSignInBroker.isInProcessActivity(pick.activityInfo)) {
-            Intent copy = new Intent(intent);
-            copy.setComponent(new ComponentName(own, pick.activityInfo.name));
-            NativeLog.i(TAG, "startActivity implicit (action=" + intent.getAction()
-                    + ") -> in-process GMS " + pick.activityInfo.name);
-            return copy;
-        }
-        // Stage 3a: a row owned by ANOTHER installed Mac.apk app (the query was
-        // scoped to it with setPackage): hand the start to that app.
-        if (macapkCrossAppStart(own, intent, pick.activityInfo)) {
-            return null;
-        }
-        // A host or Settings row: perform it. A POLICY refusal (the recency
-        // grace window, MACAPK_EXTERNAL_URLS=0) is silent -- that is the
-        // background-activity-launch START_ABORTED answer, not "not found".
-        if (!resolveImplicitToHost(intent)) {
-            NativeLog.i(TAG, "startActivity implicit (action=" + intent.getAction()
-                    + ") resolved to " + pick.activityInfo.packageName
-                    + " but the host refused it (policy) -- aborted");
-        }
-        return null;
-    }
+    /** How long a start waits for a link's domain to be checked the first time it is asked about
+     *  (the sign-in window's wait, AppLinks); the check goes on, and serves the next start. */
+    private static final long APP_LINK_WAIT_MS = 5000;
 
-    /** Stage 3a: if `intent` targets a component of another INSTALLED Mac.apk
-     *  app, hand it to that app and return true. `resolved` is the resolver's
-     *  row for an implicit start, or null for an explicit component (looked up
-     *  resolveForStart-style). May throw ActivityNotFoundException (the bundle
-     *  is not really there) or SecurityException (not exported / permission). */
-    private static boolean macapkCrossAppStart(String own, Intent intent,
-                                               android.content.pm.ActivityInfo resolved) {
-        android.content.pm.PackageManager pm = app != null ? app.getPackageManager() : null;
-        if (!(pm instanceof MacApkPackageManager)) return false;
-        MacApkPackageManager mpm = (MacApkPackageManager) pm;
-        android.content.pm.ActivityInfo ai = resolved;
-        if (ai == null) ai = mpm.macapkRegistryActivityForStart(intent.getComponent());
-        if (ai == null || ai.packageName == null || ai.packageName.equals(own)) return false;
-        String[] bundle = mpm.macapkRegistryBundle(ai.packageName);
-        if (bundle == null) return false;
-        CrossAppLauncher.start(own, pm, intent, ai, bundle);
-        return true;
-    }
-
-    /** Instrumentation.checkStartActivityResult's two shapes (android14
-     *  :2232-2240). */
-    private static android.content.ActivityNotFoundException macapkAnf(Intent intent) {
-        if (intent.getComponent() != null) {
-            return new android.content.ActivityNotFoundException(
-                    "Unable to find explicit activity class "
-                    + intent.getComponent().toShortString()
-                    + "; have you declared this activity in your AndroidManifest.xml"
-                    + ", or does your intent not match its declared <intent-filter>?");
-        }
-        return new android.content.ActivityNotFoundException(
-                "No Activity found to handle " + intent);
-    }
-
-    /** Is `pkg` installed per OUR PackageManager (a registry app, a host /
-     *  Settings stand-in, a GMS answer)? */
-    private static boolean macapkPackageInstalled(String pkg) {
-        try {
-            android.content.pm.PackageManager pm = app != null ? app.getPackageManager() : null;
-            return pm != null && pm.getPackageInfo(pkg, 0) != null;
-        } catch (Throwable t) {
-            return false;
-        }
+    /** Whether Android leaves the app's own activity out of a start with `intent`, which the app made
+     *  and which names no package and no component: an http/https VIEW goes to the app's filter only
+     *  when the link's host is one of its verified App Links, and to the browser otherwise (Android
+     *  12+: ComputerEngine.filterCandidatesWithDomainPreferredActivitiesLPr over
+     *  DomainVerificationService's approval; a device always has a browser, as the host here). So an
+     *  app's "open in the browser" of a page of its own site, with a filter for that site that no
+     *  assetlinks.json backs, opens the browser and not the app again. Android also counts the
+     *  user's choice in Settings > Open by default, which Win.apk has no page for. The domain is
+     *  checked when first asked about and the verdict kept (AppLinks). */
+    public static boolean macapkWebLinkLeavesApp(Intent intent) {
+        if (intent == null || !macapkIsWebIntent(intent)) return false;
+        android.net.Uri d = intent.getData();
+        return !AppLinks.hostVerifiedLazily(d != null ? d.getHost() : null, APP_LINK_WAIT_MS);
     }
 
     /** AOSP Intent.isWebIntent: ACTION_VIEW with an http/https data URI. */
@@ -1148,29 +990,5 @@ public final class ActivityHost {
         android.net.Uri d = intent.getData();
         String s = d != null ? d.getScheme() : null;
         return "http".equalsIgnoreCase(s) || "https".equalsIgnoreCase(s);
-    }
-
-    /** Stage 2e's caller test: targetSdk KNOWN (a real 0 is known and below)
-     *  and at least UPSIDE_DOWN_CAKE (34). */
-    private static boolean macapkCallerTargetsU() {
-        try {
-            int t = app != null && app.getApplicationInfo() != null
-                    ? app.getApplicationInfo().targetSdkVersion : -1;
-            return com.macapk.loader.app.Apps.targetSdkKnown(t) && t >= 34;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    /** Stage 2d: the targetActivity of an <activity-alias>, or null. */
-    private static String macapkAliasTarget(ComponentName cn) {
-        try {
-            android.content.pm.PackageManager pm = app != null ? app.getPackageManager() : null;
-            android.content.pm.ActivityInfo ai = pm != null ? pm.getActivityInfo(cn, 0) : null;
-            String t = ai != null ? ai.targetActivity : null;
-            return (t != null && !t.isEmpty() && !t.equals(cn.getClassName())) ? t : null;
-        } catch (Throwable t) {
-            return null;
-        }
     }
 }

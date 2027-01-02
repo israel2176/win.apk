@@ -23,9 +23,12 @@
 // the owner side is: the launcher's `--gms` verbs (Settings > Google account and its
 // sign-in window), the token service (`--gms token-service`, GmsTokenService) and the
 // system broker (its account service gives the master token to Google's own Play
-// services as the account's password, as AccountManagerService does). Such a process
-// calls becomeOwner() first. Every other process -- every app's -- gets its tokens
-// from the token service over Binder (GmsTokens), and masterToken() refuses it.
+// services as the account's password, as AccountManagerService does). Which process
+// that is the host decides from how it was started (owner()), and tokens.dat is sealed
+// so that the host opens it in such a process only (DataProtection.unsealAccount): an
+// app's Java code cannot declare itself the owner. Every other process -- every app's --
+// gets its tokens from the token service over Binder (GmsTokens), and masterToken()
+// refuses it.
 //
 // MIGRATION. An older Win.apk kept the master token and the tokens in plain text in
 // gms_state.properties. The first owner process that reads it moves them into
@@ -34,9 +37,9 @@
 // token service to do that before it reads the file.
 //
 // WHAT THIS DOES NOT DO: every app runs with the Windows user's rights and its native
-// code is not confined, so code that sets out to can still read the user's DPAPI
-// secrets. This keeps the token out of every app's Java code paths and out of plain
-// files; isolating apps from each other needs a sandbox (future work).
+// code is not confined, so native code that sets out to can still read the user's DPAPI
+// secrets. This keeps the token out of every app's Java code, reflection included, and
+// out of plain files; isolating apps from each other needs a sandbox (future work).
 //
 // FORMAT: java.util.Properties. Flat, JDK-native, and its store()/load() pair
 // escapes '=' ':' and whitespace in BOTH keys and values -- which matters,
@@ -81,20 +84,20 @@ public final class GmsStore {
     // Who may read the secrets
     // ===================================================================
 
-    private static volatile boolean sOwner;
+    /** Whether this process holds the account (see the header): the launcher's `--gms`
+     *  verbs, the token service among them, and the system broker. The host decides it
+     *  from how the process was started (windows/host/data_protection.h) and nothing in
+     *  Java changes it, as no app's code makes itself Play services on a device; the
+     *  host opens tokens.dat for such a process only. Otherwise this process asks the
+     *  token service. */
+    public static boolean owner() { return com.macapk.loader.DataProtection.accountOwner(); }
 
-    /** This process holds the account (see the header): the launcher's `--gms` verbs,
-     *  the token service and the system broker. Called once, before any GmsStore use. */
-    public static void becomeOwner() { sOwner = true; }
-
-    /** Whether this process reads the secrets itself; otherwise it asks the token service. */
-    public static boolean owner() { return sOwner; }
-
-    /** GmsTokensTest plays both sides in one process. */
-    static void ownerForTest(boolean on) { sOwner = on; }
+    /** GmsTokensTest plays both sides in one process, on a plain JVM: with a host there
+     *  is nothing to set. */
+    static void ownerForTest(boolean on) { com.macapk.loader.DataProtection.setAccountOwnerForTest(on); }
 
     private static void requireOwner(String what) {
-        if (!sOwner) {
+        if (!owner()) {
             throw new SecurityException(what + ": only the account's owner holds the master token"
                     + " (an app asks the token service for a scoped token)");
         }
@@ -139,7 +142,7 @@ public final class GmsStore {
             if (sProps != null && f.lastModified() == sStampTime && f.length() == sStampSize) return sProps;
             // An app's process does not read a file that may still hold an older
             // Win.apk's plain master token: the owner moves it out first.
-            if (!sOwner && f.isFile() && !secretsFile().exists()) GmsTokens.migrate();
+            if (!owner() && f.isFile() && !secretsFile().exists()) GmsTokens.migrate();
             Properties p = new Properties();
             boolean clean = false;
             if (f.isFile()) {
@@ -158,7 +161,10 @@ public final class GmsStore {
             sReadClean = clean;
             sStampTime = f.lastModified();
             sStampSize = f.length();
-            if (sOwner && clean && (hasSecretKeys(p) || !secretsFile().exists())) migrate(p);
+            if (owner() && clean && (hasSecretKeys(p) || !secretsFile().exists())) migrate(p);
+            // An owner's first look at the account opens tokens.dat too: one an earlier
+            // Win.apk sealed is sealed again as the account's (secrets()).
+            else if (owner()) secrets();
             return p;
         }
     }
@@ -216,10 +222,12 @@ public final class GmsStore {
             File f = secretsFile();
             if (sSecrets != null && f.lastModified() == sSecStampTime && f.length() == sSecStampSize) return sSecrets;
             Properties p = new Properties();
+            boolean[] older = new boolean[1];
             sSecUnreadable = false;
             if (f.isFile()) {
                 try {
-                    byte[] plain = com.macapk.loader.DataProtection.unseal(Files.readAllBytes(f.toPath()));
+                    byte[] plain = com.macapk.loader.DataProtection.unsealAccount(Files.readAllBytes(f.toPath()),
+                            older);
                     p.load(new java.io.ByteArrayInputStream(plain));
                     java.util.Arrays.fill(plain, (byte) 0);
                 } catch (Throwable t) {
@@ -234,6 +242,9 @@ public final class GmsStore {
             sSecrets = p;
             sSecStampTime = f.lastModified();
             sSecStampSize = f.length();
+            // An earlier Win.apk sealed the file as any process's sealed file: written
+            // again now, it opens in the account's owner only.
+            if (older[0]) saveSecrets();
             return p;
         }
     }
@@ -249,7 +260,7 @@ public final class GmsStore {
                 java.io.ByteArrayOutputStream text = new java.io.ByteArrayOutputStream();
                 sSecrets.store(text, null);
                 byte[] plain = text.toByteArray();
-                byte[] sealed = com.macapk.loader.DataProtection.seal(plain);
+                byte[] sealed = com.macapk.loader.DataProtection.sealAccount(plain);
                 java.util.Arrays.fill(plain, (byte) 0);
                 File parent = f.getParentFile();
                 if (parent != null && !parent.isDirectory()) Files.createDirectories(parent.toPath());
@@ -593,7 +604,7 @@ public final class GmsStore {
      *  peekAuthToken comes from AccountManagerService's token table. */
     public static String authToken(String account, String scope) {
         if (account == null || scope == null) return null;
-        if (!sOwner) return GmsTokens.peek(account, scope);
+        if (!owner()) return GmsTokens.peek(account, scope);
         String base = P_TOKEN + account + "." + scope;
         String value = secret(base + ".value");
         if (value == null || value.isEmpty()) return null;
@@ -609,7 +620,7 @@ public final class GmsStore {
      *                       expiry rather than inventing one. */
     public static void putAuthToken(String account, String scope, String token, long expirySeconds) {
         if (account == null || scope == null || token == null) return;
-        if (!sOwner) { GmsTokens.put(account, scope, token, expirySeconds); return; }
+        if (!owner()) { GmsTokens.put(account, scope, token, expirySeconds); return; }
         String base = P_TOKEN + account + "." + scope;
         synchronized (LOCK) {
             Properties sec = secrets();
@@ -653,7 +664,7 @@ public final class GmsStore {
      *  a device. */
     public static void invalidateAuthToken(String account, String scope) {
         if (account == null || scope == null) return;
-        if (!sOwner) { GmsTokens.invalidate(account, scope); return; }
+        if (!owner()) { GmsTokens.invalidate(account, scope); return; }
         String base = P_TOKEN + account + "." + scope;
         synchronized (LOCK) {
             Properties sec = secrets();
@@ -669,7 +680,7 @@ public final class GmsStore {
      *  table the same way). */
     public static void invalidateAuthTokenValue(String token) {
         if (token == null) return;
-        if (!sOwner) { GmsTokens.invalidateValue(token); return; }
+        if (!owner()) { GmsTokens.invalidateValue(token); return; }
         synchronized (LOCK) {
             for (String name : accountNames()) {
                 for (String scope : scopesFor(name)) {

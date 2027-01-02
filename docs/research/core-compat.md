@@ -232,6 +232,16 @@ reading the class files. A class is a top-level class with its nested ones.
 | ... in Win.apk's own classes | 2,934 |
 | ... in AOSP's classes (`aosp-*.jar`) | 0 |
 
+That count was made once, by hand. It is a gate now:
+`windows/test/apicheck/run.sh` resolves every public and protected class,
+method and field of `android.jar` against the staged class path
+(`ApiSurface.java`; the JDK's and the patched classes first) and compares the
+result with `missing.txt`, a list that may only shrink: CI's "AOSP app layer" job
+fails on a member the list does not have. Seeded from CI's run of 2027-01-02, on
+the stage with the shipped `jre`: of 5,716 classes and 81,694 methods and fields
+of the SDK's API, 1,691 lines do not resolve (315 classes, 1,199 fields, 164
+methods, 13 superclasses); `windows/test/apicheck/README.md`.
+
 An app that names one of the 7,176 gets `NoSuchMethodError`,
 `NoSuchFieldError` or `NoClassDefFoundError`. Most absent classes are whole
 subsystems few apps use: `android.health.connect` 153, `android.net.ipsec.ike`
@@ -602,8 +612,10 @@ folder and `expected-stdout.txt`; no native library, smali, second DEX or
 build script of their own), 411 of them, and sends each the way an app's code
 goes: `javac`, `d8` to DEX, the converter, then `java` over the staged
 framework, standard output against ART's. On Linux, about 7 minutes on six
-cores. An informational CI job on pull requests, with `pass.txt` beside the
-script as the list a change must not shorten.
+cores. A CI job on pull requests and every night, with `pass.txt` beside the
+script as the list a change must not shorten: how many pass is informational,
+but a test of `pass.txt` that no longer passes fails the job and "CI result"
+(a timeout only warns).
 
 Run as the runtime runs an app's code (no bytecode verification, the serial
 collector, the argument ART's own runner gives every test), measured
@@ -618,7 +630,7 @@ that differ, looked at one by one:
 | An exception's type or text: `String.getChars` into a short array is `ArrayIndexOutOfBoundsException` on Android and `StringIndexOutOfBoundsException` on JDK 21; an array index message is `length=5; index=82` on Android | `020-string`, `667-out-of-bounds` |
 | A direct `ByteBuffer` has a backing array on Android and none on HotSpot | `070-nio-buffer` |
 | A method over the JVM's 64 KB limit that the converter cannot split (it becomes a stub that throws) | `083-compiler-regressions` |
-| The harness, not the runtime: the machine's locale; a test that opens its own DEX by `DEX_LOCATION` | `092-locale`, `086-null-super` |
+| The harness, not the runtime: the machine's locale (since 2027-01-02 `run.sh` has the JVM print in UTF-8, and it passes everywhere); a test that opens its own DEX by `DEX_LOCATION` | `092-locale`, `086-null-super` |
 
 None is a wrong translation of DEX code. What an app can meet of these: the
 direct buffer's array (`buffer.array()` on a direct buffer throws here), the
@@ -632,7 +644,7 @@ type depends on the way taken, constants that are zero and null at once, dead
 and odd catch blocks. They are the harder half for a converter. `run.sh`
 assembles them with Google's smali and merges them with `d8`, as ART's build
 does: **97 of 107 pass (90.7%)**, so 486 of 518 together
-(487 on CI's machine, where `092-locale` passes too). The 10 that differ:
+(487 with `092-locale`, which passed on CI's machine only and now on every one). The 10 that differ:
 
 | Why | Tests |
 |---|---|
@@ -663,11 +675,13 @@ script writes both lists. `run.py` runs the program as the shim's
 `posix_spawn` runs an app's child program (`--exec`, `host/exec_main.cpp`),
 one process per suite, marks a test that ends the process as CRASH and one
 that does not end as TIMEOUT, and runs the rest of its suite again; a test
-that fails runs once more in a process of its own, as on a device. Death
+that fails runs once more in a process of its own, as on a device, and one that
+passes only there is named in `alone.txt` and the summary. Death
 tests are left out: they need `fork`, which the shim does not have (#117).
-Two informational CI jobs on pull requests: the program built on Ubuntu, run
+Two CI jobs on pull requests and every night: the program built on Ubuntu, run
 on Windows; `pass.txt` beside the script is the list a change must not
-shorten. The tests are compiled with `-fno-builtin`, as AOSP compiles them:
+shorten, and a test of it that no longer passes fails the job and "CI result"
+(`TIMEOUT` and `NOTRUN` only warn). The tests are compiled with `-fno-builtin`, as AOSP compiles them:
 without it the compiler answers `creal`, `copysignl` or `aligned_alloc(...) ==
 nullptr` itself and the shim's function is never called.
 
@@ -734,7 +748,7 @@ themselves. By Bionic's suite:
 | `unistd` (twice likewise), `spawn` | 117 | `fork`, `exec`, `clone`, `posix_spawn`'s attributes (#117); `brk`; `pathconf`, `sysconf(_SC_ARG_MAX)` (since fixed) |
 | Files: `dirent`, `fcntl`, `sys_stat`, `glob`, `ftw`, `sys_xattr` | 69 | `O_TMPFILE`, `scandirat`, symbolic links, extended attributes |
 | `pthread` | 46 | stack and guard attributes, scheduling, robust and priority-inheritance mutexes, tests that read a thread's state from `/proc` |
-| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (since done, #391) |
+| `signal` | 34 | `sigqueue` (since added), `sigaltstack`, `sigsuspend`, real-time signals (since done, #391; `getrlimit(RLIMIT_SIGPENDING)` still answers unlimited, while the queue has the kernel's limit) |
 | `wchar`, `wctype`, `uchar` | 28 | wide streams, `wcwidth` and the character classes beyond Latin-1 (below) |
 | `time` | 26 | POSIX timers (since added, `timers.cpp`); `TZ`, zone names and `strftime`'s `%c`, `%s`, `%Z` (since Bionic's own, below; two are left: `fork`, a parent process's clock) |
 | `stdlib` | 22 | pseudo-terminals, `system`, `realpath` (below) |
@@ -775,6 +789,49 @@ made from IANA's release by `scripts/update_tzdata.sh`; guest code that reads th
 file itself, as Go and cctz do, finds it at `/apex/com.android.tzdata/etc/tz/tzdata`.
 `libm` stays the host's: six tests differ, each in the last digit.)
 
+### The NDK's other libraries
+
+`symbols.py` counted libc, libm and libdl, from Bionic's map files. An app's
+native code links against about two dozen more (liblog, libandroid, libEGL,
+libGLESv3, libvulkan, libmediandk, libaaudio, libicu...), and a name missing
+there was found only when an app imported it (#132, #133, #413).
+`symbols.py --ndk` counts those too. The names are the ones the NDK's own
+x86_64 stub libraries define at API 34 (r26d; `ndksymbols/build.sh` writes
+them as `<lib>.txt`), which is what an app can link against. Win.apk has no
+export table per library: every system library is one handle, answered by the
+shim and then the host's resolvers in turn (`host/guest_libs.cpp`,
+`resolve_system`), and only the runtime has them all. So an app asks: the
+probe APK `ndksymbols.apk` dlopens each library and dlsyms each name in
+`winapk-runtime`, and logs the ones it is not given (`NDKSYM` lines).
+`ndk_missing.txt` is the list a change must not lengthen: the Bionic tests' job
+fails when it would grow.
+
+What the count says and does not: a name counts when `dlsym` finds it under
+any system library's name, so it says the name is answered, not which library
+answers it nor that it behaves as Android's. libicu's share depends on the
+PC's `icu.dll`.
+
+CI's run of 2027-01-02: **2,472 of 2,763 (89.5%)**. All of `libGLESv2`, `libGLESv3`, `libOpenSLES`, `libbinder_ndk`, `libjnigraphics`, `libnativehelper`, `libneuralnetworks`;
+of the others:
+
+| Library | Symbols | In Win.apk |
+|---|---:|---:|
+| `libEGL` | 73 | 55 |
+| `libGLESv1_CM` | 278 | 221 |
+| `libOpenMAXAL` | 44 | 0 |
+| `libaaudio` | 67 | 56 |
+| `libamidi` | 14 | 0 |
+| `libandroid` | 323 | 256 |
+| `libcamera2ndk` | 69 | 57 |
+| `libicu` | 306 | 300 |
+| `liblog` | 18 | 6 |
+| `libmediandk` | 300 | 268 |
+| `libnativewindow` | 30 | 26 |
+| `libstdc++` | 13 | 12 |
+| `libsync` | 3 | 0 |
+| `libvulkan` | 233 | 231 |
+| `libz` | 93 | 85 |
+
 ## 9. CtsJniTestCases in Win.apk
 
 Google's own tests of JNI and of how an app's libraries load (AOSP 14's
@@ -792,7 +849,9 @@ in place of its instrumentation. `run.sh` runs it and compares each test with
 - A system library opened by any path that ended in its name, so
   `/system/lib64/libicuuc.so`, which no phone has since Android 10, opened,
   and a library an app ships under a system library's name was not loaded from
-  its own path.
+  its own path. (Since: once the app has loaded its own, a `DT_NEEDED` entry of
+  that name is the app's library too; the walk asks the loaded libraries first,
+  as `dlopen` does.)
 - `libnativehelper.so` (public since Android 12) was not found:
   `JNI_GetCreatedJavaVMs` and `AFileDescriptor_*`.
 
@@ -902,3 +961,77 @@ stencil masks that differ and a constant color blended with a constant alpha,
 which Direct3D has no way to do and ANGLE refuses with `GL_INVALID_OPERATION`
 (`fragment_ops`), and a depth range from far to near. Under Wine two-component
 byte attributes fail too, the two EGL cases left there among them.
+
+## 12. Where the issues came from (December 2026)
+
+152 issues (#43 to #515) were classified from the text of each issue, its
+comments and the pull request that fixed it, beside four read-only reports on
+the tree. Nothing was run for it. The classes overlap, the causes of #508 to
+#515 are hypotheses, and six issues have no known cause. About 30 of the 152
+are not runtime compatibility: 15 planning, test or app's-own-behaviour
+issues and 15 launcher or install issues, eight of them "ARM32 only".
+
+### The root causes, ranked
+
+| # | Class | Issues | Examples |
+|---|---|---:|---|
+| 1 | An own copy of an Android component behaves differently from the original | 39 | #119 RelativeLayout, #124 lifecycle, #393 manifest parser, #410 Settings defaults, #436 `sysconf` |
+| 2 | A missing API or symbol, often answered by a stub that returns 0 | 23 | #114 `__pwrite_chk`, #133 libmediandk, #224 `StructStat`, #374 `CompatChanges`, #444 `swprintf` |
+| 3 | Packers and protectors inspecting the process | 20 | #181, #182, #211, #359, #426, #432, #509; 12 of the newest 38 issues, at least 10 unfixed |
+| 4 | Linux semantics over Windows | 18 | #122 abstract sockets, #123 `/proc`, #198 `flock`, #375 `MSG_PEEK`, #472 host paths leaking |
+| 5 | HotSpot is not ART | 16 | #180 stack size, #196 `JNI_OnLoad` order, #310 catch resolution, #440 the 64 KB method limit |
+| 6 | Device identity and environment | 14 | #85 `HARDWARE`, #208 installer name, #496 API level |
+| 7 | arm64 ABI thunks | 9 | #334 `fenv_t`, #412 `va_list`, #323 `dlsym` past the wrapper |
+| 8 | Performance | 6 | two were correctness bugs (#114, #149) |
+
+They were closed by 57 point fixes, 16 added functions and 13 adoptions of
+AOSP or Bionic code; 39 are not fixed. Three apps took two to four pull
+requests each (#210, #211, #240).
+
+### What design prevents each
+
+- **Adopt the original** (classes 1, 2, 7). Each layer taken whole stopped
+  producing its class: views, resources and the app layer ended #118 to #130,
+  which had been patched one by one before. On the native side only tzcode is
+  Bionic's. Adoption would have prevented most of the 39 + 23 issues of
+  classes 1 and 2, less the missing host features (#246, #332).
+- **One home** (classes 4, 6, part of 3). System properties were in two
+  tables, `/proc` in five files, `/system` and `/apex` paths in eight, system
+  call numbers in two tables. About 12 issues trace to it (#85, #123, #345,
+  #411, #413, #431, #432, #444, #472, #496, #509, #74).
+- **Conformance gates** (classes 2, 5, 7). Every suite found unreported
+  defects on its first run: Bionic 1,426 of 2,723 passing, JNI 159 of 162,
+  ctesque 384 of 418, ART 486 of 518 (sections 7 to 10).
+- **An automatic backlog.** 102 sweep logs showed no stub hit while 483 libc
+  symbols were absent: the sweep stopped at the first screen, and a stub is
+  logged only when called.
+- **Not designed away**: hardware attestation (#359, #430), protectors that
+  patch ART's internals, `fork`, ARM32, Windows host features (#348, #373).
+
+### The moves, ranked, and their first steps
+
+"In the tree" was checked against this tree (January 2027); structural moves
+(4 to 11) start as an issue.
+
+| # | Move | First step | In the tree |
+|---|---|---|---|
+| 1 | The suites as non-shrinking base-versus-head gates | Remove `continue-on-error` from the Symbols step | Remains: the step is still informational. Only Bionic's and ART's `pass.txt` fail their jobs |
+| 2 | An unresolved strong symbol fails `dlopen`, as Bionic does | Log every stubbed import per library at load; report it in the smoke job | Done: the `stub-imports` lines, and the smoke report's backlog. Refusing the library remains |
+| 3 | API-surface and NDK-symbol gates | `android.jar` 34 against the staged jars with a `missing.txt` that cannot grow | Done (`test/apicheck/`, `symbols.py --ndk`): both lists are seeded, and CI fails when either would grow |
+| 4 | Finish #393: PackageManager's records only from AOSP's parser | Read `framework-res-34.apk`'s permissions through the parser | Remains (`BrokerPermissions.platform` reads it with `Manifest.parse`) |
+| 5 | Take the remaining drop-in classes, then `Intent`, `Bundle`, `Uri` | Rerun the classifier, extend `DATA_TAKE` for `android.util` | Remains |
+| 6 | Bionic or upstream source for kernel-free libc (libm, regex, printf/scanf, strtod) | msun as `third_party/libm`, built as tzcode is | Remains |
+| 7 | One raw system call table for x86_64 and arm64 | Both number lists in one file | Done: `include/winapk/linux_syscalls.h`, checked against the kernel's headers. Remains: calls neither answers (`getdents64`, `statx`, `clone`) |
+| 8 | One device manifest and one Android path door | Generate the native property defaults and `SystemProperties`' from one source | Done: `device_props.inc`, `gen_device_props.py --check`, two tests. Remains: the path door (`/proc`, `/system`, `/apex`) |
+| 9 | Bionic's linker semantics, tests first | `build.sh` compiles `bionic/tests/libs`; the dlfcn, dl and elftls suites as a pass list | Remains. One namespace rule was added on its own: a platform file that is no public library does not open by path |
+| 10 | arm64 in the suites; an ABI table from Bionic's headers | jnicts built for arm64 with a maximum-arity `Call*MethodV` case | Remains |
+| 11 | libcore's `dalvik.system` loaders, one libart stand-in, a protector corpus | `dlopen("libart.so")` answered the same for every app | Done otherwise than proposed: for every app `dlopen` of `libart.so` finds nothing by name and is refused by its path, as a device's namespace refuses it. Remains: which apps see the stand-in in the maps is still chosen by the protector's file name |
+| 12 | Detection past the first screen; reports that can be acted on | The screens crawl in the sweep with an aggregated backlog; the ARM32 refusal without "Report a problem", the Store filtered by ABI | Done: `sweep.py --screens` and `backlog.py`, in the sweep (by hand and its weekly night run) and, the backlog, in the smoke test's report. Remains: the ARM32 and Store parts |
+
+Moves 1 to 3 and 12 are small and measure the rest. Moves 4, 6, 7, 9, 10 and
+11 own disjoint files; 5 follows 4, and 8 is coordinated with 6. Left
+unranked for lack of evidence on cost: Android's multi-process model always
+on (#395, #420), and AOSP's `Handler`/`Looper`, SQLite and managers over AIDL.
+
+What the data does not show: no count per move is measured (they are
+attributions by reading), and whether the gates' run time fits CI is untested.

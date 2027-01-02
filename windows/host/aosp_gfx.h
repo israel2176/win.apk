@@ -36,8 +36,9 @@ struct AospGfxFiles {
 // The files, once aosp_gfx_prepare said yes; null before that or when it said no. runtime_main.cpp's
 // jvm_options puts the jar first on the class path and passes the rest as -D options.
 const AospGfxFiles* aosp_gfx_files();
-// The locale ICU starts in ("en-US"): the user's, as Windows has it.
-std::string aosp_gfx_locale();
+// The device's system languages, ranked ("he-IL,en-US"): WINAPK_LOCALES, else Windows' display language
+// (system_locales.h). The one list Java's default locale, LocaleList and ICU's default all come from.
+std::string system_locales();
 
 // The UI gate greps a base commit for this line to know whether that base runs AOSP's resources
 // and views by default (.github/workflows/ci.yml, "Find the base"): from this commit on there is

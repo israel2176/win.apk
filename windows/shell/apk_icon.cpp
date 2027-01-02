@@ -22,6 +22,10 @@ constexpr uint64_t kMaxXml = 1ull << 20;            // an icon's XML drawable
 constexpr uint64_t kMaxNestedInflate = 192ull << 20;  // a deflated base APK inside a bundle
 constexpr int kMaxSplits = 24;                      // density splits looked into
 constexpr int kMaxDepth = 8;                        // references followed
+constexpr size_t kMaxPath = 0xffff;                 // a resource's file path: a zip entry's name is no longer
+constexpr size_t kMaxXmlText = 16u << 20;           // the tags' and attributes' text one walk of an XML copies
+constexpr int kMaxWork = 4096;                      // one icon's resolving: a table lookup or a file read counts
+constexpr int kLookupWork = 64;                     // kLookupWork, a value looked at 1
 
 uint16_t u16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
 uint32_t u32(const uint8_t* p) {
@@ -62,7 +66,8 @@ public:
         return true;
     }
     uint32_t count() const { return count_; }
-    std::string get(uint32_t i) const {
+    // String i; empty when there is none, or when it is longer than `max`.
+    std::string get(uint32_t i, size_t max = SIZE_MAX) const {
         if (i >= count_) return {};
         const uint64_t at = static_cast<uint64_t>(strings_) + u32(offsets_ + 4ull * i);
         if (at >= size_) return {};
@@ -79,7 +84,9 @@ public:
                 return true;
             };
             size_t chars = 0, bytes = 0;
-            if (!len8(p, &chars) || !len8(p, &bytes) || bytes > static_cast<size_t>(end - p)) return {};
+            if (!len8(p, &chars) || !len8(p, &bytes) || bytes > static_cast<size_t>(end - p) ||
+                bytes > max)
+                return {};
             return std::string(reinterpret_cast<const char*>(p), bytes);
         }
         if (end - p < 2) return {};
@@ -90,7 +97,7 @@ public:
             n = ((n & 0x7fff) << 16) | u16(p);
             p += 2;
         }
-        if (n > static_cast<size_t>(end - p) / 2) return {};
+        if (n > static_cast<size_t>(end - p) / 2 || n > max) return {};
         std::string out;  // UTF-16 to UTF-8 (paths and package names are ASCII; the rest is kept whole)
         for (size_t i = 0; i < n; ++i) {
             uint32_t c = u16(p + 2 * i);
@@ -172,6 +179,14 @@ bool walk_xml(const std::vector<uint8_t>& xml,
     const uint8_t* ids = nullptr;
     size_t id_count = 0;
     int depth = 0;
+    // What the strings copied for the caller may come to: a file of a few hundred bytes can name one long
+    // string from every attribute of every tag, gigabytes of copies in Explorer's thumbnail process.
+    size_t text = 0;
+    const auto copy = [&](uint32_t index) {
+        std::string got = pool.get(index);
+        text += got.size();
+        return got;
+    };
     while (at + 8 <= end) {
         const uint16_t type = u16(d + at), header = u16(d + at + 2);
         const uint32_t size = u32(d + at + 4);
@@ -185,7 +200,8 @@ bool walk_xml(const std::vector<uint8_t>& xml,
         } else if (type == 0x0102) {  // a start tag: ResXMLTree_node, then ResXMLTree_attrExt
             if (header < 16 || size < header + 20u) return false;
             const uint8_t* ext = c + header;
-            const std::string tag = pool.get(u32(ext + 4));
+            const std::string tag = copy(u32(ext + 4));
+            if (text > kMaxXmlText) return false;  // tags with no attributes name long strings as well
             const uint16_t attr_start = u16(ext + 8), attr_size = u16(ext + 10), attr_count = u16(ext + 12);
             if (attr_size < 20 || header + attr_start + static_cast<uint64_t>(attr_size) * attr_count > size)
                 return false;
@@ -193,13 +209,14 @@ bool walk_xml(const std::vector<uint8_t>& xml,
             for (uint16_t i = 0; i < attr_count; ++i) {
                 const uint8_t* a = ext + attr_start + static_cast<size_t>(attr_size) * i;
                 const uint32_t name = u32(a + 4), raw = u32(a + 8);
-                attrs[i].name = pool.get(name);
+                attrs[i].name = copy(name);
                 if (ids != nullptr && name < id_count) attrs[i].id = u32(ids + 4ull * name);
-                if (raw != 0xffffffffu) attrs[i].raw = pool.get(raw);
+                if (raw != 0xffffffffu) attrs[i].raw = copy(raw);
                 attrs[i].value.type = a[15];
                 attrs[i].value.data = u32(a + 16);
                 if (attrs[i].value.type == kTypeString && attrs[i].raw.empty())
-                    attrs[i].raw = pool.get(attrs[i].value.data);
+                    attrs[i].raw = copy(attrs[i].value.data);
+                if (text > kMaxXmlText) return false;
             }
             if (!f(depth, tag, attrs)) return true;
             ++depth;
@@ -252,7 +269,8 @@ public:
         return strings_ok_ && !packages_.empty();
     }
 
-    std::string string(uint32_t i) const { return strings_.get(i); }
+    // A value's file path. A crafted table's string can be megabytes, and is asked for once per value.
+    std::string string(uint32_t i) const { return strings_.get(i, kMaxPath); }
 
     // Every value of resource id, skipping configurations a phone in English, by day, would not take
     // (another country or language, night mode, a television, car or watch).
@@ -399,14 +417,18 @@ public:
     }
 
 private:
-    bool file(const std::string& path, std::vector<uint8_t>* out, uint64_t max) const {
-        if (const Zip::Entry* e = base_.find(path)) return base_.read(*e, out, max);
+    bool file(const std::string& path, std::vector<uint8_t>* out, uint64_t max) {
+        const Zip::Entry* e = base_.find(path);
+        // A file that is read counts as a lookup; one the base APK lacks, looked for in the splits, less.
+        if (spent(e ? kLookupWork : kLookupWork / 4)) return false;
+        if (e) return base_.read(*e, out, max);
         return elsewhere_ && elsewhere_(path, out, max);
     }
 
     // The icon resource: its best picture, else its adaptive icon.
     bool resolve_icon(uint32_t id, ApkIcon* out) {
         for (int depth = 0; depth < kMaxDepth; ++depth) {
+            if (spent(kLookupWork)) return false;
             std::vector<Candidate> c = table_.lookup(id);
             if (c.empty()) return false;
             std::stable_sort(c.begin(), c.end(), [](const Candidate& a, const Candidate& b) {
@@ -418,16 +440,19 @@ private:
                 continue;
             }
             for (const Candidate& k : c) {
+                if (spent(1)) return false;
                 if (k.value.type != kTypeString) continue;
                 const std::string path = table_.string(k.value.data);
                 if (is_picture(path) && file(path, &out->icon.image, kMaxImage)) return true;
             }
             for (const Candidate& k : c) {
+                if (spent(1)) return false;
                 if (k.value.type != kTypeString) continue;
                 const std::string path = table_.string(k.value.data);
                 if (ends_with(path, ".xml") && adaptive(path, out)) return true;
             }
             for (const Candidate& k : c) {
+                if (spent(1)) return false;
                 if (k.value.type != kTypeString) continue;
                 const std::string path = table_.string(k.value.data);
                 if (ends_with(path, ".xml") && layer_from_xml(path, &out->icon, 0)) return true;
@@ -464,7 +489,7 @@ private:
 
     // A layer's value: a color, or a reference to a color or a picture.
     bool layer(const Value& v, Layer* out, int depth) {
-        if (depth > kMaxDepth) return false;
+        if (depth > kMaxDepth || spent(1)) return false;
         if (v.type >= kTypeFirstColor && v.type <= kTypeLastColor) {
             out->color = true;
             out->argb = color_of(v);
@@ -475,11 +500,13 @@ private:
             out->color = true;
             return true;
         }
+        if (spent(kLookupWork)) return false;
         std::vector<Candidate> c = table_.lookup(v.data);
         std::stable_sort(c.begin(), c.end(), [](const Candidate& a, const Candidate& b) {
             return density_rank(a.density) > density_rank(b.density);
         });
         for (const Candidate& k : c) {
+            if (spent(1)) return false;
             if (k.value.type == kTypeString) {
                 const std::string path = table_.string(k.value.data);
                 if (is_picture(path) && file(path, &out->image, kMaxImage)) return true;
@@ -494,7 +521,7 @@ private:
     // An XML drawable this code can show: <bitmap android:src>, <inset> with no inset of its own, and a
     // color resource's <selector> is not one. A <vector> is not drawn here.
     bool layer_from_xml(const std::string& path, Layer* out, int depth) {
-        if (depth > kMaxDepth) return false;
+        if (depth > kMaxDepth || spent(1)) return false;
         std::vector<uint8_t> xml;
         if (!file(path, &xml, kMaxXml)) return false;
         Value src;
@@ -512,9 +539,18 @@ private:
         return ok && layer(src, out, depth + 1);
     }
 
+    // Whether the icon's resolving has done all the work one icon may take (kMaxWork), `cost` more counted.
+    // Each value of a reference may itself be a reference with as many values, at every depth: a crafted
+    // table of a kilobyte is hours of looking without it. An app's real icon takes a few dozen.
+    bool spent(int cost) {
+        work_ += cost;
+        return work_ > kMaxWork;
+    }
+
     const Zip& base_;
     Elsewhere elsewhere_;
     ResTable table_;
+    int work_ = 0;
 };
 
 std::vector<uint8_t> inflate_raw(const Source& s, uint64_t off, uint64_t compressed, uint64_t size, bool* ok) {

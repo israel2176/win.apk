@@ -151,6 +151,15 @@ public final class RemoteProviders {
                     + Binder.getCallingUid() + a[1]);
         }
 
+        /** Whether `pkg` is the calling process's to name: the system, this process itself, or a package
+         *  of `uid`. */
+        private static boolean ownsPackage(int uid, String pkg) {
+            if (uid == android.os.Process.SYSTEM_UID
+                    || Binder.getCallingPid() == (int) ProcessHandle.current().pid()) return true;
+            String[] own = AppUids.packagesFor(uid);
+            return own != null && java.util.Arrays.asList(own).contains(pkg);
+        }
+
         @Override protected boolean onTransact(int code, Parcel d, Parcel r, int flags)
                 throws RemoteException {
             if (code < TX_QUERY || code > TX_BULK_INSERT) return super.onTransact(code, d, r, flags);
@@ -160,7 +169,19 @@ public final class RemoteProviders {
             // AttributionSource each IContentProvider call carries: its package, with the
             // uid the transport saw. getCallingPackage() answers it (Play services'
             // module provider decides by it which app is asking).
-            AttributionSource caller = new AttributionSource(Binder.getCallingUid(), d.readString(), null);
+            // The package is the caller's word; the uid is the broker's for the calling process. A package
+            // that is not one of that uid's is refused, as AOSP's Transport refuses it
+            // (AttributionSource.enforceCallingUid, AppOpsManager.checkPackage): a provider that decides by
+            // getCallingPackage() is not told another app's name. A caller nobody vouches for (uid 9999) has no
+            // package, so any it names is refused. Checked where apps have uids of their own.
+            int uid = Binder.getCallingUid();
+            String claimed = d.readString();
+            if (claimed != null && AppUids.enabled() && !ownsPackage(uid, claimed)) {
+                r.writeException(new SecurityException(
+                        "Calling package " + claimed + " does not belong to uid " + uid));
+                return true;
+            }
+            AttributionSource caller = new AttributionSource(uid, claimed, null);
             AttributionSource original = p.macapkSetCallingAttributionSource(caller);
             try {
                 return serve(code, uri, d, r);

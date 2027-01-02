@@ -2,12 +2,13 @@
 //
 //   apk_icon_test                    the built-in cases: a small APK made here (binary manifest, resource
 //                                    table with a density per configuration, an alias, an adaptive icon), a
-//                                    bundle around it, and damaged copies
+//                                    bundle around it, damaged copies, and files made to cost hours
 //   apk_icon_test <file>...          also each file: its package and what icon was found (OK or NONE)
 //
 // No Windows call: g++ -std=c++17 -I windows/shell windows/test/apk_icon_test.cpp windows/shell/apk_icon.cpp -lz
 #include "apk_icon.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -39,12 +40,22 @@ void set32(Bytes& b, size_t at, uint32_t v) {
     for (int i = 0; i < 4; ++i) b[at + i] = static_cast<uint8_t>(v >> (8 * i));
 }
 
-// A UTF-8 ResStringPool.
+// A ResStringPool: UTF-8, or UTF-16, whose strings may be megabytes long, when one is longer than a UTF-8
+// length's one byte says.
 Bytes pool(const std::vector<std::string>& strings) {
     Bytes data;
     std::vector<uint32_t> offsets;
+    bool wide = false;
+    for (const std::string& s : strings) wide = wide || s.size() > 0x7f;
     for (const std::string& s : strings) {
         offsets.push_back(static_cast<uint32_t>(data.size()));
+        if (wide) {
+            put16(data, static_cast<uint16_t>(0x8000 | (s.size() >> 16)));
+            put16(data, static_cast<uint16_t>(s.size()));
+            for (char ch : s) put16(data, static_cast<uint8_t>(ch));
+            put16(data, 0);
+            continue;
+        }
         data.push_back(static_cast<uint8_t>(s.size()));
         data.push_back(static_cast<uint8_t>(s.size()));
         data.insert(data.end(), s.begin(), s.end());
@@ -57,7 +68,7 @@ Bytes pool(const std::vector<std::string>& strings) {
     put32(b, 0);
     put32(b, static_cast<uint32_t>(strings.size()));
     put32(b, 0);
-    put32(b, 0x100);
+    put32(b, wide ? 0 : 0x100);
     put32(b, static_cast<uint32_t>(28 + 4 * strings.size()));
     put32(b, 0);
     for (uint32_t o : offsets) put32(b, o);
@@ -341,6 +352,61 @@ void built_in() {
         winapk::shell::find_icon(MemorySource(b), &icon);  // must return, whatever it finds
     }
     check(true, "3000 corrupted copies parsed without a crash");
+
+    // Files made to cost: a reference whose every value is a reference again, and a manifest whose attributes
+    // all name one long string. Each is answered at once, with no icon.
+    {
+        // drawable/0 has 40 values, each @drawable/0; the adaptive icon's background is @drawable/0. Followed
+        // value by value to the depth references go, that is 40^8 lookups.
+        std::vector<TypeChunk> loop = {{1, 0xfffe, {{0x03, 0}}}, {3, 0, {{0x1d, 0x00336699}}}};
+        for (int i = 0; i < 40; ++i) loop.push_back({2, static_cast<uint16_t>(160 + i), {{0x01, 0x7f020000}}});
+        const Bytes self = xml({"drawable", "adaptive-icon", "background", "foreground"}, {0x01010199},
+                               Tag{1, {}, {Tag{2, {{0, 0x01, 0x7f020000}}, {}}, Tag{3, {{0, 0x01, 0x7f030000}}, {}}}});
+        const auto start = std::chrono::steady_clock::now();
+        ok = winapk::shell::find_icon(MemorySource(zip({{"AndroidManifest.xml", manifest(0x7f010000)},
+                                                         {"resources.arsc", table({"res/a.xml"}, loop)},
+                                                         {"res/a.xml", self}})),
+                                      &icon);
+        const auto took = std::chrono::steady_clock::now() - start;
+        check(!ok && took < std::chrono::seconds(5), "a reference that fans out into itself: no icon, at once");
+    }
+    {
+        // Three tags of 60000 attributes, each attribute's name and text a 120-character string: 43 MB of
+        // copies from a manifest of 4 MB, before <application> is reached.
+        Tag heavy{5, std::vector<Attr>(60000, Attr{5, 0x03, 5, 5}), {}};
+        Tag app{2, {{0, 0x01, 0x7f010000}}, {}};
+        Tag root{1, {{3, 0x03, 4, 4}}, {heavy, heavy, heavy, app}};
+        const Bytes m = xml({"icon", "manifest", "application", "package", "com.example.icons", std::string(120, 'x')},
+                            {0x01010002}, root);
+        ok = winapk::shell::find_icon(MemorySource(zip({{"AndroidManifest.xml", m},
+                                                         {"resources.arsc", arsc},
+                                                         {values[1], picture("xxhdpi")}})),
+                                      &icon);
+        check(!ok, "a manifest that copies more text than a walk may: no icon");
+    }
+    {
+        // 60000 tags with no attribute, each named by one string of a million characters, before <application>;
+        // and an icon of 4000 configurations whose path is such a string. Gigabytes of copies, each.
+        const std::string huge(1000000, 'x');
+        Tag root{1, {{3, 0x03, 4, 4}}, std::vector<Tag>(60000, Tag{5, {}, {}})};
+        root.children.push_back(Tag{2, {{0, 0x01, 0x7f010000}}, {}});
+        const Bytes m = xml({"icon", "manifest", "application", "package", "com.example.icons", huge}, {0x01010002},
+                            root);
+        auto start = std::chrono::steady_clock::now();
+        ok = winapk::shell::find_icon(MemorySource(zip({{"AndroidManifest.xml", m},
+                                                         {"resources.arsc", arsc},
+                                                         {values[1], picture("xxhdpi")}})),
+                                      &icon);
+        check(!ok && std::chrono::steady_clock::now() - start < std::chrono::seconds(5),
+              "tags named by a string of a million characters: no icon, at once");
+        const std::vector<TypeChunk> paths(4000, TypeChunk{1, 160, {{0x03, 0}}});
+        start = std::chrono::steady_clock::now();
+        ok = winapk::shell::find_icon(MemorySource(zip({{"AndroidManifest.xml", manifest(0x7f010000)},
+                                                         {"resources.arsc", table({huge}, paths)}})),
+                                      &icon);
+        check(!ok && std::chrono::steady_clock::now() - start < std::chrono::seconds(5),
+              "paths of a million characters: no icon, at once");
+    }
 }
 
 }  // namespace

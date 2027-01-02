@@ -6,13 +6,16 @@
 //   4xx / 5xx {"error"}                       nothing was opened
 //
 // The address is in a public program, so anyone can post here. Therefore: the sender chooses no part of the issue's
-// structure; every text they send is in a code block, where it makes no link, picture or mention; and a sender and a
-// day have a limit. The sender's address is kept only as a keyed hash, for that day's count, and never in the issue.
+// structure; every text they send is in a code block, where it makes no link, picture or mention, and the title,
+// which has none, has the characters that make them replaced; and a sender, an hour and a day have a limit. The
+// sender's address (an IPv6 address's network) is kept only as a keyed hash, for that day's count, and never in the
+// issue.
 
-const MAX_REQUEST = 100_000;
+const MAX_REQUEST = 100_000; // bytes
 const FIELDS = { app: 100, package: 200, appVersion: 60, winapk: 40, windows: 100, graphics: 150, what: 2000, log: 40_000 };
 const PER_SENDER = 5; // a day
 const PER_DAY = 100; // from everyone
+const PER_HOUR = 20; // from everyone: one burst does not use the day up
 const REMEMBER_DAYS = 60; // which issue a failure has
 
 export default {
@@ -25,13 +28,18 @@ export default {
       return reply(415, { error: "JSON only" });
     if (!env.GITHUB_APP_ID || !env.GITHUB_APP_KEY) return reply(503, { error: "not set up" });
     if (Number(request.headers.get("content-length") || 0) > MAX_REQUEST) return reply(413, { error: "too long" });
-    const text = await request.text();
-    if (text.length > MAX_REQUEST) return reply(413, { error: "too long" });
+    const text = await bodyText(request, MAX_REQUEST);
+    if (text === null) return reply(413, { error: "too long" });
     const report = parseReport(text);
     if (!report) return reply(400, { error: "not a report" });
 
-    const sender = await keyedHash(env.GITHUB_APP_KEY, request.headers.get("cf-connecting-ip") || "");
-    if (!(await limits(env, { op: "take", sender })).ok) return reply(429, { error: "too many reports today" });
+    const sender = await keyedHash(env.GITHUB_APP_KEY, senderOf(request.headers.get("cf-connecting-ip") || ""));
+    const taken = await limits(env, { op: "take", sender });
+    if (!taken.ok) {
+      return taken.retry
+        ? reply(429, { error: "too many reports this hour" }, { "retry-after": String(taken.retry) })
+        : reply(429, { error: "too many reports today" });
+    }
     try {
       return await openIssue(env, report);
     } catch (e) {
@@ -41,8 +49,49 @@ export default {
   },
 };
 
-function reply(status, body) {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+function reply(status, body, headers = {}) {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+// Who a sender's limit counts: an IPv4 address, or the /64 of an IPv6 one, since a network that gives IPv6 gives each
+// customer at least that many addresses to choose from.
+export function senderOf(ip) {
+  const v4 = /^(?:::ffff:)?(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.split("%")[0].toLowerCase().split("::");
+  const groups = head ? head.split(":") : [];
+  if (tail !== undefined) {
+    const last = tail ? tail.split(":") : [];
+    groups.push(...Array(Math.max(0, 8 - groups.length - last.length)).fill("0"), ...last);
+  }
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
+// The request's text, or null once it is more than `max` bytes. Read piece by piece and given up at the limit: a
+// request need not say its length, or say it truly, and its whole body is not held to find out.
+async function bodyText(request, max) {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const pieces = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    pieces.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const piece of pieces) {
+    all.set(piece, at);
+    at += piece.byteLength;
+  }
+  return new TextDecoder().decode(all);
 }
 
 // The report's fields, cleaned and cut to their lengths; null when it is none.
@@ -87,6 +136,21 @@ export function failure(log) {
   return line.replace(/0x[0-9a-f]+|[0-9a-f]{8,}|\d+/gi, "#").trim();
 }
 
+// A title's text with nothing GitHub, or a mail or chat program that shows the title, makes more than text of: no
+// mention, issue reference, link, picture, code or HTML. The look-alike characters keep it readable.
+export function plainTitle(text) {
+  return text
+    .replace(/@/g, "\uff20")
+    .replace(/#(?=\d)/g, "\uff03")
+    .replace(/`/g, "'")
+    .replace(/\[/g, "(")
+    .replace(/\]/g, ")")
+    .replace(/</g, "\u2039")
+    .replace(/>/g, "\u203a")
+    .replace(/:\/\//g, ": //")
+    .replace(/\bwww\./gi, "www ");
+}
+
 // The issue, with the headings of .github/ISSUE_TEMPLATE/app_problem.yml.
 export function issueOf(r, sameAs) {
   const app = r.app + (r.appVersion ? ` ${r.appVersion}` : "");
@@ -102,18 +166,26 @@ export function issueOf(r, sameAs) {
   body += `### Error lines from the log\n\n${r.log ? fenced(r.log) : "_No response_"}\n\n`;
   if (sameAs) body += `The same failure as #${sameAs}, which is closed.\n\n`;
   body += "---\n_Sent from Win.apk by someone who may have no GitHub account: they do not see replies here._";
-  return { title: `${app}: ${summary}`, body, labels: ["app"] };
+  return { title: plainTitle(`${app}: ${summary}`), body, labels: ["app"] };
 }
 
 async function openIssue(env, r) {
   const failed = failure(r.log);
   const key = failed && (await sha256(JSON.stringify([r.package || r.app, r.appVersion, r.winapk, failed])));
-  const known = key ? (await limits(env, { op: "find", key })).number : 0;
+  let known = key ? (await limits(env, { op: "find", key })).number : 0;
   const token = await installationToken(env);
   const issues = `/repos/${env.GITHUB_REPO}/issues`;
   if (known) {
-    const old = await github(token, "GET", `${issues}/${known}`);
-    if (old.state === "open") {
+    // An issue that was deleted (410) or moved to another repository (404, or that repository's issue where this
+    // token may read it) is no longer this failure's: the report opens a new one, which is remembered in its place.
+    const old = await github(token, "GET", `${issues}/${known}`).catch((e) => {
+      if (e.status !== 404 && e.status !== 410) throw e;
+      return null;
+    });
+    const here = `/repos/${env.GITHUB_REPO}`.toLowerCase();
+    if (!old || (old.repository_url && !old.repository_url.toLowerCase().endsWith(here))) {
+      known = 0;
+    } else if (old.state === "open") {
       if (r.what) {
         await github(token, "POST", `${issues}/${known}/comments`, {
           body: `The same failure was reported again from Win.apk:\n\n${fenced(r.what)}`,
@@ -140,7 +212,11 @@ async function github(token, method, path, body) {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) throw new Error(`GitHub ${method} ${path}: ${res.status} ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    const error = new Error(`GitHub ${method} ${path}: ${res.status} ${(await res.text()).slice(0, 300)}`);
+    error.status = res.status;
+    throw error;
+  }
   return res.json();
 }
 
@@ -202,6 +278,7 @@ export class Limits {
   constructor(ctx) {
     this.sql = ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS sent (day INTEGER, sender TEXT, n INTEGER, PRIMARY KEY (day, sender))");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS hours (hour INTEGER PRIMARY KEY, n INTEGER)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS failures (key TEXT PRIMARY KEY, number INTEGER, day INTEGER)");
   }
 
@@ -209,15 +286,18 @@ export class Limits {
     const { op, sender, key, number } = await request.json();
     const day = Math.floor(Date.now() / 86_400_000);
     if (op === "take") {
+      const hour = Math.floor(Date.now() / 3_600_000);
       this.sql.exec("DELETE FROM sent WHERE day < ?", day);
+      this.sql.exec("DELETE FROM hours WHERE hour < ?", hour);
       const all = this.sql.exec("SELECT COALESCE(SUM(n), 0) AS n FROM sent WHERE day = ?", day).toArray()[0].n;
       const own = this.sql.exec("SELECT n FROM sent WHERE day = ? AND sender = ?", day, sender).toArray()[0]?.n ?? 0;
-      const ok = all < PER_DAY && own < PER_SENDER;
-      if (ok) {
-        this.sql.exec(
-          "INSERT INTO sent VALUES (?, ?, 1) ON CONFLICT (day, sender) DO UPDATE SET n = n + 1", day, sender);
-      }
-      return Response.json({ ok });
+      if (all >= PER_DAY || own >= PER_SENDER) return Response.json({ ok: false });
+      const now = this.sql.exec("SELECT n FROM hours WHERE hour = ?", hour).toArray()[0]?.n ?? 0;
+      // The seconds until the next hour, when a report is taken again.
+      if (now >= PER_HOUR) return Response.json({ ok: false, retry: (hour + 1) * 3600 - Math.floor(Date.now() / 1000) });
+      this.sql.exec("INSERT INTO sent VALUES (?, ?, 1) ON CONFLICT (day, sender) DO UPDATE SET n = n + 1", day, sender);
+      this.sql.exec("INSERT INTO hours VALUES (?, 1) ON CONFLICT (hour) DO UPDATE SET n = n + 1", hour);
+      return Response.json({ ok: true });
     }
     if (op === "find") {
       this.sql.exec("DELETE FROM failures WHERE day < ?", day - REMEMBER_DAYS);

@@ -6,6 +6,7 @@
 // top half and blue in the bottom (so a flipped or mis-converted picture
 // fails), with a 440 Hz mono AAC tone; made with ffmpeg's color, drawbox and
 // sine sources. Checks: the YUV conversion on known values, in every rotation;
+// the list of audio decoders names the ones that open;
 // the source reader decodes the file to the right pictures and sound and
 // seeks; the elementary-stream decoder (MediaCodec's) decodes the file's
 // access units; the player paces pictures against the sound, seeks, loops and
@@ -75,25 +76,34 @@ void test_conversion() {
     const uint8_t y[2][4] = {{235, 16, 81, 41}, {235, 16, 81, 41}};
     const uint8_t uv[4] = {128, 128, 128, 128};
     uint32_t out[8];
-    vd::yuv420_to_argb(&y[0][0], 4, uv, 4, 4, 2, false, false, false, 0, out);
+    const int k601 = vd::ColorAspects::kBt601Ntsc;
+    vd::yuv420_to_argb(&y[0][0], 4, uv, 4, 4, 2, false, k601, false, 0, out);
     check("601 white", near_color(out[0], 255, 255, 255, 4), hex(out[0]));
     check("601 black", near_color(out[1], 0, 0, 0, 4), hex(out[1]));
     // Red (81,90,240) and blue (41,240,110) proper, one pixel each.
     const uint8_t yr[1] = {81}, uvr[2] = {90, 240};
-    vd::yuv420_to_argb(yr, 1, uvr, 2, 1, 1, false, false, false, 0, out);
+    vd::yuv420_to_argb(yr, 1, uvr, 2, 1, 1, false, k601, false, 0, out);
     check("601 red", near_color(out[0], 255, 0, 0, 6), hex(out[0]));
     const uint8_t yb[1] = {41}, uvb[2] = {240, 110};
-    vd::yuv420_to_argb(yb, 1, uvb, 2, 1, 1, false, false, false, 0, out);
+    vd::yuv420_to_argb(yb, 1, uvb, 2, 1, 1, false, k601, false, 0, out);
     check("601 blue", near_color(out[0], 0, 0, 255, 6), hex(out[0]));
     // BT.709 white and full-range black, and a P010 white (235 << 8 in 16 bits).
     const uint8_t y709[1] = {235}, uvn[2] = {128, 128};
-    vd::yuv420_to_argb(y709, 1, uvn, 2, 1, 1, false, true, false, 0, out);
+    vd::yuv420_to_argb(y709, 1, uvn, 2, 1, 1, false, vd::ColorAspects::kBt709, false, 0, out);
     check("709 white", near_color(out[0], 255, 255, 255, 4), hex(out[0]));
+    // BT.2020's red (74, 97, 240), which BT.601's matrix would not give back.
+    const uint8_t y2020[1] = {74}, uv2020[2] = {97, 240};
+    vd::yuv420_to_argb(y2020, 1, uv2020, 2, 1, 1, false, vd::ColorAspects::kBt2020, false, 0, out);
+    check("2020 red", near_color(out[0], 255, 0, 0, 5), hex(out[0]));
+    // The same in P010, as an HDR stream's pictures are.
+    const uint8_t y2020p[2] = {0x00, 74}, uv2020p[4] = {0x00, 97, 0x00, 240};
+    vd::yuv420_to_argb(y2020p, 2, uv2020p, 4, 1, 1, true, vd::ColorAspects::kBt2020, false, 0, out);
+    check("2020 red, P010", near_color(out[0], 255, 0, 0, 5), hex(out[0]));
     const uint8_t yfull[1] = {0};
-    vd::yuv420_to_argb(yfull, 1, uvn, 2, 1, 1, false, false, true, 0, out);
+    vd::yuv420_to_argb(yfull, 1, uvn, 2, 1, 1, false, k601, true, 0, out);
     check("full-range black", near_color(out[0], 0, 0, 0, 2), hex(out[0]));
     const uint8_t y16[2] = {0x00, 0xeb}, uv16[4] = {0x00, 0x80, 0x00, 0x80};
-    vd::yuv420_to_argb(y16, 2, uv16, 4, 1, 1, true, false, false, 0, out);
+    vd::yuv420_to_argb(y16, 2, uv16, 4, 1, 1, true, k601, false, 0, out);
     check("P010 white", near_color(out[0], 255, 255, 255, 4), hex(out[0]));
 
     // Rotation: a 2x2 picture of distinct greys (16, 81, 145, 235 in reading
@@ -101,14 +111,14 @@ void test_conversion() {
     const uint8_t yg[2][2] = {{16, 81}, {145, 235}};
     const uint8_t uvg[2] = {128, 128};
     auto grey = [](uint32_t px) { return static_cast<int>(px & 0xff); };
-    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, false, false, 90, out);
+    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, k601, false, 90, out);
     auto about = [&](uint32_t px, int v) { return std::abs(grey(px) - v) <= 6; };
     check("rotate 90", about(out[0], 150) && about(out[1], 0) && about(out[2], 255) && about(out[3], 76),
           hex(out[0]) + " " + hex(out[1]) + " " + hex(out[2]) + " " + hex(out[3]));
-    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, false, false, 180, out);
+    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, k601, false, 180, out);
     check("rotate 180", about(out[0], 255) && about(out[1], 150) && about(out[2], 76) && about(out[3], 0),
           hex(out[0]) + " " + hex(out[1]) + " " + hex(out[2]) + " " + hex(out[3]));
-    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, false, false, 270, out);
+    vd::yuv420_to_argb(&yg[0][0], 2, uvg, 2, 2, 2, false, k601, false, 270, out);
     check("rotate 270", about(out[0], 76) && about(out[1], 255) && about(out[2], 0) && about(out[3], 150),
           hex(out[0]) + " " + hex(out[1]) + " " + hex(out[2]) + " " + hex(out[3]));
 }
@@ -726,6 +736,38 @@ void test_encoders(const std::wstring& out_path) {
 
 }  // namespace
 
+// The list MediaCodecList and createDecoderByType answer from names what AudioDecoder opens.
+void test_audio_decoders() {
+    const std::vector<std::string>& mimes = vd::supported_audio_mimes();
+    bool numbered = !mimes.empty();
+    for (const std::string& m : mimes) numbered = numbered && vd::audio_format_of(m) != 0;
+    check("every listed audio decoder has its format number", numbered);
+    check("Opus, built in, is listed", vd::audio_format_of("audio/opus") == 3);
+    check("a mime with no decoder is not listed",
+          vd::audio_format_of("audio/ac3") == 0 && vd::audio_format_of("audio/x-unknown") == 0);
+    // MP3 needs no codec data: it is listed exactly when its decoder opens.
+    check("audio/mpeg is listed when its decoder opens",
+          (vd::audio_format_of("audio/mpeg") == 2) == (vd::AudioDecoder::open(2, 44100, 2, {}) != nullptr));
+    // The decoders with no library behind them (soft_audio.h; test/soft_audio_test.cpp has the rest).
+    check("G.711, raw PCM and Vorbis are listed",
+          vd::audio_format_of("audio/g711-alaw") == 10 && vd::audio_format_of("audio/g711-mlaw") == 11 &&
+              vd::audio_format_of("audio/raw") == 12 && vd::audio_format_of("audio/vorbis") == 13);
+    const uint8_t companded[] = {0xd5, 0x55, 0xaa};
+    auto alaw = vd::AudioDecoder::open(10, 8000, 1, {});
+    std::vector<int16_t> expanded;
+    if (alaw) expanded = alaw->decode(companded, sizeof(companded), false);
+    check("G.711 A-law decodes a sample per byte, at the format's rate",
+          alaw && alaw->sample_rate() == 8000 && alaw->channels() == 1 &&
+              expanded == std::vector<int16_t>({8, -8, 32256}));
+    const int16_t samples[] = {1, -2, 30000, -30000};
+    auto raw = vd::AudioDecoder::open(12, 44100, 2, {});
+    check("raw PCM passes through",
+          raw && raw->channels() == 2 &&
+              raw->decode(reinterpret_cast<const uint8_t*>(samples), sizeof(samples), false) ==
+                  std::vector<int16_t>(samples, samples + 4));
+    check("Vorbis without its headers does not open", !vd::AudioDecoder::open(13, 44100, 2, {}));
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: winapk-video-test <dir with color.mp4>\n");
@@ -742,6 +784,8 @@ int main(int argc, char** argv) {
     if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) {
         std::printf("  [SKIP] source, decoder, player, demuxer and encoders (Wine)\n");
     } else {
+        std::printf("Audio decoders\n");
+        test_audio_decoders();
         std::printf("Graphics card\n");
         test_gpu_reader();
         std::printf("Source reader\n");

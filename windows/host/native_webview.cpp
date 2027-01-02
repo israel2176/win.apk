@@ -266,7 +266,7 @@ struct View {
     std::vector<std::wstring> refused;
     // Top-level navigations to ask the app about when their document request goes out (NavigationStarting cannot
     // wait without holding the WebView2 thread; the request's deferral can): the URL, with whether it is a
-    // redirect and came from the user. Cleared when the navigation completes.
+    // redirect and came from the user. A navigation's are dropped when it completes.
     struct Ask {
         bool redirect = false, gesture = false;
         UINT64 nav = 0;  // WebView2's navigation id
@@ -1016,11 +1016,17 @@ void hook(View* v) {
                 const std::wstring url = current_url(v);
                 UINT64 nav = 0;
                 a->get_NavigationId(&nav);
-                if (v->taken_navs.erase(nav)) {
-                    v->ask_on_request.clear();
-                    return S_OK;  // the app took it: nothing to report, the page stays as it was
+                // This navigation's asks only: one whose document request never went out is not asked later,
+                // and the navigation that cancelled this one (a link clicked while the page loaded) started
+                // before this completion arrives, with its own ask waiting for its request.
+                for (auto q = v->ask_on_request.begin(); q != v->ask_on_request.end();) {
+                    if (q->second.nav == nav) {
+                        q = v->ask_on_request.erase(q);
+                    } else {
+                        ++q;
+                    }
                 }
-                v->ask_on_request.clear();  // a navigation whose document request never went out is not asked later
+                if (v->taken_navs.erase(nav)) return S_OK;  // the app took it: nothing to report, the page stays
                 if (!ok && status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) return S_OK;
                 if (!ok) {
                     std::wstring desc;

@@ -36,6 +36,21 @@ uint64_t page_up(uint64_t v) { return (v + kPage - 1) & ~(kPage - 1); }
 constexpr Sxword kDtAndroidRelr = 0x6fffe000;
 constexpr Sxword kDtAndroidRelrSz = 0x6fffe001;
 
+// Symbol versions (DT_VERSYM, DT_VERNEED, DT_VERNEEDNUM), read only to name the library an
+// import was expected from.
+constexpr Sxword kDtVerSym = 0x6ffffff0;
+constexpr Sxword kDtVerNeed = 0x6ffffffe;
+constexpr Sxword kDtVerNeedNum = 0x6fffffff;
+struct Verneed {
+    Half vn_version, vn_cnt;
+    Word vn_file, vn_aux, vn_next;
+};
+struct Vernaux {
+    Word vna_hash;
+    Half vna_flags, vna_other;
+    Word vna_name, vna_next;
+};
+
 std::string hex(uint64_t v) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(v));
@@ -142,6 +157,16 @@ private:
 
 }  // namespace
 
+SymbolName::SymbolName(const char* name) : text(name), gnu_hash(5381), sysv_hash(0) {
+    for (const unsigned char* c = reinterpret_cast<const unsigned char*>(name); c && *c; ++c) {
+        gnu_hash = gnu_hash * 33 + *c;
+        sysv_hash = (sysv_hash << 4) + *c;
+        const uint32_t g = sysv_hash & 0xf0000000u;
+        sysv_hash ^= g;
+        sysv_hash ^= g >> 24;
+    }
+}
+
 std::unique_ptr<ElfImage> ElfImage::load(const std::filesystem::path& path,
                                          const SymbolResolver& resolve,
                                          std::string* error,
@@ -199,7 +224,9 @@ std::unique_ptr<ElfImage> ElfImage::map(const std::filesystem::path& path, std::
         std::memcpy(&ph, file.data() + eh.e_phoff + i * sizeof(Phdr), sizeof(ph));
         img->phdrs_.push_back(ph);
         if (ph.p_type == kPtLoad) {
-            if (ph.p_filesz > ph.p_memsz || ph.p_offset > file.size() || ph.p_filesz > file.size() - ph.p_offset) {
+            // The last two: the segment's end, rounded up to its page, is a sum map_segments makes.
+            if (ph.p_filesz > ph.p_memsz || ph.p_offset > file.size() || ph.p_filesz > file.size() - ph.p_offset ||
+                ph.p_vaddr > UINT64_MAX - kPage || ph.p_memsz > UINT64_MAX - kPage - ph.p_vaddr) {
                 *error = "PT_LOAD " + std::to_string(i) + " out of bounds";
                 return nullptr;
             }
@@ -213,6 +240,11 @@ std::unique_ptr<ElfImage> ElfImage::map(const std::filesystem::path& path, std::
         } else if (ph.p_type == kPtTls) {
             if (ph.p_filesz > ph.p_memsz) {
                 *error = "PT_TLS " + std::to_string(i) + " is malformed";
+                return nullptr;
+            }
+            // bionic's check (__bionic_check_tls_alignment); 0 is "no constraint", as 1 is.
+            if (ph.p_align & (ph.p_align - 1)) {
+                *error = "TLS segment alignment is not a power of 2: " + std::to_string(ph.p_align);
                 return nullptr;
             }
             img->has_tls_ = true;
@@ -321,6 +353,18 @@ bool ElfImage::in_image(uint64_t vaddr, size_t len) const {
     return vaddr >= lo_vaddr_ && vaddr <= hi_vaddr_ && len <= hi_vaddr_ - vaddr;
 }
 
+const Sym* ElfImage::symbol(uint64_t index) const {
+    // read_dynamic saw DT_SYMTAB start inside the image; nothing says where it ends.
+    if (index >= (hi_vaddr_ - symtab_) / sizeof(Sym)) return nullptr;
+    return at<const Sym>(symtab_) + index;
+}
+
+const char* ElfImage::string_at(uint64_t offset) const {
+    if (offset >= strsz_) return nullptr;
+    const char* s = at<const char>(strtab_) + offset;
+    return strnlen(s, strsz_ - offset) < strsz_ - offset ? s : nullptr;
+}
+
 bool ElfImage::map_segments(const std::vector<uint8_t>& file, std::string* error) {
     lo_vaddr_ = UINT64_MAX;
     hi_vaddr_ = 0;
@@ -363,6 +407,32 @@ bool ElfImage::map_segments(const std::vector<uint8_t>& file, std::string* error
     return true;
 }
 
+// The library an undefined symbol's version belongs to (its Verneed's vn_file), "" when the
+// symbol has no version or the tables do not say. The NDK's system libraries version their
+// symbols (LIBC, LIBLOG, LIBMEDIANDK...), so this names the one the app was built against.
+std::string ElfImage::import_provider(uint32_t sym) const {
+    if (!versym_ || !verneed_ || !in_image(versym_ + uint64_t{sym} * sizeof(Half), sizeof(Half))) return {};
+    const Half version = at<const Half>(versym_)[sym] & 0x7fff;
+    if (version < 2) return {};  // VER_NDX_LOCAL, VER_NDX_GLOBAL: no version
+    uint64_t need = verneed_;
+    for (uint64_t n = 0; n < verneednum_ && in_image(need, sizeof(Verneed)); ++n) {
+        const Verneed* vn = at<const Verneed>(need);
+        uint64_t aux = need + vn->vn_aux;
+        for (Half a = 0; a < vn->vn_cnt && in_image(aux, sizeof(Vernaux)); ++a) {
+            const Vernaux* va = at<const Vernaux>(aux);
+            if ((va->vna_other & 0x7fff) == version) {
+                const char* file = string_at(vn->vn_file);
+                return file ? std::string(file) : std::string();
+            }
+            if (!va->vna_next) break;
+            aux += va->vna_next;
+        }
+        if (!vn->vn_next) break;
+        need += vn->vn_next;
+    }
+    return {};
+}
+
 bool ElfImage::read_dynamic(std::string* error) {
     std::vector<uint64_t> needed_offsets;
     uint64_t soname_offset = UINT64_MAX;
@@ -401,10 +471,13 @@ bool ElfImage::read_dynamic(std::string* error) {
             case kDtInitArraySz: init_arraysz_ = v; break;
             case kDtFiniArray: fini_array_ = v; break;
             case kDtFiniArraySz: fini_arraysz_ = v; break;
+            case kDtVerSym: versym_ = v; break;
+            case kDtVerNeed: verneed_ = v; break;
+            case kDtVerNeedNum: verneednum_ = v; break;
             default: break;
         }
     }
-    if (!strtab_ || !symtab_ || !in_image(strtab_, strsz_)) {
+    if (!strtab_ || !symtab_ || !in_image(strtab_, strsz_) || !in_image(symtab_, sizeof(Sym))) {
         *error = "missing or out-of-range DT_STRTAB/DT_SYMTAB";
         return false;
     }
@@ -419,28 +492,33 @@ bool ElfImage::read_dynamic(std::string* error) {
     if (soname_offset != UINT64_MAX) soname_ = str(soname_offset);
 
     // Symbol count: DT_HASH stores it (nchain); DT_GNU_HASH has to be walked
-    // to the end of its last non-empty chain.
-    size_t nsyms = 0;
+    // to the end of its last non-empty chain. Either way no more than the image
+    // holds: the counts are the file's word for it.
+    uint64_t nsyms = 0;
     if (hash_) {
         nsyms = at<const uint32_t>(hash_)[1];
     } else if (gnu_hash_) {
         const uint32_t* gh = at<const uint32_t>(gnu_hash_);
         const uint32_t nbuckets = gh[0], symoffset = gh[1], bloom_words = gh[2];
-        const uint32_t* buckets = reinterpret_cast<const uint32_t*>(
-            reinterpret_cast<const uint64_t*>(gh + 4) + bloom_words);
-        const uint32_t* chain = buckets + nbuckets;
-        uint32_t last = 0;
-        for (uint32_t b = 0; b < nbuckets; ++b) last = std::max(last, buckets[b]);
-        if (last >= symoffset) {
-            while (!(chain[last - symoffset] & 1)) ++last;
-            nsyms = last + 1;
-        } else {
-            nsyms = symoffset;
+        const uint64_t tables = 16 + uint64_t{bloom_words} * 8 + uint64_t{nbuckets} * 4;
+        if (in_image(gnu_hash_, tables)) {
+            const uint32_t* buckets = reinterpret_cast<const uint32_t*>(
+                reinterpret_cast<const uint64_t*>(gh + 4) + bloom_words);
+            const uint32_t* chain = buckets + nbuckets;
+            const uint64_t chain_room = (hi_vaddr_ - gnu_hash_ - tables) / 4;
+            uint64_t last = 0;
+            for (uint32_t b = 0; b < nbuckets; ++b) last = std::max<uint64_t>(last, buckets[b]);
+            if (last >= symoffset) {
+                while (last - symoffset < chain_room && !(chain[last - symoffset] & 1)) ++last;
+                nsyms = last + 1;
+            } else {
+                nsyms = symoffset;
+            }
         }
     }
-    nsyms_ = nsyms;
+    nsyms_ = static_cast<size_t>(std::min<uint64_t>(nsyms, (hi_vaddr_ - symtab_) / sizeof(Sym)));
     const Sym* syms = at<const Sym>(symtab_);
-    for (size_t i = 1; i < nsyms; ++i) {
+    for (size_t i = 1; i < nsyms_; ++i) {
         const Sym& s = syms[i];
         const uint8_t bind = st_bind(s.st_info);
         if (s.st_shndx == kShnUndef || (bind != kStbGlobal && bind != kStbWeak)) continue;
@@ -451,22 +529,41 @@ bool ElfImage::read_dynamic(std::string* error) {
 
 bool ElfImage::apply_relocations(const SymbolResolver& resolve, const TlsSymbolResolver& resolve_tls,
                                  std::string* error) {
-    const Sym* syms = at<const Sym>(symtab_);
-    const char* strtab = at<const char>(strtab_);
     std::vector<std::string> missing;
     std::string fatal;
 
-    auto symbol_value = [&](uint32_t idx, uint64_t* out) -> bool {
-        const Sym& s = syms[idx];
-        const char* name = strtab + s.st_name;
+    // A relocation's symbol and its name: both are indexes the file gives.
+    auto symbol_of = [&](uint32_t idx) -> const Sym* {
+        const Sym* s = symbol(idx);
+        if (!s) fatal = "relocation names symbol " + std::to_string(idx) + ", past the symbol table";
+        return s;
+    };
+    auto name_of = [&](uint32_t idx, const Sym& s) -> const char* {
+        const char* name = string_at(s.st_name);
+        if (!name) fatal = "the name of symbol " + std::to_string(idx) + " is outside the string table";
+        return name;
+    };
+
+    // What each symbol resolved to, for this link: a library's relocations name the same symbol
+    // many times over (a GOT slot and a PLT slot, every vtable it is in), and each lookup of an
+    // undefined one asks the libraries of the scope in turn.
+    std::vector<uint64_t> resolved;
+    std::vector<bool> known;
+    auto find_symbol_value = [&](uint32_t idx, uint64_t* out) -> bool {
+        const Sym* sym = symbol_of(idx);
+        if (!sym) return false;
+        const Sym& s = *sym;
         if (st_type(s.st_info) == kSttTls) {
-            fatal = std::string("TLS symbol ") + name + " used by a non-TLS relocation";
+            const char* name = string_at(s.st_name);
+            fatal = std::string("TLS symbol ") + (name ? name : "?") + " used by a non-TLS relocation";
             return false;
         }
         if (s.st_shndx != kShnUndef) {
             *out = bias_ + s.st_value;
             return true;
         }
+        const char* name = name_of(idx, s);
+        if (!name) return false;
         if (is_arm64()) {
             if (void* intrinsic = arm64::guest_intrinsic(name)) {
                 *out = reinterpret_cast<uint64_t>(intrinsic);
@@ -489,6 +586,13 @@ bool ElfImage::apply_relocations(const SymbolResolver& resolve, const TlsSymbolR
             st_type(s.st_info) == kSttObject ? options_.unresolved_object : options_.unresolved;
         if (stand_in_for) {
             if (void* stand_in = stand_in_for(name)) {
+                // Bionic would have refused the library here; whoever loads it is told which
+                // imports it runs without (stubbed_imports).
+                const bool listed = std::any_of(stubbed_imports_.begin(), stubbed_imports_.end(),
+                                                [&](const StubbedImport& i) { return i.name == name; });
+                if (!listed) {
+                    stubbed_imports_.push_back({name, import_provider(idx), st_type(s.st_info) == kSttObject});
+                }
                 *out = reinterpret_cast<uint64_t>(stand_in);
                 return true;
             }
@@ -497,20 +601,37 @@ bool ElfImage::apply_relocations(const SymbolResolver& resolve, const TlsSymbolR
         *out = 0;
         return true;  // keep going so every missing symbol is reported at once
     };
+    auto symbol_value = [&](uint32_t idx, uint64_t* out) -> bool {
+        if (idx < known.size() && known[idx]) {
+            *out = resolved[idx];
+            return true;
+        }
+        if (!find_symbol_value(idx, out)) return false;
+        if (idx >= known.size()) {  // an index find_symbol_value took is one of the table's
+            known.resize(idx + size_t{1});
+            resolved.resize(idx + size_t{1});
+        }
+        known[idx] = true;
+        resolved[idx] = *out;
+        return true;
+    };
 
     // The (module, offset) pair of a dynamic TLS relocation's symbol. Symbol 0
     // stands for this library's own block (local-dynamic code).
     auto tls_symbol_value = [&](uint32_t idx, size_t* module, uint64_t* offset) -> bool {
-        if (idx == 0 || syms[idx].st_shndx != kShnUndef) {
+        const Sym* sym = idx == 0 ? nullptr : symbol_of(idx);
+        if (idx != 0 && !sym) return false;
+        if (idx == 0 || sym->st_shndx != kShnUndef) {
             if (!tls_module_) {
                 fatal = "TLS relocation in a library without PT_TLS";
                 return false;
             }
             *module = tls_module_;
-            *offset = idx == 0 ? 0 : syms[idx].st_value;
+            *offset = idx == 0 ? 0 : sym->st_value;
             return true;
         }
-        const char* name = strtab + syms[idx].st_name;
+        const char* name = name_of(idx, *sym);
+        if (!name) return false;
         if (resolve_tls && resolve_tls(name, module, offset)) return true;
         fatal = std::string("undefined TLS symbol ") + name;
         return false;
@@ -927,53 +1048,60 @@ void ElfImage::run_finalizers() {
 // init_array; a copy of the names taken when the file was mapped never has
 // "JNI_OnLoad", so its natives were never registered. Symbol versions are not
 // checked, as before.
-void* ElfImage::dlsym(const char* name) const {
-    if (!name || !symtab_ || !strtab_) return nullptr;
-    const Sym* syms = at<const Sym>(symtab_);
-    const char* strtab = at<const char>(strtab_);
-    auto exported = [&](uint32_t i) -> void* {
-        const Sym& s = syms[i];
-        if (s.st_shndx == kShnUndef || st_type(s.st_info) == kSttTls) return nullptr;
-        const uint8_t bind = st_bind(s.st_info);
+//
+// The tables' counts are read at each call like the rest, and nothing is read
+// on their word past the image: they are the file's, or what the library's own
+// code made of them.
+void* ElfImage::dlsym(const char* name) const { return name ? dlsym(SymbolName(name)) : nullptr; }
+
+void* ElfImage::dlsym(const SymbolName& name) const {
+    if (!name.text || !symtab_ || !strtab_) return nullptr;
+    auto exported = [&](uint64_t i) -> void* {
+        const Sym* s = symbol(i);
+        if (!s || s->st_shndx == kShnUndef || st_type(s->st_info) == kSttTls) return nullptr;
+        const uint8_t bind = st_bind(s->st_info);
         if (bind != kStbGlobal && bind != kStbWeak) return nullptr;
-        if (s.st_name >= strsz_ || std::strcmp(strtab + s.st_name, name) != 0) return nullptr;
-        return reinterpret_cast<void*>(bias_ + s.st_value);
+        const char* text = string_at(s->st_name);
+        if (!text || std::strcmp(text, name.text) != 0) return nullptr;
+        return reinterpret_cast<void*>(bias_ + s->st_value);
     };
     if (gnu_hash_) {
-        uint32_t h = 5381;
-        for (const unsigned char* c = reinterpret_cast<const unsigned char*>(name); *c; ++c) h = h * 33 + *c;
+        const uint32_t h = name.gnu_hash;
         const uint32_t* gh = at<const uint32_t>(gnu_hash_);
         const uint32_t nbuckets = gh[0], symoffset = gh[1], bloom_words = gh[2], shift = gh[3];
         if (nbuckets == 0 || bloom_words == 0) return nullptr;
+        const uint64_t tables = 16 + uint64_t{bloom_words} * 8 + uint64_t{nbuckets} * 4;
+        if (!in_image(gnu_hash_, tables)) return nullptr;
         const uint64_t* bloom = reinterpret_cast<const uint64_t*>(gh + 4);
         const uint64_t word = bloom[(h / 64) % bloom_words];
         if (!((word >> (h % 64)) & (word >> ((h >> shift) % 64)) & 1)) return nullptr;
         const uint32_t* buckets = reinterpret_cast<const uint32_t*>(bloom + bloom_words);
         const uint32_t* chain = buckets + nbuckets;
-        uint32_t i = buckets[h % nbuckets];
+        const uint64_t chain_room = (hi_vaddr_ - gnu_hash_ - tables) / 4;
+        uint64_t i = buckets[h % nbuckets];
         if (i < symoffset) return nullptr;
-        for (;; ++i) {
+        for (; i - symoffset < chain_room; ++i) {
             const uint32_t ch = chain[i - symoffset];
             if (((ch ^ h) >> 1) == 0) {
                 if (void* p = exported(i)) return p;
             }
             if (ch & 1) return nullptr;
         }
+        return nullptr;
     }
     if (hash_) {
-        uint32_t h = 0;
-        for (const unsigned char* c = reinterpret_cast<const unsigned char*>(name); *c; ++c) {
-            h = (h << 4) + *c;
-            const uint32_t g = h & 0xf0000000u;
-            h ^= g;
-            h ^= g >> 24;
-        }
+        const uint32_t h = name.sysv_hash;
         const uint32_t* table = at<const uint32_t>(hash_);
         const uint32_t nbucket = table[0], nchain = table[1];
-        if (nbucket == 0) return nullptr;
+        // The buckets have to be there; of the chain, what a lookup follows. A packed library's
+        // nchain may say more than the image holds and bionic, which checks neither, still finds
+        // its symbols.
+        const uint64_t buckets = 8 + uint64_t{nbucket} * 4;
+        if (nbucket == 0 || !in_image(hash_, buckets)) return nullptr;
         const uint32_t* bucket = table + 2;
         const uint32_t* chain = bucket + nbucket;
-        for (uint32_t i = bucket[h % nbucket], hops = 0; i != 0 && i < nchain && hops < nchain;
+        const uint64_t room = std::min<uint64_t>(nchain, (hi_vaddr_ - hash_ - buckets) / 4);
+        for (uint32_t i = bucket[h % nbucket], hops = 0; i != 0 && i < room && hops < room;
              i = chain[i], ++hops) {
             if (void* p = exported(i)) return p;
         }

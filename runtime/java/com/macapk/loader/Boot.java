@@ -311,26 +311,6 @@ public final class Boot {
      *  Every failure is swallowed -- pre-warming is an init-ORDER optimization,
      *  never a correctness requirement. See
      *  docs/instagram-clinit-hotspot-art-init-parity_2026-09-22.md. */
-    /** Parse the platform resource table off the main thread, from the top of boot.
-     *
-     *  ResourceIndex needs framework-res.apk's resources.arsc (~18.6 MB) indexed before the
-     *  first activity can resolve its theme, and it used to parse it inline, after the manifest
-     *  read, squarely on the path to the starting window: ~0.29 s of Aegis's 1.4 s to first
-     *  feedback (measured 2026-09-22 from the boottime .tl timeline). The table does not depend
-     *  on the configuration, and ResourceIndex.macapkFrameworkTable() is already synchronized
-     *  behind a volatile cache, so this only changes WHEN the one parse happens: the main thread
-     *  later finds it ready, or waits on the same monitor for the parse already in flight.
-     *  MACAPK_FWRES_PREFETCH=0 turns it off (A/B). */
-    private static void prefetchFrameworkResources() {
-        try {
-            Thread t = new Thread(() -> ResBackend.get().prefetchFrameworkTable(), "macapk-fwres-prefetch");
-            t.setDaemon(true);
-            t.start();
-        } catch (Throwable ignore) {
-            // best-effort: the main thread parses it inline exactly as before
-        }
-    }
-
     /** AOSP shows the STARTING WINDOW before the app process even exists:
      *  ActivityStarter.startActivityInner calls Task.showStartingWindow ahead of
      *  ActivityTaskSupervisor.startSpecificActivity -> startProcessAsync, and the
@@ -463,7 +443,9 @@ public final class Boot {
         "AndroidManifest.txt", "aot-guard.txt", "notifications",
         // The app's run files the system keeps for it (RUN_FILES below).
         "task-state.parcel", "task-state.parcel.part", "applinks.txt", "applinks.txt.tmp",
-        "host-urls", "last-crash");
+        "host-urls", "last-crash",
+        // The shortcuts the app published and their icons for the jump list (ShortcutStore).
+        "shortcuts.parcel", "shortcuts.parcel.part", "shortcuts");
 
     /** Run files Win.apk keeps in the code dir, which older builds took for the app's: the
      *  migration below moved them to the data dir and left a link, and ensureCodeDirLinks made
@@ -502,6 +484,40 @@ public final class Boot {
         if (fixed > 0) {
             NativeLog.i(TAG, "run files: removed " + fixed + " link(s) and moved copies of Win.apk's "
                 + "run files (an older build took them for the app's)");
+        }
+    }
+
+    /** The same for what ShortcutStore keeps in the code dir, which was missing from CODE_DIR_OURS too.
+     *  The published shortcuts that were moved are not stale as a saved task is: a phone keeps them
+     *  until the app removes them or its data is cleared, an update included, so that file comes
+     *  back to the code dir, where the launcher's "clear data" deletes it, whether a link leads to
+     *  it or none could be made (Windows lets only some users make one). A copy beside a real file
+     *  is the older (every save replaces the link with a file) and is dropped. The icons' folder
+     *  shares its name with what an app may keep in its own data dir, so only its link goes: the
+     *  icons are written again when the shortcuts are next published. Never throws. */
+    static void repairShortcutsMovedToDataDir(File codeDir, File dataDir) {
+        if (codeDir == null || dataDir == null || codeDir.equals(dataDir)) return;
+        for (String name : new String[] {"shortcuts.parcel", "shortcuts.parcel.part", "shortcuts"}) {
+            java.nio.file.Path at = new File(codeDir, name).toPath();
+            java.nio.file.Path moved = new File(dataDir, name).toPath();
+            try {
+                boolean linked = java.nio.file.Files.isSymbolicLink(at);
+                if (linked) java.nio.file.Files.delete(at);
+                if (name.equals("shortcuts")
+                        || !java.nio.file.Files.isRegularFile(moved, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                if (name.equals("shortcuts.parcel")
+                        && !java.nio.file.Files.exists(at, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    java.nio.file.Files.move(moved, at);
+                    NativeLog.i(TAG, "run files: the published shortcuts are back in " + codeDir.getName()
+                        + " (an older build took them for the app's)");
+                } else {
+                    java.nio.file.Files.delete(moved);
+                }
+            } catch (Throwable t) {
+                NativeLog.w(TAG, "run files: could not repair " + name + ": " + t);
+            }
         }
     }
 
@@ -762,7 +778,6 @@ public final class Boot {
     public static void run(String apkPath, String appJar, String appDir, String manifestPath) {
         bootClock("Boot.run entered");
         HostTrust.install();
-        prefetchFrameworkResources();
         // MACAPK_BOOTSPEED_OVERLAP builds the resource index on a worker
         // (buildResourceIndexWhileAwtInits). It overlapped the AWT init of
         // Win.apk's old Java2D graphics; AOSP's graphics bring no AWT up, so
@@ -1420,7 +1435,7 @@ public final class Boot {
             | (nightYes ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
         System.setProperty("macapk.nightMode", nightYes ? "yes" : "no");
         sNightApplied = nightYes;
-        NativeLog.i("Boot", "macOS appearance -> "
+        NativeLog.i("Boot", "system appearance -> "
             + (nightYes ? "DARK (UI_MODE_NIGHT_YES)" : "light (UI_MODE_NIGHT_NO)"));
         Resources resources = new Resources(assets, metrics, cfg);
         // AOSP ActivityThread.handleBindApplication (android14-release
@@ -1639,6 +1654,7 @@ public final class Boot {
         // or reinstall replaces. Move what apps already wrote there home, once,
         // before any app code (or SoLoader lookup below) runs.
         repairRunFilesMovedToDataDir(new File(appDir), persistentDataDir);
+        repairShortcutsMovedToDataDir(new File(appDir), persistentDataDir);
         migrateAppDataOutOfCodeDir(new File(appDir), persistentDataDir);
         ensureCodeDirLinks(new File(appDir), persistentDataDir);
         if (appCl instanceof AppClassLoader aclData) aclData.macapkSetDataDir(persistentDataDir);
@@ -1975,6 +1991,7 @@ public final class Boot {
                 manifest.applicationMetaData, manifest.services, providerMap);
         pm.macapkSetApplicationMetaTypes(manifest.applicationMetaDataTypes);
         pm.macapkSetVersionInfo(manifest.minSdk, manifest.targetSdk, manifest.versionNameRaw, manifest.versionCode);
+        pm.macapkSetManifest(manifest);  // run()'s parse of this APK: not read a second time
         pm.macapkSetReportedDataDir(appDataDir.getAbsolutePath());
         android.content.pm.ApplicationInfo ai;
         try {
@@ -2583,23 +2600,12 @@ public final class Boot {
      *  invoke it on demand. Resolved from the loader jar's location;
      *  the v2 build script copies the binary next to the runtime. */
 
-    /** v1.0.497: is macOS currently in Dark mode? Reads the global
-     *  AppleInterfaceStyle default (set to "Dark" when dark, unset when light) --
-     *  the macOS-conventional way to read the system appearance, pure-Java via a
-     *  one-shot `defaults` subprocess at boot. Any failure (or
-     *  MACAPK_FOLLOW_SYSTEM_APPEARANCE=0) -> light, the safe default. */
+    /** Is the system in dark mode? Windows' "Choose your mode" for apps (the registry's
+     *  AppsUseLightTheme, read by the host: NativeCocoa.systemIsDark), which is to an app what the
+     *  device's dark theme is. Any failure (a JVM with no host natives) -> light, the default. */
     private static boolean macapkSystemIsDark() {
         try {
-            Process p = new ProcessBuilder("defaults", "read", "-g", "AppleInterfaceStyle")
-                .redirectErrorStream(true).start();
-            StringBuilder out = new StringBuilder();
-            try (java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(p.getInputStream()))) {
-                String line;
-                while ((line = r.readLine()) != null) out.append(line);
-            }
-            p.waitFor();
-            return out.toString().toLowerCase().contains("dark");
+            return NativeCocoa.systemIsDark();
         } catch (Throwable t) {
             return false;
         }

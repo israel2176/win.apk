@@ -37,6 +37,11 @@
  * with one '/' keeps that form ('/' separators, prefix length 1, absolute,
  * canonicalized by its text), a child joins it with '/', and the natives get
  * the host file it names.
+ *
+ * The fourth: a file an app's process may not change (the permission store,
+ * WinApkPaths.refused) is not made, changed, renamed or deleted: each call
+ * answers as for a file of another uid's on a device, false, or createNewFile's
+ * IOException.
  */
 /*
  * Copyright (c) 2001, 2023, Oracle and/or its affiliates. All rights reserved.
@@ -579,6 +584,7 @@ final class WinNTFileSystem extends FileSystem {
 
     @Override
     public boolean setPermission(File f, int access, boolean enable, boolean owneronly) {
+        if (refused(f)) return false;
         try {
             if (setPermission0(host(f), access, enable, owneronly)) return true;
         } finally {
@@ -600,6 +606,8 @@ final class WinNTFileSystem extends FileSystem {
 
     @Override
     public boolean createFileExclusively(String path) throws IOException {
+        // Win.apk: libcore's text for open(2)'s EACCES.
+        if (WinApkPaths.refused(path)) throw new IOException("open failed: EACCES (Permission denied)");
         try {
             return createFileExclusively0(WinApkPaths.hostPath(path));
         } finally {
@@ -624,6 +632,7 @@ final class WinNTFileSystem extends FileSystem {
 
     @Override
     public boolean createDirectory(File f) {
+        if (refused(f)) return false;
         try {
             return createDirectory0(host(f));
         } finally {
@@ -633,6 +642,7 @@ final class WinNTFileSystem extends FileSystem {
 
     @Override
     public boolean setLastModifiedTime(File f, long time) {
+        if (refused(f)) return false;
         try {
             return setLastModifiedTime0(host(f), time);
         } finally {
@@ -642,6 +652,7 @@ final class WinNTFileSystem extends FileSystem {
 
     @Override
     public boolean setReadOnly(File f) {
+        if (refused(f)) return false;
         try {
             if (setReadOnly0(host(f))) return true;
         } finally {
@@ -652,6 +663,7 @@ final class WinNTFileSystem extends FileSystem {
 
     @Override
     public boolean delete(File f) {
+        if (refused(f)) return false;
         try {
             File h = host(f);
             if (delete0(h)) return true;
@@ -672,6 +684,7 @@ final class WinNTFileSystem extends FileSystem {
 
     @Override
     public boolean rename(File f1, File f2) {
+        if (refused(f1) || refused(f2)) return false;
         try {
             if (rename0(host(f1), host(f2))) return true;
         } finally {
@@ -679,6 +692,11 @@ final class WinNTFileSystem extends FileSystem {
         return renameOverFile(f1, f2);
     }
     private native boolean rename0(File f1, File f2);
+
+    // Win.apk: whether an app's process may not change the file (the fourth change).
+    private static boolean refused(File f) {
+        return WinApkPaths.refused(f.getPath());
+    }
 
     // Win.apk: the host file an Android path names, for the natives (the third change).
     private static File host(File f) {

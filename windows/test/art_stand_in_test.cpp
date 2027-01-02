@@ -154,6 +154,49 @@ void libc_stand_in_checks(winapk::GuestLinker* linker) {
                                       std::strcmp(info.file, winapk::kLibcLibraryPath) == 0);
 }
 
+// What an app gets of the platform's libraries through the linker, the same whatever the app is: the public
+// ones open, ART's own file does not open by any name, and no handle an app can hold answers one of ART's
+// private symbols. Called once before the stand-in is loaded, when only another app's run could have left its
+// file, and once after.
+void platform_library_checks(winapk::GuestLinker* linker) {
+    std::string error;
+    void* helper = linker->open("libnativehelper.so", winapk::GuestLinker::kRtldNow, &error);
+    check("libnativehelper.so opens", helper != nullptr, error);
+    check("... by its path in the ART APEX too",
+          linker->open("/apex/com.android.art/lib64/libnativehelper.so", winapk::GuestLinker::kRtldNow, &error) ==
+              helper, error);
+    // (Its functions are the host's, which this test does not link: guest_jni.cpp's guest_nativehelper_resolve.)
+    check("android_get_device_api_level resolves in libc.so",
+          linker->lookup(linker->open("libc.so", winapk::GuestLinker::kRtldNow, &error),
+                         "android_get_device_api_level", nullptr, &error) != nullptr, error);
+
+    for (const char* name : {"libart.so", "libandroid_runtime.so", "libdl_android.so"}) {
+        error.clear();
+        check((std::string("dlopen(\"") + name + "\") finds nothing").c_str(),
+              linker->open(name, winapk::GuestLinker::kRtldNow, &error) == nullptr &&
+                  error == std::string("library \"") + name + "\" not found", error);
+    }
+    // By its path, a file that is there is the platform's own: bionic's "not accessible". One that is not
+    // there is not found.
+    error.clear();
+    check("dlopen of libart.so by its path is refused as the app's namespace refuses it",
+          linker->open(winapk::kArtLibraryPath, winapk::GuestLinker::kRtldNow, &error) == nullptr &&
+              error == std::string("library \"") + winapk::kArtLibraryPath +
+                           "\" needed or dlopened by \"(unknown)\" is not accessible for the namespace \"clns-4\"",
+          error);
+    error.clear();
+    check("... and with RTLD_NOLOAD",
+          linker->open(winapk::kArtLibraryPath, winapk::GuestLinker::kRtldNow | winapk::GuestLinker::kRtldNoLoad,
+                       &error) == nullptr);
+    error.clear();
+    check("a platform path with no file is not found",
+          linker->open("/system/lib64/libandroid_runtime.so", winapk::GuestLinker::kRtldNow, &error) == nullptr &&
+              error == "library \"/system/lib64/libandroid_runtime.so\" not found", error);
+    for (void* handle : {static_cast<void*>(nullptr), helper, linker->main_handle()}) {
+        check("no handle answers ART's LoadClass", linker->lookup(handle, kLoadClass, nullptr, &error) == nullptr);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -204,6 +247,17 @@ int main() {
         check("arm64: the x86_64 image is unchanged", winapk::art_stand_in_image() == image);
     }
 
+    // The stand-in's file as another app's run leaves it (the Android tree is every app's), not loaded here.
+    std::printf("the platform's libraries, with only libart.so's file there\n");
+    {
+        const std::filesystem::path file(winapk::android_host_path(winapk::kArtLibraryPath));
+        std::filesystem::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary)
+            .write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
+    }
+    platform_library_checks(&linker);
+    check("nothing was loaded", linker.images().empty());
+
     std::printf("loaded\n");
     winapk::art_stand_in_load(&linker);
     const std::string maps = linker.proc_maps();
@@ -218,6 +272,7 @@ int main() {
           linker.open("libart.so", winapk::GuestLinker::kRtldNow | winapk::GuestLinker::kRtldNoLoad, &error) ==
               nullptr);
     check("RTLD_DEFAULT does not find LoadClass", linker.lookup(nullptr, kLoadClass, nullptr, &error) == nullptr);
+    platform_library_checks(&linker);
     void* fn = nullptr;
     for (const auto& v : linker.phdr_views()) {
         if (std::strcmp(v.file, winapk::kArtLibraryPath) == 0) {

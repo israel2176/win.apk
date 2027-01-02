@@ -111,6 +111,45 @@ EXPORT int fault_siglongjmp(void) {
     return ok;
 }
 
+// What is no SIGILL on a device: longjmp on a jmp_buf no setjmp filled is Bionic's abort ("setjmp checksum
+// mismatch"), SIGABRT; a call through a null pointer is SIGSEGV alone. A bit for each, and for the SIGILL
+// handler never having run.
+static volatile int g_ill_runs;
+static void count_ill(int sig, struct siginfo* info, struct ucontext* uc) {
+    (void)sig;
+    (void)info;
+    (void)uc;
+    ++g_ill_runs;
+}
+EXPORT int fault_not_sigill(void) {
+    volatile int ok = 0;
+    static u64 unfilled[32];
+    g_runs = 0;
+    g_ill_runs = 0;
+    install(kIll, (void*)count_ill, 0);
+    install(kAbrt, (void*)jump_out, 0);
+    install(kSegv, (void*)jump_out, 0);
+    int sig = sigsetjmp(g_env, 1);
+    if (sig == 0) {
+        siglongjmp(unfilled, 1);
+    } else {
+        ok |= (g_runs == 1 && sig == kAbrt) << 0;
+    }
+    int (*volatile none)(void) = 0;
+    sig = sigsetjmp(g_env, 1);
+    if (sig == 0) {
+        none();
+    } else {
+        ok |= (g_runs == 2 && sig == kSegv && g_code == 1 && g_addr == 0) << 1;
+    }
+    ok |= (g_ill_runs == 0) << 2;
+    struct sigaction dfl = {0, 0, 0, 0};
+    sigaction(kIll, &dfl, 0);
+    sigaction(kAbrt, &dfl, 0);
+    sigaction(kSegv, &dfl, 0);
+    return ok;
+}
+
 // The fault is in a callback of a host function, the jmp_buf from before it: qsort is given up.
 static int compare_faults(const void* a, const void* b) {
     (void)a;

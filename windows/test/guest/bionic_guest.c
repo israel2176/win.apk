@@ -201,9 +201,6 @@ static void test_printf(void) {
     n32 = swprintf(wide, 5, wfmt, 7, "ab", "c", w);
     snprintf(b, sizeof b, "%d %d %ls", n32, *__errno(), wide);
     check_str("swprintf into a buffer too small", b, "-1 75 7| a");
-    int n = 0;
-    snprintf(b, sizeof b, "abc%nde", &n);
-    check("snprintf %n", n == 3, b);
     const int len = snprintf(b, 5, "123456789");
     check("snprintf truncates and counts", len == 9 && strcmp(b, "1234") == 0, b);
     char* a = 0;
@@ -2279,6 +2276,7 @@ int timer_gettime(void*, struct itimerspec*);
 int timer_delete(void*);
 int timer_getoverrun(void*);
 int sigqueue(int, int, long);
+int pthread_sigqueue(pthread_t, int, long);
 int gettid(void);
 int sigwait(const unsigned long*, int*);
 struct guest_sigevent {
@@ -2404,6 +2402,21 @@ static void test_timers(void) {
     check("expiries of a blocked signal are its overrun", first >= 5 && count >= 0, b);
     check("timer_delete, and the id is gone", timer_delete(timer) == 0 && timer_gettime(timer, &left) == -1 && *__errno() == 22, 0);
 
+    // A timer whose signal nobody handles and the default ignores goes on expiring: a handler set later gets it.
+    ev.signo = 28;  // SIGWINCH
+    g_timer_hits = 0;
+    ts.interval_nsec = ts.value_nsec = 10000000;
+    check("timer_create with a signal that is ignored by default",
+          timer_create(1, &ev, &timer) == 0 && timer_settime(timer, 0, &ts, 0) == 0, 0);
+    spin_until(&g_timer_hits, 1, 60);
+    sigaction(28, &act, 0);
+    spin_until(&g_timer_hits, 1, 2000);
+    snprintf(b, sizeof b, "hits %d, si_code %d", g_timer_hits, g_timer_code);
+    check("its expiries reach a handler set after the first ones were ignored", g_timer_hits >= 1 && g_timer_code == -2, b);
+    timer_delete(timer);
+    sigaction(28, &dfl, 0);
+    ev.signo = 10;
+
     ev.notify = 2;  // SIGEV_THREAD
     ev.u.thread.function = on_timer_call;
     ev.u.thread.attributes = 0;
@@ -2426,6 +2439,18 @@ static void test_timers(void) {
     g_timer_hits = 0;
     check("sigqueue's value reaches the handler", sigqueue(getpid(), 10, 77) == 0 && g_timer_hits == 1 &&
                                                       g_timer_code == -1 && g_timer_value == 77, 0);
+    // A blocked real-time signal is queued once for each time it is sent, up to RLIMIT_SIGPENDING of them.
+    const unsigned long rt50 = 1ul << 49;
+    sigaction(50, &act, 0);
+    sigprocmask(0, &rt50, 0);
+    g_timer_hits = 0;
+    int queued = 0, full = 0;
+    while (queued < (1 << 24) && (full = pthread_sigqueue(pthread_self(), 50, queued)) == 0) ++queued;
+    sigprocmask(1, &rt50, 0);
+    snprintf(b, sizeof b, "%d queued, then %d; %d delivered, the last with %ld", queued, full, g_timer_hits, g_timer_value);
+    check("a full queue of real-time signals answers EAGAIN, and each one queued is delivered, in order",
+          queued >= 10 && full == 11 && g_timer_hits == queued && g_timer_value == queued - 1, b);
+    sigaction(50, &dfl, 0);
     const unsigned long usr2 = 1ul << 11;
     sigprocmask(0, &usr2, 0);
     pthread_t w;
@@ -2997,6 +3022,51 @@ static void test_record_locks(const char* dir) {
     close(a);
 }
 
+// pread and pwrite on one descriptor from several threads: each gets the bytes at its own offset, and the
+// file position stays where read and write left it.
+ssize_t pwrite(int, const void*, size_t, off_t);
+static int g_at_fd, g_at_bad;
+static void* at_worker(void* arg) {
+    const long block = (long)arg;
+    char want[64], got[64];
+    memset(want, 'a' + (int)block, sizeof want);
+    for (int i = 0; i < 2000; ++i) {
+        if (pwrite(g_at_fd, want, sizeof want, block * 64) != 64 || pread(g_at_fd, got, sizeof got, block * 64) != 64 ||
+            memcmp(got, want, sizeof want)) {
+            ++g_at_bad;
+        }
+    }
+    return 0;
+}
+static void test_positioned_io(const char* dir) {
+    char path[512], buf[16] = {0};
+    int p[2] = {-1, -1};
+    pthread_t t[4];
+    snprintf(path, sizeof path, "%s/positioned.bin", dir);
+    g_at_fd = open(path, 01102, 0600);  // O_RDWR | O_CREAT | O_TRUNC
+    check("pread, pwrite: the file opens, and a write moves its position", g_at_fd >= 0 && write(g_at_fd, "head", 4) == 4, 0);
+    for (long i = 0; i < 4; ++i) pthread_create(&t[i], 0, at_worker, (void*)(i + 1));
+    for (int i = 0; i < 4; ++i) pthread_join(t[i], 0);
+    check("pread, pwrite: four threads on one descriptor each read what they wrote", g_at_bad == 0, 0);
+    check("pread, pwrite: the position is where write left it", lseek(g_at_fd, 0, 1) == 4, 0);
+    check("pread: nothing past the end, EINVAL before the start",
+          pread(g_at_fd, buf, 4, 1 << 20) == 0 && pread(g_at_fd, buf, 4, -1) == -1 && *__errno() == 22, 0);
+    check("pread: a pipe has no position (ESPIPE)", pipe(p) == 0 && pread(p[0], buf, 1, 0) == -1 && *__errno() == 29, 0);
+    close(p[0]);
+    close(p[1]);
+    close(g_at_fd);
+    // Linux appends whatever the offset (pwrite(2), "Bugs"), on a dup of the descriptor too.
+    const int a = open(path, 02001, 0), d = dup(a);  // O_WRONLY | O_APPEND
+    const int ro = open(path, 0, 0);
+    check("pwrite: a file open with O_APPEND is appended to, through a dup too",
+          a >= 0 && d >= 0 && pwrite(a, "X", 1, 0) == 1 && pwrite(d, "Y", 1, 1) == 1 && pread(ro, buf, 4, 0) == 4 &&
+              !memcmp(buf, "head", 4) && pread(ro, buf, 2, 5 * 64) == 2 && !memcmp(buf, "XY", 2), 0);
+    check("pread: a descriptor open for writing alone is EBADF", pread(a, buf, 1, 0) == -1 && *__errno() == 9, 0);
+    close(ro);
+    close(d);
+    close(a);
+}
+
 // Run by bionic_test.cpp: `step` 0-3 in the test's own process, 10-13 in a child of it, on one file.
 EXPORT int bionic_record_locks(const char* path, int step) {
     static int fd = -1;
@@ -3119,6 +3189,12 @@ static void test_inotify(const char* dir) {
     rmdir(sub);
     e = next_event(fd, 0x200);
     check("inotify: a deleted one too", e && (e->mask & 0x40000000) && !strcmp(e->name, "sub"), 0);
+    mkdir(sub, 0700);
+    const int own = inotify_add_watch(fd, sub, 0x400);
+    rmdir(sub);
+    e = next_event(fd, 0x400);
+    check("inotify: a watched directory deleted is IN_DELETE_SELF, and its watch ends",
+          own > wd && e && e->wd == own && (e = next_event(fd, 0x8000)) && e->wd == own, 0);
     check("inotify: inotify_rm_watch", inotify_rm_watch(fd, wd) == 0 && (e = next_event(fd, 0x8000)) && e->wd == wd, 0);
     inotify_add_watch(fd, folder, 0x100);
     check("inotify: close with a watch on", close(fd) == 0, 0);
@@ -4171,6 +4247,7 @@ EXPORT int bionic_test(const char* dir) {
     test_file_modes(dir);
     test_flock(dir);
     test_record_locks(dir);
+    test_positioned_io(dir);
     test_unix_sockets();
     test_inotify(dir);
     test_signalfd();

@@ -17,6 +17,7 @@
 #include <shlwapi.h>
 
 #include "gpu_video.h"
+#include "soft_audio.h"
 #include "soft_codecs.h"
 #include "webm_demux.h"
 
@@ -61,7 +62,8 @@ struct Layout {
     int crop_w = 0, crop_h = 0;
     int stride = 0;               // bytes per row, 0 = tightly packed
     bool p010 = false;
-    bool bt709 = false, full_range = false;
+    int standard = 0;             // a ColorAspects::Standard, never unsaid (effective_standard)
+    bool full_range = false;
     int rotation = 0;
 };
 
@@ -91,9 +93,20 @@ bool read_layout(IMFMediaType* type, Layout* out) {
     UINT32 v = 0;
     out->stride = SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &v)) ? static_cast<int>(static_cast<INT32>(v)) : 0;
     if (out->stride < 0) out->stride = 0;  // NV12 is never bottom-up; a negative value is a type's confusion
-    // Unsaid, the matrix follows the picture size, as players do.
-    out->bt709 = SUCCEEDED(type->GetUINT32(MF_MT_YUV_MATRIX, &v)) ? v == MFVideoTransferMatrix_BT709
-                                                                   : out->crop_h >= 720;
+    // Unsaid (no matrix, or Media Foundation's "unknown"), the standard follows the picture's size
+    // as Android's codecs choose it, the same as for the built-in decoders' pictures. SMPTE 240M,
+    // which the conversion has no matrix for, is converted as BT.601.
+    int named = 0;
+    if (SUCCEEDED(type->GetUINT32(MF_MT_YUV_MATRIX, &v))) {
+        switch (v) {
+            case MFVideoTransferMatrix_Unknown: break;
+            case MFVideoTransferMatrix_BT709: named = ColorAspects::kBt709; break;
+            case MFVideoTransferMatrix_BT2020_10:
+            case MFVideoTransferMatrix_BT2020_12: named = ColorAspects::kBt2020; break;
+            default: named = ColorAspects::kBt601Ntsc; break;
+        }
+    }
+    out->standard = effective_standard(named, out->crop_w, out->crop_h);
     out->full_range = SUCCEEDED(type->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &v)) && v == MFNominalRange_0_255;
     out->rotation = SUCCEEDED(type->GetUINT32(MF_MT_VIDEO_ROTATION, &v)) ? static_cast<int>(v) % 360 : 0;
     if (out->rotation % 90 != 0) out->rotation = 0;
@@ -111,7 +124,7 @@ std::shared_ptr<Frame> frame_from_planes(const uint8_t* luma, const uint8_t* chr
     const uint8_t* y = luma + static_cast<size_t>(lay.crop_y) * pitch + static_cast<size_t>(lay.crop_x) * bpp;
     const uint8_t* uv = chroma + static_cast<size_t>(lay.crop_y / 2) * pitch +
                         static_cast<size_t>(lay.crop_x & ~1) * bpp;
-    yuv420_to_argb(y, pitch, uv, pitch, lay.crop_w, lay.crop_h, lay.p010, lay.bt709, lay.full_range, lay.rotation,
+    yuv420_to_argb(y, pitch, uv, pitch, lay.crop_w, lay.crop_h, lay.p010, lay.standard, lay.full_range, lay.rotation,
                    f->argb.data());
     return f;
 }
@@ -511,6 +524,11 @@ int Decoder::height() const {
 struct AudioDecoder::Impl {
     // Opus has no Media Foundation decoder: libopus decodes it (soft_codecs.h).
     std::unique_ptr<soft::OpusDecoder> opus;
+    // The decoders that need no library of their own (soft_audio.h): G.711 (10 A-law, 11
+    // mu-law), raw PCM (12) and Vorbis (13).
+    int soft_format = 0;
+    soft::RawPcm raw;
+    std::unique_ptr<soft::VorbisDecoder> vorbis;
     Com<IMFTransform> mft;
     int rate = 0, channels = 0;
     bool provides_samples = false;
@@ -587,6 +605,49 @@ struct AudioDecoder::Impl {
 AudioDecoder::AudioDecoder(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 AudioDecoder::~AudioDecoder() = default;
 
+namespace {
+
+// The audio decoders by MediaCodec.java's format numbers. subtype: Media
+// Foundation's decoder, which a Windows edition may lack; null: built in.
+struct AudioMime {
+    int id;
+    const char* mime;
+    const GUID* subtype;
+};
+const AudioMime kAudioMimes[] = {
+    {1, "audio/mp4a-latm", &MFAudioFormat_AAC},
+    {2, "audio/mpeg", &MFAudioFormat_MP3},
+    {3, "audio/opus", nullptr},
+    {10, "audio/g711-alaw", nullptr},
+    {11, "audio/g711-mlaw", nullptr},
+    {12, "audio/raw", nullptr},
+    {13, "audio/vorbis", nullptr},
+};
+
+}  // namespace
+
+const std::vector<std::string>& supported_audio_mimes() {
+    static const std::vector<std::string> mimes = [] {
+        std::vector<std::string> found;
+        for (const AudioMime& m : kAudioMimes) {
+            Com<IMFTransform> mft;
+            if (!m.subtype || (mf_ready() && create_decoder(MFT_CATEGORY_AUDIO_DECODER, *m.subtype, &mft)))
+                found.push_back(m.mime);
+        }
+        return found;
+    }();
+    return mimes;
+}
+
+int audio_format_of(const std::string& mime) {
+    const std::vector<std::string>& mimes = supported_audio_mimes();
+    if (std::find(mimes.begin(), mimes.end(), mime) == mimes.end()) return 0;
+    for (const AudioMime& m : kAudioMimes) {
+        if (mime == m.mime) return m.id;
+    }
+    return 0;
+}
+
 std::unique_ptr<AudioDecoder> AudioDecoder::open(int format_id, int sample_rate, int channels,
                                                  const std::vector<uint8_t>& csd0) {
     if (format_id == 3) {  // Opus: always 48 kHz out, the channels its OpusHead (csd-0) names
@@ -596,6 +657,24 @@ std::unique_ptr<AudioDecoder> AudioDecoder::open(int format_id, int sample_rate,
         impl->rate = soft::OpusDecoder::kSampleRate;
         impl->channels = opus->channels();
         impl->opus = std::move(opus);
+        return std::unique_ptr<AudioDecoder>(new AudioDecoder(std::move(impl)));
+    }
+    if (format_id == 13) {  // Vorbis: the rate and channels its identification header (csd-0) names
+        auto vorbis = soft::VorbisDecoder::open(csd0);
+        if (!vorbis) return nullptr;
+        auto impl = std::make_unique<Impl>();
+        impl->soft_format = format_id;
+        impl->rate = vorbis->sample_rate();
+        impl->channels = vorbis->channels();
+        impl->vorbis = std::move(vorbis);
+        return std::unique_ptr<AudioDecoder>(new AudioDecoder(std::move(impl)));
+    }
+    if (format_id >= 10 && format_id <= 12) {  // G.711 and raw PCM: the sound the format says
+        if (sample_rate <= 0 || channels <= 0) return nullptr;
+        auto impl = std::make_unique<Impl>();
+        impl->soft_format = format_id;
+        impl->rate = sample_rate;
+        impl->channels = channels;
         return std::unique_ptr<AudioDecoder>(new AudioDecoder(std::move(impl)));
     }
     if ((format_id != 1 && format_id != 2) || sample_rate <= 0 || channels <= 0 || !mf_ready()) return nullptr;
@@ -630,6 +709,12 @@ std::unique_ptr<AudioDecoder> AudioDecoder::open(int format_id, int sample_rate,
 std::vector<int16_t> AudioDecoder::decode(const uint8_t* au, size_t size, bool eos) {
     Impl& d = *impl_;
     if (d.opus) return d.opus->decode(au, size);  // one packet in, its PCM out: nothing is held back
+    if (d.soft_format) {  // likewise
+        if (!au || !size) return {};
+        if (d.vorbis) return d.vorbis->decode(au, size);
+        if (d.soft_format == 12) return d.raw.decode(au, size);
+        return soft::g711_decode(au, size, d.soft_format == 10);
+    }
     std::vector<int16_t> pcm;
     if (au && size) {
         Com<IMFSample> sample;
@@ -664,6 +749,11 @@ void AudioDecoder::flush() {
         d.opus->flush();
         return;
     }
+    if (d.soft_format) {
+        if (d.vorbis) d.vorbis->flush();
+        d.raw.flush();
+        return;
+    }
     d.mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
     d.mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
 }
@@ -678,6 +768,7 @@ struct Source::Impl {
     Com<IStream> memory;  // keeps a memory source's bytes alive
     bool decode_video = true;
     bool video = false, audio = false;
+    bool no_video_stream = false;  // the source has none: no other reader would find one
     bool video_done = false, audio_done = false;
     Layout layout;
     std::string mime;
@@ -718,6 +809,8 @@ struct Source::Impl {
                 video = !mime.empty() && read_layout(native.p, &layout);
             }
             if (video) reader->SetStreamSelection(kVideo, TRUE);
+        } else {
+            no_video_stream = true;
         }
         Com<IMFMediaType> want, got;
         if (SUCCEEDED(MFCreateMediaType(&want)) && SUCCEEDED(want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) &&
@@ -836,7 +929,8 @@ static bool read_on_gpu(IMFAttributes* attrs) {
 
 std::unique_ptr<Source> Source::open(const std::wstring& path_or_url, bool decode_video) {
     if (!mf_ready()) return nullptr;
-    // On the graphics card, then without it for a stream the reader cannot set up there.
+    // On the graphics card, then without it for a stream the reader cannot set up there. A source with no
+    // video stream (a song, a radio URL) is the first reader's: a second would only open and parse it again.
     for (bool on_gpu : {true, false}) {
         auto impl = std::make_unique<Impl>();
         impl->decode_video = decode_video;
@@ -847,7 +941,7 @@ std::unique_ptr<Source> Source::open(const std::wstring& path_or_url, bool decod
         // decoder cannot give NV12 itself.
         if (!on_gpu) attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
         if (SUCCEEDED(MFCreateSourceReaderFromURL(path_or_url.c_str(), attrs.p, &impl->reader)) && impl->setup() &&
-            (impl->video || !on_gpu))
+            (impl->video || !on_gpu || impl->no_video_stream))
             return std::unique_ptr<Source>(new Source(std::move(impl)));
     }
     return nullptr;
@@ -867,7 +961,7 @@ std::unique_ptr<Source> Source::open(std::vector<uint8_t> bytes, bool decode_vid
         Com<IMFByteStream> stream;
         if (!impl->memory || FAILED(MFCreateMFByteStreamOnStream(impl->memory.p, &stream))) return nullptr;
         if (SUCCEEDED(MFCreateSourceReaderFromByteStream(stream.p, attrs.p, &impl->reader)) && impl->setup() &&
-            (impl->video || !on_gpu))
+            (impl->video || !on_gpu || impl->no_video_stream))
             return std::unique_ptr<Source>(new Source(std::move(impl)));
     }
     return nullptr;
@@ -1087,7 +1181,15 @@ struct Demuxer::Impl {
 
     // The next sample from the reader itself. False at the end and on errors.
     bool fetch(Sample* out) {
-        if (webm) return webm->next(out);
+        if (webm) {
+            if (!webm->next(out)) return false;
+            // A Vorbis sample is its packet and a 32-bit count of the frames to play of its Ogg
+            // page, which Android's extractor adds to every one and its decoder takes off again
+            // (soft_audio.h): -1, no limit, for a file that has no Ogg pages.
+            const bool vorbis = tracks[static_cast<size_t>(out->track)].mime == "audio/vorbis";
+            if (vorbis) out->data.insert(out->data.end(), 4, 0xff);
+            return true;
+        }
         for (;;) {
             bool any = false;
             for (size_t i = 0; i < tracks.size(); ++i) any = any || (selected[i] && !done[i]);

@@ -565,10 +565,6 @@ public final class ResourceIndex {
      *  the table is immutable and ~18.6MB, and a Configuration change
      *  constructs a brand-new ResourceIndex in the same process. */
     private static volatile ArscReader macapkFwTableCache;
-    /** Boot.prefetchFrameworkResources: index the platform table on a background thread. */
-    public static void prefetchFrameworkTable() {
-        try { macapkFrameworkTable(); } catch (Throwable ignore) { }
-    }
     private static ArscReader macapkFrameworkTable() {
         ArscReader c = macapkFwTableCache;
         if (c != null) return c;

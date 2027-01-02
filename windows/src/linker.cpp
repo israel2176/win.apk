@@ -128,6 +128,25 @@ bool is_file(const std::filesystem::path& p) {
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// Whether `name` is a path into the platform's own partitions (libart.so, libandroid_runtime.so and the rest
+// of what the system keeps for itself live there).
+bool in_platform_directory(const std::string& name) {
+    for (const char* dir : {"/system/", "/system_ext/", "/apex/", "/vendor/", "/product/", "/odm/"}) {
+        if (name.compare(0, std::strlen(dir), dir) == 0) return true;
+    }
+    return false;
+}
+
+// A file of the platform's that is not one of its public libraries, named by its path: there on every
+// device and opened by none of its apps, whose linker namespace reaches the platform only through the
+// public libraries' names (bionic's load_library: the file opens, then is_accessible fails). The same for
+// every app, whatever it is and whether a stand-in is loaded at that path (open_platform) or only its file
+// is there, left by another app's run: neither becomes a library the app holds a handle to, so dlsym gives
+// it none of ART's private symbols. A path with no file is "not found", below, as on a device.
+bool inaccessible_platform_file(const std::string& name) {
+    return in_platform_directory(name) && !names_system_library(name) && is_file(guest_path(name));
+}
+
 std::string normalized(const std::filesystem::path& p) {
     std::error_code ec;
     std::filesystem::path c = std::filesystem::weakly_canonical(std::filesystem::path(long_path(p.wstring())), ec);
@@ -360,6 +379,11 @@ void* GuestLinker::find_in(GuestLibrary* lib, const char* name) const {
     return lib->image ? lib->image->dlsym(name) : nullptr;
 }
 
+void* GuestLinker::find_in(GuestLibrary* lib, const SymbolName& name) const {
+    if (lib == system_.get()) return resolve_host(name.text);
+    return lib->image ? lib->image->dlsym(name) : nullptr;
+}
+
 // Java code that builds a library's file name with System.mapLibraryName
 // (Chromium's linker, SoLoader) gets the host's "X.dll" where Android gives
 // "libX.so". No guest library is named *.dll, so the Android name is meant.
@@ -376,6 +400,14 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     std::lock_guard<std::recursive_mutex> hold(lock_);
     const std::string name = android_library_name(requested);
 
+    if (inaccessible_platform_file(name)) {
+        // bionic's message (load_library). A device names the calling library in it, which is not known
+        // here ("(unknown)" is bionic's own word for that), and the app's class loader namespace, "clns-"
+        // and a number that differs from process to process: here always the same one.
+        *error = "library \"" + name + "\" needed or dlopened by \"(unknown)\" is not accessible for the " +
+                 "namespace \"clns-4\"";
+        return nullptr;
+    }
     if (GuestLibrary* l = find_loaded(name)) {
         if (flags & kRtldGlobal) l->global = true;
         if (flags & kRtldNoDelete) l->nodelete = true;
@@ -481,17 +513,25 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     for (size_t i = 0; i < fresh.size(); ++i) {
         GuestLibrary* lib = fresh[i].get();
         for (const std::string& dep : lib->image->needed()) {
+            // A library of the app's that is loaded under the name comes before the system's, as
+            // for dlopen above: bionic looks among the app namespace's loaded libraries first
+            // (find_loaded_library_by_soname), so an app that loaded its own libicuuc.so by path
+            // (System.loadLibrary) gets it for the libraries that need the name. One that is only a
+            // file in the app's directory does not: the system's library is loaded in every app's
+            // process and found by its name before the directory is searched.
             GuestLibrary* d = nullptr;
-            if (is_system_library(file_name_of(dep))) {
-                d = system_.get();
-            } else if (!(d = find_loaded(dep, lib->image->machine())) && !(d = find_fresh(dep))) {
-                // A loaded library of the other ABI with this name is not the
-                // dependency (bionic's check below): an arm64 library an
-                // x86_64 app lacks (AppInstall installs its arm64 set beside
-                // the x86_64 one) takes the arm64 copy next to it, while the
-                // x86_64 one the rest of the app loaded stays as it is.
-                d = map_one(dep, lib);
-                if (!d) return nullptr;
+            if (!(d = find_loaded(dep, lib->image->machine())) && !(d = find_fresh(dep))) {
+                if (is_system_library(file_name_of(dep))) {
+                    d = system_.get();
+                } else {
+                    // A loaded library of the other ABI with this name is not the
+                    // dependency (bionic's check below): an arm64 library an
+                    // x86_64 app lacks (AppInstall installs its arm64 set beside
+                    // the x86_64 one) takes the arm64 copy next to it, while the
+                    // x86_64 one the rest of the app loaded stays as it is.
+                    d = map_one(dep, lib);
+                    if (!d) return nullptr;
+                }
             }
             lib->needed.push_back(d);
         }
@@ -519,11 +559,12 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     const std::vector<GuestLibrary*> group = local_group(root);
     SymbolResolver scope = [&](const char* sym) -> void* {
         if (void* p = resolve_linker_owned(sym)) return p;
+        const SymbolName name(sym);  // hashed once, for every library asked
         for (GuestLibrary* l : globals) {
-            if (void* p = l->image->dlsym(sym)) return p;
+            if (void* p = l->image->dlsym(name)) return p;
         }
         for (GuestLibrary* l : group) {
-            if (void* p = find_in(l, sym)) return p;
+            if (void* p = find_in(l, name)) return p;
         }
         return resolve_host(sym);
     };
@@ -563,6 +604,13 @@ GuestLibrary* GuestLinker::open(const std::string& requested, int flags, std::st
     if (flags & kRtldGlobal) root->global = true;
     if (flags & kRtldNoDelete) root->nodelete = true;
     root->ref_count = 1;  // the dependencies are held by root's DT_NEEDED alone
+    // Only now, when nothing can fail the load any more: a tree that was dropped loaded nothing.
+    if (config_.stubbed_imports) {
+        for (const auto& l : fresh) {
+            const std::vector<StubbedImport>& imports = l->image->stubbed_imports();
+            if (!imports.empty()) config_.stubbed_imports(file_name_of(l->file), imports);
+        }
+    }
     for (auto& l : fresh) {
         debug_map_add(l.get());
         libs_.push_back(std::move(l));

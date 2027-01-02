@@ -153,7 +153,7 @@ Everything in this section is merged on `main` and tested in CI on
 | `include/winapk/elf64_defs.h` | ELF64 and x86-64 psABI structures and constants (Windows has no `<elf.h>`) |
 | `include/winapk/guest_abi.h` | `WINAPK_GUEST_ABI` and a table of System V versus Microsoft x64 differences |
 | `src/elf_loader.cpp` | Loads Android x86_64 shared objects: copies PT_LOAD segments; applies RELA, RELR (`DT_RELR` and `DT_ANDROID_RELR`) and Android APS2 packed relocations; sets per-page protections; resolves IRELATIVE; seals PT_GNU_RELRO; runs `DT_INIT` and `DT_INIT_ARRAY`; looks up exports and the symbol covering an address. The map, link and initialize phases can run separately |
-| `src/linker.cpp` | The guest linker: loads a library with its `DT_NEEDED` tree in bionic's order (map all, link all, constructors dependencies first), answers system libraries from the shim, keeps the registry of loaded images, and provides the guest's `dlopen`, `android_dlopen_ext`, `dlsym` (with `RTLD_DEFAULT` and `RTLD_NEXT`), `dlclose`, `dlerror` and `dladdr` |
+| `src/linker.cpp` | The guest linker: loads a library with its `DT_NEEDED` tree in bionic's order (map all, link all, constructors dependencies first), answers system libraries from the shim (a library the app has loaded under a system library's name first, as bionic looks among the app namespace's loaded libraries before the system's; a file merely shipped under such a name is not mapped for a `DT_NEEDED` entry), keeps the registry of loaded images, and provides the guest's `dlopen`, `android_dlopen_ext`, `dlsym` (with `RTLD_DEFAULT` and `RTLD_NEXT`), `dlclose`, `dlerror` and `dladdr` |
 | `src/fs_tls_patch.cpp` | Rewrites Bionic stack-guard loads (`%fs:0x28`) to `%gs:0x28` |
 | `src/mini_bionic.cpp`, `src/bionic/` | The Windows Bionic shim. `mini_bionic.cpp` holds the core (malloc family, `__stack_chk_fail`, `__cxa_atexit`, `qsort` with a guest comparator, Linux `errno` translation from the UCRT and Win32) and merges the module tables: `string.cpp` (string.h, ctype, 32-bit `wchar_t`, `strto*`, FORTIFY `_chk`), `printf.cpp` (a printf engine reading the System V `va_list`, the printf family and liblog's variadic calls), `pthread.cpp` (futex-style mutexes, condition variables, rwlocks, once, keys and threads on `WaitOnAddress` over bionic's struct layouts, plus semaphores), `stdio.cpp` (file descriptors, `stat` and `statfs` in bionic's layouts, directories, `FILE`), `paths.cpp` (Android's absolute paths under the android root, `/system/fonts`, `/dev/null`), `cpuinfo.cpp` (`/proc/cpuinfo` from CPUID and `/sys/devices/system/cpu/{possible,present,online}`, as an x86_64 device's kernel shows them), `fd.cpp` (descriptors that are not files: pipes, eventfd, epoll and `mkfifo`'s named pipes as objects with one readiness counter; `poll`, `select`, `epoll_wait` over all descriptors, asleep in `WSAPoll` when sockets are among them, with edge-triggered and one-shot epoll interest), `socket.cpp` (BSD sockets on Winsock with Linux's constants and socket options translated, multicast membership included, `getaddrinfo`, `inet_*`, `getifaddrs` and the `if_*` name and index functions), `looper.cpp` (the NDK's `ALooper`), `zlib.cpp` (`libz.so` on the real zlib, linked statically: each guest `z_stream`, 112 bytes on LP64, gets an 88-byte host one, with the fields copied in and out on every call, 64-bit totals, and guest `zalloc`/`zfree`), `locale.cpp` (the C and C.UTF-8 locales libc++ builds on, UTF-8 conversion, `<wctype.h>`, more `<wchar.h>`; the `*_l` functions are aliases) and `misc.cpp` (clocks and time, `mmap` on `VirtualAlloc` with `PROT_NONE` as a reservation and shared or read-only file mappings as views of the file, system properties, the guest environment and `environ`, `syscall` for futex and friends and for raw `mmap`, `mprotect` and `munmap`, `sysconf`, `uname`, `getauxval`, `arc4random`, the rand48 family, `getopt` on the CRT's own, libm) |
 | `src/jnigraphics.cpp` | libjnigraphics (`AndroidBitmap_getInfo`, `lockPixels`, `unlockPixels`): upstream's section of `bionic_shim.cpp` on its `android.graphics.Bitmap`, cut out at build time (`cmake/extract_bitmap.cmake`) behind System V entry points |
@@ -170,7 +170,7 @@ Everything in this section is merged on `main` and tested in CI on
 | `host/host_natives.cpp` | Binds every native method of upstream's 39 host classes: the Windows implementation where there is one, otherwise a stub that returns zero and logs its name on first call |
 | `host/native_log.cpp`, `host/native_cocoa.cpp` | `NativeLog`, and `NativeCocoa`: screen metrics, a 60 Hz render tick driving the app's renderer, presents, input delivery to `TouchDispatcher`, and headless mode (frames optionally written to a BMP) |
 | `compat/CoreFoundation/CoreFoundation.h`, upstream `runtime/src/native_sqlite.cpp` | SQLite for apps: upstream's `NativeSqlite` bridge compiled unchanged, with the few CoreFoundation string calls it makes implemented on Win32. SQLite is the official amalgamation, downloaded and hash-checked at configure time |
-| `host/win32_window.cpp` | The app's Win32 window on its own UI thread: the graphics DLL's compositor draws into it (painted with GDI until 1.0); mouse to `MotionEvent`, wheel to a short drag, keyboard to `KeyEvent` (Escape is BACK); minimize and restore for `moveTaskToBack`/`Front`; the app's launcher icon (Boot's `icon.png`, decoded with WIC) as the window and taskbar icon |
+| `host/win32_window.cpp` | The app's Win32 window on its own UI thread: the graphics DLL's compositor draws into it (painted with GDI until 1.0); mouse to `MotionEvent`, wheel to a short drag, keyboard to `KeyEvent` (Escape is `KEYCODE_ESCAPE`, BACK by the key's fallback when no view handles it); Windows' focus and its dark or light mode for apps told to the app; minimize and restore for `moveTaskToBack`/`Front`; the app's launcher icon (Boot's `icon.png`, decoded with WIC) as the window and taskbar icon |
 | `scripts/build_java.sh`, `scripts/stage_runtime.sh` | Build upstream's Java runtime with a stock JDK and stage `bin/` and `lib/` into a runnable folder (the platform resource APK came from upstream's `scripts/build_framework_res.sh` then; now from android-all, `scripts/build_aosp_res.sh`) |
 | `tools/elfrun_main.cpp` | `winapk-elfrun`, the loader and ABI test runner |
 | `tools/jvmrun_main.cpp` | `winapk-jvm-run`, the real-JVM end-to-end test |
@@ -184,7 +184,7 @@ Everything in this section is merged on `main` and tested in CI on
 | `winapk-jni-test` | The guest `JNIEnv` forwards correctly against a mock JVM, for several return types and argument shapes, and `JavaVM::GetEnv` hands back a guest env |
 | `winapk-jni-variadic-test` | The variadic bridge works for all four call kinds (virtual, static, nonvirtual, `NewObject`), for int, long, object, float and double arguments, through both `...` and `va_list` |
 | `winapk-linker-test` | A four-library tree (root, a `DT_NEEDED` cycle between two libraries, and a plugin opened at runtime) loads through the linker: constructors run dependencies first, symbols resolve across the cycle and in bionic's order (a library listed before `libc.so` interposes libc's names, one listed after does not, an `RTLD_GLOBAL` library comes first), `dlsym` on a library finds its dependencies' symbols, `dlsym` reads the symbol tables as a packed library's constructors left them, the registry tells guest from host addresses, and the guest's `dlopen`, `dlsym`, `dlerror` and `dladdr` behave like bionic's |
-| `winapk-bionic-test` | `test/guest/bionic_guest.c` exercises the shim from guest code: string and ctype functions, `strerror` with Linux numbering, `snprintf` through the System V `va_list` (integers, floats, strings, `%n`, `*` widths), `sscanf` (64-bit `%ld`, sets, skips), mutexes, condition variables and threads, keys with destructors, files and `stat`, directories, `FILE` I/O, ELF TLS across threads (`.tdata` and `.tbss`, local- and general-dynamic), system properties, UTF-8 conversion and locales, `syscall` (futex wait, wake and timeout), an 8 GiB `PROT_NONE` reservation opened by `mprotect`, V8's page permissions (guard pages over reserved pages, ranges across two mappings), `environ`, Android paths under the android root, pipes and eventfd with `poll` and `epoll` across threads, loopback TCP sockets, `socketpair`, `getaddrinfo`, `ALooper` callbacks and wakes, `setenv`/`getenv`, clocks, `mmap` and `sysconf` |
+| `winapk-bionic-test` | `test/guest/bionic_guest.c` exercises the shim from guest code: string and ctype functions, `strerror` with Linux numbering, `snprintf` through the System V `va_list` (integers, floats, strings, `*` widths; `%n` ends the process, as Bionic's FORTIFY does), `sscanf` (64-bit `%ld`, sets, skips), mutexes, condition variables and threads, keys with destructors, files and `stat`, directories, `FILE` I/O, ELF TLS across threads (`.tdata` and `.tbss`, local- and general-dynamic), system properties, UTF-8 conversion and locales, `syscall` (futex wait, wake and timeout), an 8 GiB `PROT_NONE` reservation opened by `mprotect`, V8's page permissions (guard pages over reserved pages, ranges across two mappings), `environ`, Android paths under the android root, pipes and eventfd with `poll` and `epoll` across threads, loopback TCP sockets, `socketpair`, `getaddrinfo`, `ALooper` callbacks and wakes, `setenv`/`getenv`, clocks, `mmap` and `sysconf` |
 | `winapk-jvm-run` | With a real HotSpot JVM: a library loaded through the linker runs its `JNI_OnLoad`, which registers `nativeMix` through the guest `RegisterNatives`; `nativeAdd` is handed to HotSpot as a raw guest address and the `NativeMethodBind` hook has to replace it. Both are called from Java, and `nativeAdd` calls back into Java through a variadic `CallStaticIntMethod` and through `CallStaticIntMethodV` with its own `va_list`. `nativeAdd(3, 4)` must return 19. CI runs it twice: with the x86_64 build of the library and with the arm64 build, through the interpreter |
 | `winapk-arm64-test` | The arm64 interpreter against the host: `test/guest/arm64_isa.c` (integer, bitfield, division, 128-bit, atomics with and without LSE, scalar FP and conversions, half precision, auto-vectorized NEON loops) is built into the test and into three arm64 libraries (-O2, -O3, -O3 with ARMv8.1), and every function must return the same bits both ways. Then `test/guest/arm64_bridge_guest.c`: constructors, the stack protector, libc calls, variadic `snprintf` with stack arguments, the guest's `va_list` given to `vsnprintf`, a guest comparator in host `qsort` (also nested), four `pthread_create` threads, `__cxa_atexit`, and calls with ten integer and two double arguments in both directions. Every check runs on the interpreter and on the JIT. Last, `test/guest/arm64_bench.c` (compute, float/NEON, indirect calls, a memory chase, small libc calls, a guest `qsort` comparator) natively and on the JIT: the ratio, the JIT's first-call translation cost, and the share of time in host functions with the transitions per run |
 | `winapk-gl-test` | ANGLE (WARP or SwiftShader on CI) opens the app's display through `gl_surface`, a context of the test's clears and scissor-clears a pbuffer, and the frame `gl_read_current` reads back has the right colors, top row first; then two threads with a context each on the app's display draw a buffer object's strip, one after the other made its context current and then both at once, and each reads back its own colour (`host/gl/gl_turn.h`) |
@@ -405,6 +405,15 @@ nobody has to find them again.
   Dreamehome's `libnesec.so`) ships `.dynstr` and the symbols' values
   encrypted and decrypts them in its `init_array`, and only then is its
   `JNI_OnLoad` there.
+- A public library's name on a library of the app's own (`libicuuc.so` in a .NET or Qt app): bionic looks for a
+  needed name among the libraries the app's namespace has loaded before it asks the system's, so the app's library
+  is the one used once the app loaded its own file of that name by path, for a `DT_NEEDED` entry and for `dlopen`
+  of the name. A file that is only in the app's library directory is not mapped for a `DT_NEEDED` entry: on a
+  device the system's is already loaded, and the shim answers. The linker does the same (`winapk-linker-test`).
+  Not modelled: for public libraries that are not already loaded in an app process bionic searches the app's
+  directory first; all of them are answered from the shim.
+- A symbol named by several relocations of one link is looked up once, and a damaged library (cut short, bytes
+  changed in its headers or dynamic section) is refused or read within its bounds, never past them.
 - Bionic's `dladdr` only names a symbol whose `[value, value + size)` covers
   the address. A symbol of size 0 is never reported.
 - Guest paths are UTF-8. On Windows a `std::filesystem::path` built from a
@@ -613,6 +622,19 @@ nobody has to find them again.
   drive path, not an Android one. Gated by `-Dwinapk.android.root`, set only by
   winapk-runtime, so a plain JVM is unchanged. Tests: `winapk-paths-test`
   (the C++ table) and `AndroidPathsTest` (the java.io/java.nio string form).
+- One rule says which paths are Android's (`include/winapk/android_paths.h`, stated again in `WinApkPaths.java`):
+  one leading `/`, not `//host/share` and not `/C:/x`. `/a:b`, `/C:` and `/C:x` are Android names, in Java too. A
+  host path inside a longer one is taken only right after `/` or the process's working directory (what SQLite's
+  `unixFullPathname` makes of a host path); anywhere else `X:` is a name, so a path an app builds from a directory
+  of its own and a name it was given (a zip entry's) stays in that directory.
+- The permission store (`<data>\appops`) is refused to an app's process by the path mapping (`paths.cpp`
+  `in_permission_store`; on a device it is system_server's and an app gets `EACCES`, here the path names
+  nothing). A wider list (`gms\`, `system_ce\`, `staging\`, `run\`, other packages' data) was not applied: the
+  runtime's own code reaches those from the app's process through the same opens (`RunLock` through the shim's
+  `open`, `CrossAppDoorbell`, `PackageInstallerBackend`'s staging, `GmsStore`, the in-process contacts provider),
+  so refusing them needs a way to tell the runtime's own callers from the app's: a design issue first. For the
+  same reason Java is refused only what changes the store by its host path (the runtime's own Java reads it
+  there): java.io's write opens and `File`'s and java.nio's calls that make, write, move, link or delete a file.
 
 ### GitHub
 
@@ -735,7 +757,13 @@ applies on Windows, where `FileDescriptor` holds a `handle`.
   stack-guard encodings and could also match data bytes.
 - `dlclose` never unloads; libraries stay mapped until exit, as if loaded
   with `RTLD_NODELETE`. Linker namespaces are checked and not used (there is
-  one). `android_dlopen_ext`'s `extinfo` is honoured as bionic's: the reserved
+  one). One namespace rule is applied: a file in `/system`, `/system_ext`,
+  `/apex`, `/vendor`, `/product` or `/odm` that is not a public library at
+  Android's path does not open by its path (`libart.so`), with bionic's "is
+  not accessible for the namespace" message. Unlike a device: the message
+  names "(unknown)" for the caller and a fixed `clns-4`; the path is compared
+  as text, not by `realpath`; `DT_NEEDED` entries are not checked; bionic's
+  exempt list for apps targeting below API 24 is not modelled. `android_dlopen_ext`'s `extinfo` is honoured as bionic's: the reserved
   address, a library read from a file descriptor at an offset, the RELRO
   written to a file (for a newly loaded library, after relocation and before
   its constructors); `ANDROID_DLEXT_USE_RELRO` keeps the library's own RELRO,
@@ -763,10 +791,47 @@ applies on Windows, where `FileDescriptor` holds a `handle`.
   leaves by `siglongjmp` works; one that sets another pc inside that function
   (a managed runtime's null check) ends the app, and the JIT, which has the
   registers, runs the library from the next start.
+- Real-time signals are queued up to the kernel's starting `RLIMIT_SIGPENDING` for the PC's memory (physical
+  memory / 262144, 10 at least), counted over the process; past it the sender gets `EAGAIN`, `kill()` too, where
+  Linux sends that one without its `siginfo`. A POSIX timer's signal is never refused.
+  `getrlimit(RLIMIT_SIGPENDING)` still answers unlimited.
+- A POSIX timer whose signal is ignored, by `SIG_IGN` or by default, keeps expiring, as on Android 14's kernels
+  (Linux 6.13 and later differ for a signal ignored by default). Timer signals are sent without waiting for the
+  target thread: one thread (`late_main`) looks again at each thread that has a posted signal, one entry a thread.
+- An arm64 handler on the alternate stack starts 1 KiB below its top, where the kernel's signal frame is on a
+  device: a host call of the handler's copies stack words from above its sp.
 - Android code does not probe the stack, so guest threads need fully committed
   stacks.
 - `errno` values are Linux numbers. Every shim function that sets `errno` has
   to translate.
+- A library with an import nothing defines loads, the import bound to a stub
+  that returns zero; Bionic's `dlopen` fails with "cannot locate symbol". The
+  behaviour is unchanged, but the difference is now logged at the load
+  (`[win.apk] stub-imports: library=...`, one line per library) and totalled
+  at the end of the log, so it can be counted across the sweep before a
+  library is refused as Bionic refuses it. The total is missing from a run
+  that ended through the shim's `exit`/`_exit`, a fatal signal or the
+  launcher's kill; the per-library lines are there.
+- System properties are one list for native code and Java
+  (`include/winapk/device_props.inc`; they were two tables, the shim's nine
+  properties at API 29 against Java's). Native code before the app's push,
+  and an `--exec` child, now read Android 14's values: SDK 34, ABI lists with
+  `arm64-v8a`, `ro.kernel.qemu` unset. Known differences that remain:
+  `persist.sys.timezone` (the shim answers Windows' zone, Java ""),
+  `Build.CPU_ABI` and `os.arch`, which stay x86_64 in an app whose primary ABI
+  is arm64-v8a (Android's native bridge makes them the app's),
+  `SystemProperties.set()` a no-op in Java while `__system_property_set`
+  writes the native store, and an `--exec` child gets the list's defaults,
+  not its parent's per-app values.
+- Raw system calls go by one table for x86_64 and arm64
+  (`include/winapk/linux_syscalls.h`). On x86_64 this corrected three
+  numbers: raw `inotify_add_watch` and `inotify_rm_watch` are 254 and 255
+  (they were answered at 253 and 254), 253 is `inotify_init`; raw `faccessat`
+  and `fchmodat` take three arguments, as the kernel's do, and ignore the
+  fourth register. Still `-ENOSYS` on both: `getdents64`, `statx`, `pselect6`,
+  `clone`/`clone3`, `faccessat2`, `fchdir`, `renameat2`. On arm64 a raw `exit`
+  (SVC 93) ends the process, not only the thread; the shim's `umask` answers
+  022 whatever is set, where Android's zygote gives an app 077.
 
 ### Thunks and JNI
 
@@ -1273,10 +1338,11 @@ left:
   open: jump tables (BR into the function now leaves it), exclusives and LSE
   atomics without the interpreter, and coverage on real apps' libraries.
 - Signals (a guest `SIGSEGV` handler, Unity's and Mono's null checks). Raw
-  `SVC` system calls are answered by arm64's numbers (`arm64_abi.cpp`'s
-  `linux_syscall`: memory, futex, ids, clocks, files and the calls whose
-  structs both ABIs share; the rest `-ENOSYS`, logged once each); not done:
-  `clone`, `getdents64` and the socket calls. ELF TLS through TLSDESC (libraries built for API 29 or
+  `SVC` system calls are answered by arm64's numbers, from the table x86_64's
+  go by (`include/winapk/linux_syscalls.h`; `arm64_abi.cpp`'s
+  `linux_syscall` keeps memory and the calls with arm64's own structures or
+  flags; the socket calls are answered as for x86_64; the rest `-ENOSYS`,
+  logged once each); not done: `clone` and `getdents64`. ELF TLS through TLSDESC (libraries built for API 29 or
   later that use `thread_local`) is done: `R_AARCH64_TLSDESC` points the
   descriptor at a bridge intrinsic that answers the offset from `TPIDR_EL0`
   through `elf_tls.cpp`'s blocks and changes only `x0`

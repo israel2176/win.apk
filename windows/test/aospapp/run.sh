@@ -2,8 +2,10 @@
 # AOSP 14's own activity lifecycle on a plain JVM (docs/research/aosp-app.md, step A1): builds
 # lib/aosp-app.jar over a staged runtime, the host library (plainjvm_host.cpp: the host natives and
 # the host's graphics redirect) and AospAppLifecycleTest.java, and runs it; then MagnifierTest.java (the
-# text magnifier's popup as a window's child layers) on the same harness; then StateRestoreTest.java (the
-# task kept across the end of the app's process), one run per process.
+# text magnifier's popup as a window's child layers) on the same harness; then TaskRulesTest.java (the
+# task's rules: no-history activities, startActivities' flags, what a start with no package named may
+# reach, TRIM_MEMORY_UI_HIDDEN, onTopResumedActivityChanged with the host window's focus); then
+# StateRestoreTest.java (the task kept across the end of the app's process), one run per process.
 #
 #   windows/test/aospapp/run.sh <stage> <deps> [out] [full android-framework.jar]
 #
@@ -15,13 +17,13 @@
 # <deps> is the folder windows/test/aospgfx/fetch.sh <deps> linux fills (android-all 14,
 # Robolectric's native runtime for this platform, ICU's data); build_aosp_app.sh adds ASM. Linux; prints the
 # callbacks and ends with "ALL PASSED" (exit 0) or the first difference from Android's order, then the
-# magnifier's checks and its own "ALL PASSED" or "FAILED", then each restore run's checks and a last
-# "ALL PASSED" or "FAILED: <run>".
+# magnifier's checks and its own "ALL PASSED" or "FAILED", the task rules' the same, then each restore
+# run's checks and a last "ALL PASSED" or "FAILED: <run>".
 #
-# AOSPAPP_TESTS (a test hook: the parts to run, of "lifecycle magnifier restore", all by default) lets CI
+# AOSPAPP_TESTS (a test hook: the parts to run, of "lifecycle magnifier tasks restore", all by default) lets CI
 # run the restore test in a step of its own, which fails the run, beside the informational ones.
 set -euo pipefail
-TESTS=" ${AOSPAPP_TESTS:-lifecycle magnifier restore} "
+TESTS=" ${AOSPAPP_TESTS:-lifecycle magnifier tasks restore} "
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 STAGE="$(cd -- "${1:?usage: run.sh <stage> <deps> [out] [full android-framework.jar]}" && pwd)"
@@ -47,7 +49,7 @@ CP="$L/aosp-app.jar:$L/aosp-views.jar:$L/aosp-resources.jar:$L/aosp-graphics.jar
 echo "== the test"
 rm -rf "$OUT/classes"
 "$JAVA_HOME/bin/javac" -nowarn -cp "$CP" -d "$OUT/classes" "$HERE/AospAppLifecycleTest.java" "$HERE/MagnifierTest.java" \
-    "$HERE/StateRestoreTest.java"
+    "$HERE/StateRestoreTest.java" "$HERE/TaskRulesTest.java"
 # As winapk-runtime starts an app's JVM: no verification of the app's and the framework's classes
 # (a class AOSP's reach only on a path not taken may name one Win.apk lacks), AOSP's graphics and
 # views on, the framework's resources and fonts from the stage, ICU's data from the native runtime's.
@@ -71,6 +73,10 @@ fi
 if [[ "$TESTS" == *" magnifier "* ]]; then
     echo "== the magnifier"
     run_test com.winapk.lifecycletest.MagnifierTest
+fi
+# The task's rules (TaskRulesTest.java).
+if [[ "$TESTS" == *" tasks "* ]]; then
+    run_test com.winapk.lifecycletest.TaskRulesTest
 fi
 [[ "$TESTS" == *" restore "* ]] || exit 0
 # An app's task across the end of its process (StateRestoreTest.java): each run is one process of the

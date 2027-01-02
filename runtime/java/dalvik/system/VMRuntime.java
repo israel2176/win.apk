@@ -23,6 +23,7 @@
 //   public Object newNonMovableArray(Class<?>, int)
 //   public Object newUnpaddedArray(Class<?>, int)
 //   public void registerNativeAllocation(long) / registerNativeFree(long)
+//   public void clearGrowthLimit() / clampGrowthLimit()
 //   public String[] getRuntimeFeatures()
 //   public void setHiddenApiExemptions(String...)        // newer
 //   public static void setProcessDataDirectory(String)   // handleBindApplication's data-dir hand-off
@@ -62,6 +63,62 @@ public final class VMRuntime {
     private boolean targetSdkVersionSet = false;
 
     private VMRuntime() {}
+
+    // The heap's two sizes, which a device's ART is started with: dalvik.vm.heapsize, the
+    // hard cap (ActivityManager.getLargeMemoryClass), and dalvik.vm.heapgrowthlimit, the limit
+    // an app without android:largeHeap has (getMemoryClass). They are derived once, here,
+    // from HotSpot's -Xmx: the large one is -Xmx clamped to [96, 512] MB (a high-RAM phone's
+    // is 512, never the whole RAM), the growth limit half of it, which leaves the framework's
+    // own objects room under -Xmx. Runtime.maxMemory() answers the growth limit from the
+    // moment this class is loaded (Boot's setProcessDataDirectory, before any of the app's
+    // code), as ART's does: before that it is HotSpot's, which is what is read here.
+    private static final int HEAP_SIZE_MB;
+    private static final int HEAP_GROWTH_LIMIT_MB;
+    static {
+        long m = Runtime.getRuntime().maxMemory();
+        int mb = (m <= 0 || m == Long.MAX_VALUE) ? 512 : (int) Math.min(m / (1024 * 1024), 512);
+        HEAP_SIZE_MB = Math.max(96, mb);
+        HEAP_GROWTH_LIMIT_MB = Math.max(16, HEAP_SIZE_MB / 2);
+        setRuntimeGrowthLimit(HEAP_GROWTH_LIMIT_MB);
+    }
+
+    /** Win.apk's java.lang.Runtime answers maxMemory() with the limit it is given here
+     *  (windows/java/java_base_patch/java/lang/Runtime.java). A JVM without that Runtime
+     *  (a test on a stock JDK) has no such method, and its maxMemory() stays HotSpot's. */
+    private static void setRuntimeGrowthLimit(int mb) {
+        try {
+            java.lang.reflect.Method set = Runtime.class.getDeclaredMethod("setGrowthLimit", long.class);
+            set.setAccessible(true);
+            set.invoke(null, mb * 1024L * 1024L);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // a stock java.lang.Runtime, or java.lang not opened
+        }
+    }
+
+    /** Mac.apk-internal: dalvik.vm.heapgrowthlimit in MB, the device's memory class. On a
+     *  device ActivityManager reads the system property ART was started with; here both read
+     *  this one value. */
+    public static int heapGrowthLimitMb() {
+        return HEAP_GROWTH_LIMIT_MB;
+    }
+
+    /** Mac.apk-internal: dalvik.vm.heapsize in MB, the device's large memory class. */
+    public static int heapSizeMb() {
+        return HEAP_SIZE_MB;
+    }
+
+    /** AOSP: drop the growth limit, so that the heap may grow to the hard cap.
+     *  ActivityThread.handleBindApplication calls it for an app with android:largeHeap, and
+     *  from then on Runtime.maxMemory() is the large memory class. */
+    public void clearGrowthLimit() {
+        setRuntimeGrowthLimit(HEAP_SIZE_MB);
+    }
+
+    /** AOSP: put the growth limit back (handleBindApplication calls it for an app without
+     *  android:largeHeap, in case the zygote's heap had grown past it). */
+    public void clampGrowthLimit() {
+        setRuntimeGrowthLimit(HEAP_GROWTH_LIMIT_MB);
+    }
 
     /** AOSP: the process-wide singleton. */
     public static VMRuntime getRuntime() {
@@ -145,10 +202,62 @@ public final class VMRuntime {
         return java.lang.reflect.Array.newInstance(componentType, minLength);
     }
 
-    /** AOSP: hint the GC about native memory pressure. The JVM GC has its own
-     *  accounting; honor as a no-op (the call must not fail). */
+    // Native memory that Java objects keep alive (a Bitmap's pixels), as ART's heap counts
+    // it (Heap::RegisterNativeAllocation, Heap::CheckGCForNative): the bytes registered and
+    // not yet freed, and the fewest they have been since the last collection asked for on
+    // their account.
+    // HotSpot collects by the Java heap alone, where a dropped Bitmap is a few dozen bytes
+    // however large its pixels, so without this they were freed only when the Java heap
+    // happened to fill.
+    private final java.util.concurrent.atomic.AtomicLong nativeBytes =
+            new java.util.concurrent.atomic.AtomicLong();
+    private volatile long nativeBytesAtLastGc;
+    private final java.util.concurrent.atomic.AtomicBoolean nativeGcRequested =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** ART's Heap::NativeAllocationGcWatermark: target_footprint / 8 * (HeapGrowthMultiplier()
+     *  + 1), the multiplier 2 for an app in the foreground. The footprint is the Java heap as
+     *  it is now; of CheckGCForNative's weighing only the new native bytes against this are
+     *  kept (the Java heap's own share is HotSpot's to judge). */
+    private static long nativeAllocationGcWatermark() {
+        return Runtime.getRuntime().totalMemory() / 8 * 3;
+    }
+
+    /** AOSP: native memory a Java object now keeps alive. Once what has been registered since
+     *  the last such collection, less what was freed, passes the watermark, a collection is
+     *  asked for, as ART's RequestConcurrentGC asks its HeapTaskDaemon: on another thread,
+     *  and one at a time. (ART's is concurrent; HotSpot's System.gc() stops the threads while
+     *  it runs.) */
     public void registerNativeAllocation(long bytes) {
-        // no-op: JVM GC manages its own native-memory pressure heuristics
+        if (bytes <= 0) return;
+        long now = nativeBytes.addAndGet(bytes);
+        long old = nativeBytesAtLastGc;
+        if (now < old) {
+            // What the last collection found unreachable is freed by the cleaners after it:
+            // the count to grow from is the smallest seen since, as ART's
+            // old_native_bytes_allocated_ (Heap::NativeMemoryOverTarget; a lost update between
+            // two threads is as harmless here as there). Left at the count the collection
+            // ended with, each collection would wait for one more watermark than the last.
+            nativeBytesAtLastGc = now;
+            return;
+        }
+        if (now - old > nativeAllocationGcWatermark() && nativeGcRequested.compareAndSet(false, true)) {
+            try {
+                Thread t = new Thread(() -> {
+                    try {
+                        System.gc();
+                    } finally {
+                        nativeBytesAtLastGc = nativeBytes.get();
+                        nativeGcRequested.set(false);
+                    }
+                }, "HeapTaskDaemon");
+                t.setDaemon(true);
+                t.start();
+            } catch (Throwable e) {
+                // No thread to be had: the allocation is not the one to fail, and the next asks again.
+                nativeGcRequested.set(false);
+            }
+        }
     }
 
     /** AOSP back-compat overload (deprecated): older callers pass an int. AOSP
@@ -160,9 +269,11 @@ public final class VMRuntime {
         registerNativeAllocation((long) bytes);
     }
 
-    /** AOSP: counterpart to registerNativeAllocation. */
+    /** AOSP: counterpart to registerNativeAllocation. As ART's, the count does not go below
+     *  zero for a free that was never registered. */
     public void registerNativeFree(long bytes) {
-        // no-op
+        if (bytes <= 0) return;
+        nativeBytes.updateAndGet(v -> v > bytes ? v - bytes : 0);
     }
 
     /** AOSP back-compat overload (deprecated int form). */

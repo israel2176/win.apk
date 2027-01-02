@@ -144,6 +144,11 @@ target_link_libraries(winapk-thunk-test PRIVATE winapk_loader)
 add_executable(winapk-linker-test test/linker_test.cpp)
 target_link_libraries(winapk-linker-test PRIVATE winapk_loader)
 
+# What the linker tells whoever loads a library Bionic would have refused (LinkerConfig::stubbed_imports):
+# the imports bound to a stand-in. Its libraries are test/build_stub_guest.sh's.
+add_executable(winapk-stubbed-imports-test test/stubbed_imports_test.cpp)
+target_link_libraries(winapk-stubbed-imports-test PRIVATE winapk_loader)
+
 # The libart.so stand-in for protectors that hook ART's class loading
 # (include/winapk/art_stand_in.h): no guest library needed.
 add_executable(winapk-art-stand-in-test test/art_stand_in_test.cpp)
@@ -204,6 +209,22 @@ add_dependencies(winapk-aot-cache-test winapk-aot-test-dll)
 add_executable(winapk-aot-stamp-test test/aot_stamp_test.cpp)
 target_include_directories(winapk-aot-stamp-test PRIVATE include)
 
+# The table of Linux system calls both architectures' numbers go by (include/winapk/linux_syscalls.h). No
+# Windows call in it. test/linux_syscalls_test.cpp.
+add_executable(winapk-linux-syscalls-test test/linux_syscalls_test.cpp)
+target_include_directories(winapk-linux-syscalls-test PRIVATE include)
+
+# The device's one list of system properties (include/winapk/device_props.inc), which the shim's store is
+# compiled from and com.macapk.loader.DeviceProps is generated from (tools/gen_device_props.py). No Windows
+# call in it. test/device_props_test.cpp.
+add_executable(winapk-device-props-test test/device_props_test.cpp)
+target_include_directories(winapk-device-props-test PRIVATE include)
+
+# Which installed apps run as arm64 apps, Android's primary ABI (include/winapk/primary_abi.h). No Windows
+# call in it. test/primary_abi_test.cpp.
+add_executable(winapk-primary-abi-test test/primary_abi_test.cpp)
+target_include_directories(winapk-primary-abi-test PRIVATE include)
+
 # What the fingerprint's and Windows Hello's answers mean to BiometricPrompt (host/user_verification.h). No
 # Windows call in it. test/user_verification_test.cpp.
 add_executable(winapk-user-verification-test test/user_verification_test.cpp)
@@ -261,6 +282,14 @@ target_include_directories(winapk-machine-load-test PRIVATE host)
 
 # The toast an Android notification becomes and the clicks that come back (test/toast_xml_test.cpp).
 add_executable(winapk-toast-xml-test test/toast_xml_test.cpp)
+
+# The PC's sensors as Android's (host/sensor_model.h): units, axes, ASensorEvent, when an event is due. No
+# Windows call in it. test/sensor_model_test.cpp.
+add_executable(winapk-sensor-model-test test/sensor_model_test.cpp)
+
+# The device's one list of system languages (host/system_locales.h), which LocaleList, Locale.getDefault()
+# and ICU all start from. No Windows call in it. test/system_locales_test.cpp.
+add_executable(winapk-system-locales-test test/system_locales_test.cpp)
 
 # Joining a Wi-Fi network for an app (host/wifi_profile.h, host/wifi_session.h): the temporary WLAN
 # profile, and the network before joined again when the app lets go, over a stand-in for Windows' WLAN
@@ -327,6 +356,7 @@ if(MINGW)
   target_link_options(winapk-exec-test PRIVATE -static)
   target_link_options(winapk-thunk-test PRIVATE -static)
   target_link_options(winapk-linker-test PRIVATE -static)
+  target_link_options(winapk-stubbed-imports-test PRIVATE -static)
   target_link_options(winapk-bionic-test PRIVATE -static)
   target_link_options(winapk-resolver-test PRIVATE -static)
   target_link_options(winapk-syscall-test PRIVATE -static)
@@ -566,8 +596,16 @@ if(WINAPK_JNI_INCLUDE)
   add_executable(winapk-video-test test/video_test.cpp host/video_decode.cpp host/video_player.cpp
                  host/audio_engine.cpp host/media_encode.cpp host/mp4_writer.cpp ${WINAPK_SOFT_CODEC_SOURCES})
   target_include_directories(winapk-video-test SYSTEM PRIVATE ${WINAPK_SOFT_CODEC_INCLUDES})
-  target_link_libraries(winapk-video-test PRIVATE ${WINAPK_SOFT_CODEC_LIBS} ole32 mf mfplat mfreadwrite mfuuid shlwapi)
+  # stb_vorbis: video_decode.cpp's Vorbis decoder (host/soft_audio.h).
+  target_link_libraries(winapk-video-test PRIVATE winapk_stb_vorbis ${WINAPK_SOFT_CODEC_LIBS} ole32 mf mfplat
+                        mfreadwrite mfuuid shlwapi)
   target_link_options(winapk-video-test PRIVATE -static)
+
+  # MediaCodec's audio decoders that need no library of their own, and Vorbis on stb_vorbis
+  # (host/soft_audio.h; test/soft_audio_test.cpp): no Windows call. Run with test/audio's folder.
+  add_executable(winapk-soft-audio-test test/soft_audio_test.cpp)
+  target_link_libraries(winapk-soft-audio-test PRIVATE winapk_stb_vorbis)
+  target_link_options(winapk-soft-audio-test PRIVATE -static)
 
   # libvulkan as an app's native code calls it (test/vulkan_test.cpp), on the loader and driver
   # beside it: run from the staged bin\, where SwiftShader stands in for a GPU.
@@ -585,8 +623,8 @@ if(WINAPK_JNI_INCLUDE)
   target_include_directories(winapk-ndk-media-test PRIVATE host include "${WINAPK_JNI_INCLUDE}"
                              "${WINAPK_JNI_INCLUDE}/win32")
   target_include_directories(winapk-ndk-media-test SYSTEM PRIVATE ${WINAPK_SOFT_CODEC_INCLUDES})
-  target_link_libraries(winapk-ndk-media-test PRIVATE ${WINAPK_SOFT_CODEC_LIBS} ole32 mf mfplat mfreadwrite mfuuid
-                        shlwapi)
+  target_link_libraries(winapk-ndk-media-test PRIVATE winapk_stb_vorbis ${WINAPK_SOFT_CODEC_LIBS} ole32 mf mfplat
+                        mfreadwrite mfuuid shlwapi)
   target_link_options(winapk-ndk-media-test PRIVATE -static)
 
   # AMediaMuxer's own checks (test/ndk_muxer_test.cpp): no Windows call, so CI runs them on Linux
@@ -719,6 +757,10 @@ add_executable(winapk-launcher-state-test test/launcher_state_test.cpp)
 # The lines of a log that "Report a problem" puts in the GitHub form, without the user's name
 # (launcher/log_excerpt.h). test/log_excerpt_test.cpp.
 add_executable(winapk-log-excerpt-test test/log_excerpt_test.cpp)
+# What a path's text says, with no Windows call (include/winapk/android_paths.h): which paths are Android's,
+# where a host path joined onto "/" or the working directory starts, the permission store's name in a path.
+# test/android_paths_test.cpp.
+add_executable(winapk-android-paths-test test/android_paths_test.cpp)
 
 # winapk-shell.dll, the thumbnail handler of the app files (shell/apk_thumbnail.cpp): Explorer shows each
 # .apk/.apkm/.xapk/.apks file's own app icon, parsed from the file (shell/apk_icon.cpp), never run. The launcher

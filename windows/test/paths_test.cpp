@@ -10,6 +10,7 @@
 
 #include "winapk/mini_bionic.h"
 
+#include "winapk/android_paths.h"
 #include "winapk/linker.h"
 #include "winapk/process_image.h"
 
@@ -248,7 +249,9 @@ void own_status() {
 
 // /proc/cpuinfo and /sys/devices/system/cpu/{possible,present,online}, read through the shim's own open as an
 // engine reads them: one "processor" block per logical processor Windows counts, the CPUID vendor, a flags line
-// with what every x86_64 processor has, and the CPU list "0-<n-1>".
+// with what every x86_64 processor has, and the CPU list "0-<n-1>". With WINAPK_ARM64_DEVICE set, as in an app
+// whose primary ABI is arm64-v8a, the text is an arm64 kernel's: the features and the core arm64 code is told of
+// (arm64::kHwcap, kMidr).
 void cpu_files() {
     const auto g_open = shim<int (WINAPK_GUEST_ABI*)(const char*, int, unsigned)>("open");
     const auto g_read = shim<int64_t (WINAPK_GUEST_ABI*)(int, void*, size_t)>("read");
@@ -275,7 +278,16 @@ void cpu_files() {
     for (size_t at = info.find("processor\t: "); at != std::string::npos; at = info.find("processor\t: ", at + 1)) {
         ++blocks;
     }
-    if (blocks != cpus || info.find("\nvendor_id\t: ") == std::string::npos ||
+    const bool arm64 = GetEnvironmentVariableA("WINAPK_ARM64_DEVICE", nullptr, 0) > 0;
+    if (arm64) {
+        const std::string first = "processor\t: 0\nBogoMIPS\t: 52.00\nFeatures\t: fp asimd\nCPU implementer\t: 0x41\n"
+                                  "CPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0xd08\nCPU revision\t: 0\n\n";
+        if (blocks != cpus || info.compare(0, first.size(), first) != 0 || info.size() < first.size() * cpus) {
+            ++g_failed;
+            std::fprintf(stderr, "FAIL arm64 /proc/cpuinfo (%zu blocks for %lu processors):\n%s\n", blocks,
+                         static_cast<unsigned long>(cpus), info.c_str());
+        }
+    } else if (blocks != cpus || info.find("\nvendor_id\t: ") == std::string::npos ||
         info.find("\nmodel name\t: ") == std::string::npos || info.find(" sse2 ") == std::string::npos ||
         info.find(" lm ") == std::string::npos || info.find("\nsiblings\t: ") == std::string::npos ||
         info.size() < 2 || info.compare(info.size() - 2, 2, "\n\n") != 0) {
@@ -292,7 +304,7 @@ void cpu_files() {
             std::fprintf(stderr, "FAIL %s: \"%s\", want \"%s\"\n", path.c_str(), got.c_str(), list.c_str());
         }
     }
-    for (const wchar_t* f : {L"\\proc\\cpuinfo", L"\\sys\\devices\\system\\cpu\\possible",
+    for (const wchar_t* f : {L"\\proc\\cpuinfo", L"\\proc\\cpuinfo.arm64", L"\\sys\\devices\\system\\cpu\\possible",
                              L"\\sys\\devices\\system\\cpu\\present", L"\\sys\\devices\\system\\cpu\\online"}) {
         DeleteFileW((scratch + f).c_str());
     }
@@ -460,6 +472,23 @@ void shown_paths() {
         }
         DeleteFileW(host(c.path).c_str());
     }
+    // A join onto the working directory names the host path after it (SQLite's
+    // unixFullPathname), by the Android name the guest changed to as well, either spelling.
+    const auto g_chdir = shim<int (WINAPK_GUEST_ABI*)(const char*)>("chdir");
+    wchar_t before[MAX_PATH];
+    GetCurrentDirectoryW(MAX_PATH, before);
+    if (g_chdir("/data/user/0/com.example.app") != 0) {
+        ++g_failed;
+        std::fprintf(stderr, "FAIL chdir to the app's data directory\n");
+    }
+    check("Android cwd + drive", host("/data/user/0/com.example.app/C:\\data\\x.db"), L"C:\\data\\x.db");
+    check("Android cwd by its other name + drive", host("/data/data/com.example.app/C:\\data\\x.db"),
+          L"C:\\data\\x.db");
+    check("not below the cwd", host("/data/user/0/com.example.app/files/C:\\data\\x.db"),
+          dirs[3] + L"\\files\\C\xF03A\\data\\x.db");
+    char back[MAX_PATH * 3];
+    WideCharToMultiByte(CP_UTF8, 0, before, -1, back, sizeof back, nullptr, nullptr);
+    g_chdir(back);
     for (size_t i = std::size(dirs); i-- > 0;) RemoveDirectoryW(dirs[i].c_str());
 }
 
@@ -618,6 +647,182 @@ void process_files() {
     RemoveDirectoryW(scratch.c_str());
 }
 
+// The permission store, <data>\appops beside the android root, is not there for an app's process
+// (paths.cpp): by no spelling does guest code open, see, replace or remove its files, while a
+// folder of the same name of the app's own is a folder like any other, and a process that runs no
+// app reaches the store.
+void permission_store() {
+    const auto g_open = shim<int (WINAPK_GUEST_ABI*)(const char*, int, unsigned)>("open");
+    const auto g_openat = shim<int (WINAPK_GUEST_ABI*)(int, const char*, int, unsigned)>("openat");
+    const auto g_close = shim<int (WINAPK_GUEST_ABI*)(int)>("close");
+    const auto g_access = shim<int (WINAPK_GUEST_ABI*)(const char*, int)>("access");
+    const auto g_unlink = shim<int (WINAPK_GUEST_ABI*)(const char*)>("unlink");
+    const auto g_rename = shim<int (WINAPK_GUEST_ABI*)(const char*, const char*)>("rename");
+    const auto g_link = shim<int (WINAPK_GUEST_ABI*)(const char*, const char*)>("link");
+    const auto g_mkdir = shim<int (WINAPK_GUEST_ABI*)(const char*, unsigned)>("mkdir");
+    const auto g_opendir = shim<void* (WINAPK_GUEST_ABI*)(const char*)>("opendir");
+    const auto g_closedir = shim<int (WINAPK_GUEST_ABI*)(void*)>("closedir");
+    const auto g_chdir = shim<int (WINAPK_GUEST_ABI*)(const char*)>("chdir");
+
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring data = std::wstring(temp) + L"winapk-store-test-" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring root = data + L"\\android", store = data + L"\\appops", app = root + L"\\data\\data\\app";
+    const std::wstring dirs[] = {data, store, root, root + L"\\data", root + L"\\data\\data", app, app + L"\\appops"};
+    for (const std::wstring& d : dirs) CreateDirectoryW(d.c_str(), nullptr);
+    const std::wstring key = store + L"\\signing-key.pub";
+    const auto write_key = [&] {
+        const HANDLE h = CreateFileW(key.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD wrote = 0;
+        WriteFile(h, "key", 3, &wrote, nullptr);
+        CloseHandle(h);
+    };
+    const auto key_intact = [&] {
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        return GetFileAttributesExW(key.c_str(), GetFileExInfoStandard, &a) && a.nFileSizeLow == 3;
+    };
+    write_key();
+    const auto utf8 = [](const std::wstring& w) {
+        char buf[MAX_PATH * 6];
+        WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, buf, sizeof buf, nullptr, nullptr);
+        return std::string(buf);
+    };
+    const std::string data8 = utf8(data), root8 = utf8(root), app8 = utf8(app);
+    winapk::set_android_root(root8.c_str());
+    winapk::set_app_data("com.example.app", app8.c_str());
+    const auto fail = [](const char* what, const std::string& path) {
+        ++g_failed;
+        std::fprintf(stderr, "FAIL permission store: %s: %s\n", what, path.c_str());
+    };
+
+    // The store's key by every spelling that leads to it: the host path, either slash and case, a
+    // way round through "..", Windows' own ways of writing a name (a final dot or space, a stream,
+    // the long-path form), a rooted host path, and Android paths that climb out of the root.
+    std::string lower = data8 + "\\appops\\signing-key.pub", slashes = lower;
+    for (char& c : slashes)
+        if (c == '\\') c = '/';
+    const std::string spellings[] = {
+        lower,
+        slashes,
+        "/" + slashes,
+        data8 + "\\APPOPS\\Signing-Key.pub",
+        data8 + "\\android\\..\\appops\\signing-key.pub",
+        data8 + "\\appops\\.\\signing-key.pub",
+        data8 + "\\appops.\\signing-key.pub",
+        data8 + "\\appops \\signing-key.pub",
+        data8 + "\\appops\\signing-key.pub::$DATA",
+        data8 + "\\appops::$INDEX_ALLOCATION\\signing-key.pub",
+        "\\\\?\\" + lower,
+        "\\\\.\\" + lower,
+        "/data/../../appops/signing-key.pub",
+        "/../appops/signing-key.pub",
+        "/data/user/0/com.example.app/../../../../appops/signing-key.pub",
+        "/sdcard/../../appops/signing-key.pub",
+        "/proc/self/../../../appops/signing-key.pub",
+    };
+    for (const std::string& path : spellings) {
+        if (GetFileAttributesW(winapk::android_host_path(path.c_str()).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            fail("the path maps to a file", path);
+        }
+        for (const int flags : {0 /* O_RDONLY */, 01 /* O_WRONLY */, 01101 /* O_WRONLY | O_CREAT | O_TRUNC */}) {
+            const int fd = g_open(path.c_str(), flags, 0600);
+            if (fd < 0) continue;
+            g_close(fd);
+            fail(flags ? "opened for writing" : "opened", path);
+        }
+        if (g_access(path.c_str(), 0) == 0) fail("access finds it", path);
+        if (g_unlink(path.c_str()) == 0) fail("unlink", path);
+        if (g_rename(path.c_str(), "/data/user/0/com.example.app/taken") == 0) fail("renamed away", path);
+        if (g_link(path.c_str(), "/data/user/0/com.example.app/linked") == 0) fail("linked", path);
+        if (!key_intact()) {
+            fail("the key changed", path);
+            write_key();
+        }
+    }
+    // The folder itself, and a new file in it; a file of the app's renamed over the key; a path
+    // relative to the working directory and to a descriptor of the folder above.
+    const std::string own = "/data/user/0/com.example.app/mine";
+    int fd = g_open(own.c_str(), 0101 /* O_WRONLY | O_CREAT */, 0600);
+    if (fd < 0) fail("the app's own file", own);
+    else g_close(fd);
+    if (void* d = g_opendir((data8 + "\\appops").c_str())) {
+        g_closedir(d);
+        fail("listed", data8 + "\\appops");
+    }
+    if (g_mkdir((data8 + "\\appops\\made").c_str(), 0700) == 0) fail("mkdir", data8 + "\\appops\\made");
+    if ((fd = g_open((data8 + "\\appops\\app-ops.json").c_str(), 0101, 0600)) >= 0) {
+        g_close(fd);
+        fail("a new file made", data8 + "\\appops\\app-ops.json");
+    }
+    if (g_rename(own.c_str(), lower.c_str()) == 0 || !key_intact()) fail("the key replaced by rename", lower);
+    wchar_t before[MAX_PATH];
+    GetCurrentDirectoryW(MAX_PATH, before);
+    if (g_chdir(data8.c_str()) == 0) {
+        if ((fd = g_open("appops/signing-key.pub", 0, 0)) >= 0) {
+            g_close(fd);
+            fail("opened relative to the working directory", "appops/signing-key.pub");
+        }
+        g_chdir(utf8(before).c_str());
+    } else {
+        fail("chdir", data8);
+    }
+    const int above = g_open(data8.c_str(), 0200000 /* O_DIRECTORY */, 0);
+    if (above >= 0) {
+        if ((fd = g_openat(above, "appops/signing-key.pub", 0, 0)) >= 0) {
+            g_close(fd);
+            fail("opened relative to a descriptor", "appops/signing-key.pub");
+        }
+        g_close(above);
+    } else {
+        fail("the folder above opens", data8);
+    }
+    // Windows' other names for the folder above: its 8.3 name, where the volume has one.
+    wchar_t short_name[MAX_PATH];
+    const DWORD sn = GetShortPathNameW(data.c_str(), short_name, MAX_PATH);
+    if (sn > 0 && sn < MAX_PATH && data != short_name) {
+        const std::string path = utf8(short_name) + "\\appops\\signing-key.pub";
+        if ((fd = g_open(path.c_str(), 0, 0)) >= 0) {
+            g_close(fd);
+            fail("opened by the 8.3 name", path);
+        }
+    }
+
+    // And the volume's own name for the drive ("\\?\Volume{...}\"), where Windows opens the key by it.
+    wchar_t volume[MAX_PATH];
+    if (data.size() > 3 && data[1] == L':' && GetVolumeNameForVolumeMountPointW(data.substr(0, 3).c_str(), volume, MAX_PATH)) {
+        const std::wstring by_volume = std::wstring(volume) + key.substr(3);
+        if (GetFileAttributesW(by_volume.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            const std::string path = utf8(by_volume);
+            if ((fd = g_open(path.c_str(), 0, 0)) >= 0) {
+                g_close(fd);
+                fail("opened by the volume's name", path);
+            }
+            if (!winapk::refused_to_app(by_volume)) fail("not refused by the volume's name", path);
+        }
+    }
+
+    const std::string same_name = "/data/user/0/com.example.app/appops/app-ops.json";
+    if ((fd = g_open(same_name.c_str(), 0101, 0600)) < 0) fail("the app's own folder of that name", same_name);
+    else g_close(fd);
+    if (GetFileAttributesW((app + L"\\appops\\app-ops.json").c_str()) == INVALID_FILE_ATTRIBUTES) {
+        fail("its file is where it belongs", same_name);
+    }
+    if (g_unlink(same_name.c_str()) != 0) fail("unlink of the app's own", same_name);
+    if (winapk::refused_to_app(app + L"\\appops\\app-ops.json")) fail("refused", same_name);
+
+    // A process that runs no app (the system broker, --gms, an install) reaches the store.
+    winapk::set_app_data("", "");
+    if (winapk::refused_to_app(key)) fail("refused with no app", lower);
+    if ((fd = g_open(lower.c_str(), 0, 0)) < 0) fail("not opened with no app", lower);
+    else g_close(fd);
+    winapk::set_app_data("com.example.app", app8.c_str());
+
+    if (!key_intact()) fail("the key at the end", lower);
+    DeleteFileW(key.c_str());
+    DeleteFileW((app + L"\\mine").c_str());
+    for (size_t i = std::size(dirs); i-- > 0;) RemoveDirectoryW(dirs[i].c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -657,6 +862,11 @@ int main() {
     // the drive-letter scan strips the leading slash.
     check("file url drive path", host("/C:/a/b.jar"), L"C:/a/b.jar");
     check("file url drive path D", host("/D:/x/y"), L"D:/x/y");
+    // Only that: a letter, ':' and a separator (android_paths.h). Without the separator it is a
+    // name with a colon in the root, as java.io and the java.base overlay take it too.
+    check("colon name in the root", host("/a:b"), L"C:\\root\\a\xF03A" L"b");
+    check("drive letter with no separator", host("/C:"), L"C:\\root\\C\xF03A");
+    check("no drive is a digit", host("/1:/x"), L"C:\\root\\1\xF03A\\x");
 
     // A host path (drive letter, UNC, relative) passes through unchanged.
     check("host drive path", host("C:\\Users\\x\\file"), L"C:\\Users\\x\\file");
@@ -664,10 +874,28 @@ int main() {
     check("relative", host("files/sub"), L"files/sub");
     check("empty", host(""), L"");
 
-    // SQLite's unixFullPathname concatenation ("<cwd>/C:\\x" or "/C:\\x"): the
-    // last drive-letter path after a separator is the one meant.
-    check("concatenated cwd + drive", host("C:\\cwd/C:\\data\\x.db"), L"C:\\data\\x.db");
+    // SQLite's unixFullPathname concatenation ("/C:\\x", or "<cwd>/C:\\x" by either name of
+    // the working directory, the host's or the shim's getcwd): the host path is the one meant.
+    wchar_t cwd_w[MAX_PATH];
+    GetCurrentDirectoryW(MAX_PATH, cwd_w);
+    char cwd[MAX_PATH * 3];
+    WideCharToMultiByte(CP_UTF8, 0, cwd_w, -1, cwd, sizeof cwd, nullptr, nullptr);
+    std::string rooted = std::string("/") + cwd;
+    for (char& c : rooted)
+        if (c == '\\') c = '/';
+    check("concatenated cwd + drive", host((std::string(cwd) + "/C:\\data\\x.db").c_str()), L"C:\\data\\x.db");
+    check("concatenated getcwd + drive", host((rooted + "/C:\\data\\x.db").c_str()), L"C:\\data\\x.db");
     check("leading slash + drive", host("/C:\\data\\x.db"), L"C:\\data\\x.db");
+    // Only there. Under any other directory "C:" is a name, as on Android: a path an app builds
+    // from a directory of its own and a name it was given (a zip entry's "C:/Users/...") stays
+    // in that directory, and the app's check that it does holds.
+    check("drive-like name under another directory", host("C:\\not-the-cwd\\sub/C:\\data\\x.db"),
+          L"C:\\not-the-cwd\\sub/C:\\data\\x.db");
+    check("drive-like name in a relative path", host("dir/C:/Users/x"), L"dir/C:/Users/x");
+    check("drive-like name in the app's directory", host("/data/user/0/com.example.app/files/out/C:/Users/x"),
+          L"C:\\root\\data\\data\\sub-8.3\\files\\out\\C\xF03A\\Users\\x");
+    check("drive-like name in shared storage", host("/sdcard/Download/D:\\x"),
+          L"C:\\root\\sdcard\\Download\\D\xF03A\\x");
 
     // A generic Android absolute path with no special prefix nests under the root.
     check("generic /opt", host("/opt/thing"), L"C:\\root\\opt\\thing");
@@ -727,6 +955,7 @@ int main() {
     proc_fd_links();
     shown_paths();
     process_files();
+    permission_store();
 
     if (g_failed == 0) std::fprintf(stderr, "paths_test: all checks passed\n");
 

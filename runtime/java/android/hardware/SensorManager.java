@@ -12,15 +12,19 @@
 //      result. (URL in repo CLAUDE.md reading list.)
 //
 //  (2) The instance side hands back real Sensor objects for the sensors
-//      this device has, and delivers their events. A PC has none of a
-//      phone's motion or environment sensors, so the catalog is EMPTY: no
-//      accelerometer and nothing fused from one (gravity, linear
-//      acceleration, rotation vectors, orientation), no gyroscope, no
-//      magnetometer, light, proximity or step counter. The owner's decisions
-//      of November 2026 removed the synthetic "phone held upright" pose and
-//      then the gyroscope that reported 0,0,0. getDefaultSensor returns null for every type not in
-//      the catalog and PackageManager's sensor features are derived from it,
-//      the answer an Android device without the hardware gives.
+//      this device has, and delivers their events. The device's sensors are
+//      the PC's, as Windows reads them (com.macapk.loader.HostSensors): the
+//      accelerometer, the gyroscope and the light sensor of a tablet or a
+//      2-in-1, each only when the PC has it, its values in Android's units
+//      and axes (windows/host/sensor_model.h). A desktop PC has none, and the
+//      catalog is EMPTY. Nothing is made up: nothing fused from the
+//      accelerometer (gravity, linear acceleration, rotation vectors,
+//      orientation), no magnetometer, proximity or step counter. The owner's
+//      decisions of November 2026 removed the synthetic "phone held upright"
+//      pose and then the gyroscope that reported 0,0,0. getDefaultSensor
+//      returns null for every type not in the catalog and PackageManager's
+//      sensor features are derived from it, the answer an Android device
+//      without the hardware gives.
 //      A single daemon timer ticks all registered listeners at their
 //      requested-ish rate.
 //
@@ -144,9 +148,11 @@ public class SensorManager {
     //     GAME_ROTATION_VECTOR, ORIENTATION) is GONE too. It reported a
     //     made-up "phone held upright" gravity vector (upstream's
     //     POSE_ACCEL_*), which a tilt game or a level app takes as a reading.
-    //     A PC has no accelerometer, so none is reported, as on an Android
-    //     device without one. Windows' own sensor API (the accelerometer of
-    //     some 2-in-1s) is not wired yet.
+    //     A PC without an accelerometer reports none, as an Android device
+    //     without one.
+    //   * Win.apk, January 2027: ACCELEROMETER, GYROSCOPE and LIGHT are back
+    //     where the PC has the sensor, read from Windows' own sensor API
+    //     (HostSensors): real readings of real hardware, which is rung 1.
     //
     // Do not "improve" the zeros back into plausible values. A plausible lie is
     // strictly worse than an obvious one: it is what let the fabricated pressure
@@ -159,39 +165,37 @@ public class SensorManager {
      *  handing back this process-wide instance would tell an app the keyboard
      *  has a gyroscope. */
     protected SensorManager() {
-        // Synthesize the "device still" sensor set. Continuous sensors carry a
-        // 10000us (100Hz) minDelay like a typical phone.
-        // No sensor at all: see makeEvent and the header. A PC has no
-        // accelerometer (and so nothing fused from one), no gyroscope, no
-        // magnetometer, light or proximity sensor. When Windows' own sensor
-        // API is wired (a 2-in-1's real accelerometer), its sensors are added
-        // here and to MACAPK_CATALOG_TYPES together.
-        // No TYPE_STEP_COUNTER / TYPE_STEP_DETECTOR: a Mac has no pedometer.
+        // The PC's sensors, as Windows has them; none on a PC without. Continuous
+        // sensors carry the shortest period Windows reads them at as minDelay.
+        // The list and what PackageManager advertises (macapkSensorFeatures)
+        // are both HostSensors' catalog, so an advertised sensor is never one
+        // getDefaultSensor answers null for.
+        // A subclass is the manager of another device (InputDevice.getSensorManager():
+        // a touchscreen, a keyboard), which has none of the PC's sensors.
+        if (getClass() != SensorManager.class) return;
+        int[] catalog = com.macapk.loader.HostSensors.catalog();
+        for (int i = 0; i + 2 < catalog.length; i += 3) {
+            int type = catalog[i];
+            float[] range = com.macapk.loader.HostSensors.range(type);
+            mSensors.add(new Sensor(type, com.macapk.loader.HostSensors.name(type), macapkStringType(type),
+                    range[0], range[1], 0f /* mA: Windows does not say */, catalog[i + 1], catalog[i + 2]));
+        }
+        // No TYPE_STEP_COUNTER / TYPE_STEP_DETECTOR: a PC has no pedometer.
         // getDefaultSensor(TYPE_STEP_COUNTER) is THE feature-detection idiom
         // ("non-null means this device counts steps"), and an Android device
         // without a step-counter HAL returns null for it. Advertising one that
         // can only ever report 0 steps is silently wrong -- indistinguishable
         // from "you did not walk" -- where null is the honest, well-understood
         // answer every fitness app already handles.
+    }
 
-        // Guard: MACAPK_CATALOG_TYPES is what PackageManager advertises, and the
-        // adds above are what apps actually get. If those two ever disagree we
-        // are back to advertising a sensor that returns null -- the exact bug
-        // this arrangement exists to prevent -- so say so LOUDLY rather than
-        // letting it sit unnoticed for months as the last one did.
-        if (mSensors.size() != MACAPK_CATALOG_TYPES.length) {
-            com.macapk.loader.NativeLog.e("SensorManager",
-                "catalog/advertised MISMATCH: " + mSensors.size() + " sensors built vs "
-                + MACAPK_CATALOG_TYPES.length + " advertised -- hasSystemFeature will lie");
-        } else {
-            for (int type : MACAPK_CATALOG_TYPES) {
-                boolean found = false;
-                for (Sensor sn : mSensors) if (sn.getType() == type) { found = true; break; }
-                if (!found) com.macapk.loader.NativeLog.e("SensorManager",
-                    "advertised sensor type " + type + " is NOT in the built catalog"
-                    + " -- getDefaultSensor(" + type + ") will return null after"
-                    + " hasSystemFeature said yes");
-            }
+    /** Sensor.getStringType() of the types HostSensors has. */
+    private static String macapkStringType(int type) {
+        switch (type) {
+            case Sensor.TYPE_ACCELEROMETER: return Sensor.STRING_TYPE_ACCELEROMETER;
+            case Sensor.TYPE_GYROSCOPE:     return Sensor.STRING_TYPE_GYROSCOPE;
+            case Sensor.TYPE_LIGHT:         return Sensor.STRING_TYPE_LIGHT;
+            default:                        return "";
         }
     }
 
@@ -291,10 +295,11 @@ public class SensorManager {
      *  one answer, computed from the catalog, cannot drift from it.
      *
      *  Static because PackageManager answers before any Context-scoped
-     *  SensorManager exists; it reads the same table the instance ctor does. */
+     *  SensorManager exists; it reads the same catalog the instance ctor does
+     *  (HostSensors.catalog(), the one place its membership is decided). */
     public static java.util.Set<String> macapkSensorFeatures() {
         java.util.LinkedHashSet<String> f = new java.util.LinkedHashSet<>();
-        for (int type : MACAPK_CATALOG_TYPES) {
+        for (int type : com.macapk.loader.HostSensors.types()) {
             String name = macapkFeatureForType(type);
             if (name != null) f.add(name);
         }
@@ -321,11 +326,6 @@ public class SensorManager {
             default: return null;
         }
     }
-
-    /** The one place the catalog's membership is written down. The instance
-     *  constructor builds its Sensor objects from these same types, so adding or
-     *  removing a sensor moves BOTH the catalog and the advertised features. */
-    static final int[] MACAPK_CATALOG_TYPES = {};
 
     // ---- the ORIGINAL (API 1) SensorListener API -------------------------
     //
@@ -473,6 +473,10 @@ public class SensorManager {
          *  only when the incoming accuracy differs -- so it lands once, on the
          *  delivery thread, just before the first onSensorChanged. */
         int lastAccuracy;
+        /** The values last delivered, for a sensor that reports on change
+         *  (light): it gives its value once when the listener registers and
+         *  then each value that differs (Sensor.REPORTING_MODE_ON_CHANGE). */
+        float[] lastValues;
         /** At most one event in flight per registration. The real event queue
          *  is a fixed-size ring buffer: when the consumer thread falls behind,
          *  the HAL drops samples rather than growing an unbounded backlog that
@@ -503,6 +507,7 @@ public class SensorManager {
         android.os.Looper looper = (h != null) ? h.getLooper() : null;
         if (looper == null) looper = android.os.Looper.getMainLooper();
         mRegs.add(new Registration(l, s, samplingPeriodUs(rate), new android.os.Handler(looper)));
+        syncHostRate(s.getType());
         // No onAccuracyChanged here: AOSP does not fire one at registration.
         // It arrives on the delivery thread immediately before the first event
         // (see deliverTick), which is what listeners are written against.
@@ -520,11 +525,25 @@ public class SensorManager {
     }
 
     public void unregisterListener(SensorEventListener l) {
-        mRegs.removeIf(r -> r.listener == l);
+        if (mRegs.removeIf(r -> r.listener == l)) {
+            for (Sensor s : mSensors) syncHostRate(s.getType());
+        }
     }
 
     public void unregisterListener(SensorEventListener l, Sensor s) {
-        mRegs.removeIf(r -> r.listener == l && r.sensor == s);
+        if (mRegs.removeIf(r -> r.listener == l && r.sensor == s)) syncHostRate(s.getType());
+    }
+
+    /** Tells the host how often this manager's listeners read the sensor of
+     *  `type` now: the shortest of their periods, or that none listens, so
+     *  Windows keeps the sensor awake only while it is listened to. */
+    private void syncHostRate(int type) {
+        int shortest = -1;
+        for (Registration r : mRegs) {
+            if (r.sensor.getType() != type) continue;
+            if (shortest < 0 || r.rateUs < shortest) shortest = r.rateUs;
+        }
+        com.macapk.loader.HostSensors.setRate(this, type, shortest);
     }
 
     // AOSP accepts SENSOR_DELAY_* tokens OR a microsecond period. Map the
@@ -552,7 +571,9 @@ public class SensorManager {
     private void deliverTick() {
         long now = System.nanoTime();
         for (final Registration r : mRegs) {
-            long periodNs = Math.max(r.rateUs, 16000) * 1000L;
+            // Never faster than the sensor itself (SensorService raises a
+            // period below minDelay to it), nor than this timer.
+            long periodNs = Math.max(Math.max(r.rateUs, r.sensor.getMinDelay()), 16000) * 1000L;
             if (now - r.lastDeliveryNanos < periodNs) continue;
             // Consumer still holds the previous sample: drop this one rather
             // than queue it (fixed-ring-buffer semantics, see Registration).
@@ -560,6 +581,13 @@ public class SensorManager {
             r.lastDeliveryNanos = now;
             final SensorEvent ev = makeEvent(r.sensor, now);
             if (ev == null) { r.inFlight.set(false); continue; }
+            if (r.sensor.getReportingMode() == Sensor.REPORTING_MODE_ON_CHANGE) {
+                if (r.lastValues != null && java.util.Arrays.equals(r.lastValues, ev.values)) {
+                    r.inFlight.set(false);
+                    continue;
+                }
+                r.lastValues = ev.values.clone();
+            }
             // Synthesis happens on this timer thread; DELIVERY happens on the
             // registration's Looper, per AOSP's one-Looper-per-listener rule.
             // A fresh SensorEvent per tick is what makes that safe -- nothing
@@ -585,19 +613,17 @@ public class SensorManager {
         }
     }
 
-    // Build an event for the given sensor. The catalog is empty, so there is
-    // no sensor behind any type and none gets an event.
+    // Build an event for the given sensor from what the PC's sensor reads now
+    // (readingOf); none while Windows has no reading of it.
     //
     // Win.apk (November 2026): no synthetic accelerometer. The
     // made-up "phone held upright" gravity vector this file used to report
     // (and the gravity, linear-acceleration, rotation-vector and orientation
-    // sensors derived from it) is gone. A PC has no accelerometer, so this
-    // device reports none, as an Android device without one does:
-    // getDefaultSensor(TYPE_ACCELEROMETER) is null, the list has none, and
-    // PackageManager has no android.hardware.sensor.accelerometer (derived from
-    // the catalog). The
-    // gyroscope that reported 0,0,0 went the same way (November
-    // 2026): a PC has none.
+    // sensors derived from it) is gone, and so is the gyroscope that reported
+    // 0,0,0. A PC without an accelerometer reports none, as an Android device
+    // without one does: getDefaultSensor(TYPE_ACCELEROMETER) is null, the list
+    // has none, and PackageManager has no android.hardware.sensor.accelerometer
+    // (derived from the catalog).
     private SensorEvent makeEvent(Sensor s, long nowNanos) {
         float[] values = readingOf(s);
         if (values == null) return null;
@@ -612,11 +638,11 @@ public class SensorManager {
         return ev;
     }
 
-    /** The sensor's current reading, or null when nothing measures it. Every
-     *  type is null now: the catalog is empty. A sensor backed by Windows'
-     *  sensor API answers here with what the hardware reads. */
+    /** The sensor's current reading, or null when nothing measures it: what
+     *  the PC's sensor reads through Windows' sensor API, in SensorEvent's
+     *  units and axes (HostSensors). */
     private static float[] readingOf(Sensor s) {
-        return null;
+        return com.macapk.loader.HostSensors.read(s.getType());
     }
 
     // --- TriggerEventListener (one-shot sensors) -------------------------
