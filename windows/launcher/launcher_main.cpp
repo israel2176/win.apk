@@ -3559,12 +3559,22 @@ struct Job {
     std::wstring reason;  // why it failed, in a sentence
     std::wstring label;   // the app's own name once the install has written it (a new app's)
     std::shared_ptr<Gdiplus::Bitmap> icon;  // the app's icon once the install has written it
+    // What the installed app's .package says, read once when the install is done (job_ended), so that the
+    // window's painting reads no file: a system component (system_app), the Store's own app, no launcher activity.
+    bool system = false, store = false, no_launcher = false;
 };
 std::vector<Job> g_jobs;                   // this batch of installs, for the install window
 std::map<std::wstring, std::wstring> g_job_labels;  // installs that are not in the library yet: their names to show
 HWND g_install_wnd, g_log_wnd, g_log_edit, g_tip;
 HWND g_debug_wnd;  // the Threads window (debug mode)
-std::map<std::wstring, std::unique_ptr<Gdiplus::Bitmap>> g_icons;  // rounded, at the grid's size; null: no icon
+// An app's icon, rounded, at the grid's size (bmp null: no icon), with its icon.png's size and time when it
+// was read: a refresh keeps the ones whose file is as it was (keep_fresh_icons).
+struct Icon {
+    std::unique_ptr<Gdiplus::Bitmap> bmp;
+    uintmax_t size = 0;
+    fs::file_time_type time{};
+};
+std::map<std::wstring, Icon> g_icons;
 std::unique_ptr<Gdiplus::Bitmap> g_brand;  // the program's icon, for the navigation pane
 std::wstring g_selected;
 std::wstring g_status;
@@ -3665,9 +3675,10 @@ unsigned g_account_asked = 0;
 bool g_account_marker = false;
 void refresh_account();
 // The account's picture, round, at the button's size: what the runtime saved at sign-in
-// (com.macapk.gms.AccountPhoto), loaded once per account and size. Null: none, the initial shows.
+// (com.macapk.gms.AccountPhoto), read where the account or the size changes (load_account_photo), not by the
+// painting. Null: none, the initial shows.
 std::unique_ptr<Gdiplus::Bitmap> g_account_photo;
-std::wstring g_account_photo_key;  // account + size it was loaded for; cleared to load again
+void load_account_photo();
 
 HWND owner() { return g_main; }
 void show_logs(const fs::path& log);
@@ -3747,13 +3758,38 @@ Gdiplus::Bitmap* brand_icon() {
     return g_brand.get();
 }
 
+// icon.png's size and time, zeros when there is none.
+void icon_file_state(const fs::path& png, uintmax_t* size, fs::file_time_type* time) {
+    std::error_code ec;
+    *size = fs::file_size(png, ec);
+    if (ec) *size = 0;
+    *time = fs::last_write_time(png, ec);
+    if (ec) *time = fs::file_time_type{};
+}
+
 Gdiplus::Bitmap* icon_for(const App& app) {
     auto it = g_icons.find(app.name);
-    if (it != g_icons.end()) return it->second.get();
-    std::unique_ptr<Gdiplus::Bitmap> out = rounded_icon(app_dir(app.name) / L"icon.png", ipx(72));
-    Gdiplus::Bitmap* raw = out.get();
-    g_icons[app.name] = std::move(out);
+    if (it != g_icons.end()) return it->second.bmp.get();
+    const fs::path png = app_dir(app.name) / L"icon.png";
+    Icon icon;
+    icon_file_state(png, &icon.size, &icon.time);  // before the read: a file written meanwhile is read again
+    icon.bmp = rounded_icon(png, ipx(72));
+    Gdiplus::Bitmap* raw = icon.bmp.get();
+    g_icons[app.name] = std::move(icon);
     return raw;
+}
+
+// At a refresh of the library: the icons of apps that are gone or whose icon.png changed (an update's new icon)
+// are forgotten and read again when next drawn; the others stay, so that a refresh does not make the next
+// paint decode every icon on screen again.
+void keep_fresh_icons() {
+    for (auto it = g_icons.begin(); it != g_icons.end();) {
+        uintmax_t size = 0;
+        fs::file_time_type time{};
+        if (find_app(it->first)) icon_file_state(app_dir(it->first) / L"icon.png", &size, &time);
+        const bool fresh = find_app(it->first) && size == it->second.size && time == it->second.time;
+        it = fresh ? std::next(it) : g_icons.erase(it);
+    }
 }
 
 // An icon with its shadow; the monogram stands in when there is no picture.
@@ -3783,6 +3819,13 @@ struct PendingLook {
     std::wstring label;
 };
 std::map<std::wstring, PendingLook> g_pending_looks;
+
+// The look as last read, for the painting, which reads no file: the window's timers do the looking
+// (pending_look: the library's kAnimTimer for its tiles, the install window's poll_install).
+Gdiplus::Bitmap* pending_icon(const std::wstring& name) {
+    const auto it = g_pending_looks.find(name);
+    return it == g_pending_looks.end() ? nullptr : it->second.icon.get();
+}
 
 const PendingLook& pending_look(const std::wstring& name) {
     PendingLook& look = g_pending_looks[name];
@@ -3832,13 +3875,30 @@ void info(const std::wstring& text, StatusKind kind, const std::wstring& link = 
 // Which library app has each package: an install of a package the library has updates that app, and Google's
 // apps and the Store are found by package.
 std::map<std::string, std::wstring> g_packages;  // package: library name
+// Each library app's .package lines as the last refresh read them: what the painting asks (known_package),
+// which reads no file. package_of reads the file, for what has to be true now.
+std::map<std::wstring, std::vector<std::string>> g_package_lines;
 
 void scan_packages() {
     g_packages.clear();
+    g_package_lines.clear();
     for (const App& app : g_apps) {
-        const std::vector<std::string> p = package_of(app.name);
+        std::vector<std::string> p = package_of(app.name);
         if (!p.empty() && !p[0].empty()) g_packages[p[0]] = app.name;
+        g_package_lines[app.name] = std::move(p);
     }
+}
+
+const std::vector<std::string>& known_package(const std::wstring& name) {
+    static const std::vector<std::string> none;
+    const auto it = g_package_lines.find(name);
+    return it == g_package_lines.end() ? none : it->second;
+}
+
+// system_app, of the library as last read.
+bool known_system_app(const std::wstring& name) {
+    const std::vector<std::string>& p = known_package(name);
+    return !p.empty() && system_package(p[0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -3966,12 +4026,14 @@ uint64_t library_stamp() {
     return h;
 }
 uint64_t g_library_stamp = 0;
+void drop_changed_store_checks();
 
 void refresh() {
     g_library_stamp = library_stamp();
     g_apps = library();
     scan_packages();
-    g_icons.clear();
+    keep_fresh_icons();
+    drop_changed_store_checks();
     if (!find_app(g_selected)) g_selected.clear();
     rebuild_tiles();
     refresh_running();
@@ -4107,13 +4169,14 @@ fs::path account_photo_path(const std::wstring& account) {
     return gms_dir() / (name + L".img");
 }
 
-Gdiplus::Bitmap* account_photo(int s) {
-    const std::wstring key = g_account + L"|" + std::to_wstring(s);
-    if (key != g_account_photo_key) {
-        g_account_photo_key = key;
-        g_account_photo = rounded_picture(account_photo_path(g_account), s, s / 2.0f);
-    }
-    return g_account_photo.get();
+// The side of the account's picture in the pane.
+int account_photo_side() { return static_cast<int>(std::lround(px(26))); }
+
+// Reads g_account's picture: at the runtime's answer (a sign-in or sign-out may have changed it), when the
+// account shown changes and when the DPI does.
+void load_account_photo() {
+    const int s = account_photo_side();
+    g_account_photo = g_account.empty() ? nullptr : rounded_picture(account_photo_path(g_account), s, s / 2.0f);
 }
 
 // The Google account's item in the pane, above Settings: the account's picture when Google gave one at
@@ -4127,8 +4190,8 @@ void paint_account_button(Graphics& g) {
     const Color ink = hot ? g_t.text : g_t.text2;
     const float s = px(26);
     const RectF c(it.X + (it.Width - s) / 2, it.Y + (it.Height - s) / 2, s, s);
-    const int side = static_cast<int>(std::lround(s));
-    Gdiplus::Bitmap* photo = g_account.empty() ? nullptr : account_photo(side);
+    const int side = account_photo_side();
+    Gdiplus::Bitmap* photo = g_account.empty() ? nullptr : g_account_photo.get();
     if (photo) {
         draw_image(g, photo, RectF(c.X, c.Y, static_cast<float>(side), static_cast<float>(side)));
         Gdiplus::Pen ring(hot ? g_t.accent : with_alpha(g_t.text, g_t.dark ? 70 : 45), px(1));
@@ -4148,10 +4211,11 @@ void paint_toolbar(Graphics& g) {
     const RectF& t = g_l.title;
     size_t shown = 0, running = 0;  // the library's own apps: not the system components
     for (const Tile& tile : g_tiles) shown += tile.app >= 0;
-    for (const std::wstring& r : g_running) running += !system_app(r);
+    for (const std::wstring& r : g_running) running += !known_system_app(r);
     std::wstring sub = shown == 0 ? std::wstring(tr(L"No apps installed yet")) : app_count(shown);
     if (running) sub += L"  ·  " + fmt(L"{0} running", {std::to_wstring(running)});
-    if (const std::wstring now = current_install(); !now.empty() && !system_app(now) && !g_setup_names.count(now)) {
+    if (const std::wstring now = current_install();
+        !now.empty() && !known_system_app(now) && !g_setup_names.count(now)) {
         sub += L"  ·  " + fmt(L"Installing {0}…", {job_label(now)});
     }
     const float tw = (std::max)(px(60), g_l.add.X - t.X - px(16));
@@ -4186,7 +4250,7 @@ void paint_tile(Graphics& g, int i) {
     const float s = px(72);
     const RectF ir(r.X + (r.Width - s) / 2, r.Y + px(12), s, s);
     // A new app being installed: its own icon as soon as the install has it, under the veil.
-    draw_icon(g, app ? icon_for(*app) : pending_look(t.job).icon.get(), label, ir);
+    draw_icon(g, app ? icon_for(*app) : pending_icon(t.job), label, ir);
     if (!app || is_pending(app->name)) {
         fill_round(g, ir, s * 0.22f, Color(130, 0, 0, 0));
         spinner(g, inset(ir, s * 0.3f, s * 0.3f), kWhite, px(3));
@@ -6895,7 +6959,7 @@ void refresh_account() {
         g_account.clear();
         g_accounts.clear();
         g_accounts_known = true;
-        g_account_photo_key.clear();
+        load_account_photo();
         if (g_main) InvalidateRect(g_main, nullptr, FALSE);
         return;
     }
@@ -6971,6 +7035,7 @@ void google_signed_out(const std::wstring& account, int code) {
         // Gone from the page at once; the runtime's list follows.
         g_accounts.erase(std::remove(g_accounts.begin(), g_accounts.end(), account), g_accounts.end());
         g_account = g_accounts.empty() ? L"" : g_accounts[0];
+        load_account_photo();  // the next account's, until the runtime's list
         refresh_account();
     }
     if (g_view == kSettingsView) rebuild_page();
@@ -8019,7 +8084,7 @@ void paint_embedded_title(Graphics& g, const Embedded& e, const App* app, const 
     std::wstring sub = doing;
     if (sub.empty() && e.state == Embedded::kStarting) sub = tr(e.starting);
     if (sub.empty() && app) {
-        const std::vector<std::string> p = package_of(app->name);
+        const std::vector<std::string>& p = known_package(app->name);
         if (p.size() > 2 && !p[2].empty()) sub = fmt(L"Version {0}", {utf8_to_wide(p[2])});
     }
     draw_text(g, tr(e.title), g_f.title.get(), g_t.text, RectF(t.X, t.Y, t.Width, px(26)));
@@ -8396,6 +8461,28 @@ const App* extra_store_app(size_t i, bool check, bool* wrong) {
     return c.genuine ? app : nullptr;
 }
 
+// At a refresh of the library: a reading of a copy that is no longer the library's file is forgotten, so that
+// the painting can go by the readings alone (extra_store_known) and stat no file.
+void drop_changed_store_checks() {
+    for (size_t i = 0; i < winapk::launcher::kThirdPartyStoreCount; ++i) {
+        StoreCheck& c = g_store_checks[i];
+        if (c.apk.empty()) continue;
+        const App* app = app_of_package(winapk::launcher::kThirdPartyStores[i].package);
+        std::error_code ec;
+        const bool same = app && c.apk == app->apk && c.size == fs::file_size(c.apk, ec) && !ec &&
+                          c.time == fs::last_write_time(c.apk, ec) && !ec;
+        if (!same) c = StoreCheck{};
+    }
+}
+
+// extra_store_app(i, false) for the painting: the library's app of store `i` when its copy was read as its
+// developer's, by the reading kept (refresh drops a changed file's).
+const App* extra_store_known(size_t i) {
+    const App* app = app_of_package(winapk::launcher::kThirdPartyStores[i].package);
+    const StoreCheck& c = g_store_checks[i];
+    return app && c.genuine && c.apk == app->apk ? app : nullptr;
+}
+
 // The store's item in the pane: its app in the window, or the page that says where to get it.
 void open_extra_store(size_t i) {
     if (i >= winapk::launcher::kThirdPartyStoreCount) return;
@@ -8454,7 +8541,7 @@ Row extra_store_row(size_t i) {
 void paint_extra_store(Graphics& g) {
     const auto& s = winapk::launcher::kThirdPartyStores[g_extra];
     const Embedded& e = g_extras[g_extra];
-    const App* app = extra_store_app(g_extra, false);
+    const App* app = extra_store_known(g_extra);
     paint_embedded_title(g, e, app, L"");
     if (!app) {
         paint_empty(g, kGlyphShop, fmt(L"Get {0}", {tr(s.name)}),
@@ -9518,8 +9605,8 @@ Gdiplus::Bitmap* job_icon(Job& j) {
 // install not one with no launcher activity, as InstallSuccess offers Open only for an app with a launch
 // intent.
 bool job_opens(const Job& j) {
-    if (system_app(j.name)) return false;
-    return !g_helper_ui || !has_no_launcher(package_of(j.name));
+    if (j.system) return false;
+    return !g_helper_ui || !j.no_launcher;
 }
 
 bool installs_active() {
@@ -9572,7 +9659,7 @@ void paint_install(Graphics& g, float W, float H) {
     int done = 0, failed = 0, cancelled_n = 0, shown_done = 0;  // shown_done: in the library (not Google's)
     for (const Job& j : g_jobs) {
         done += j.state == Job::kDone;
-        shown_done += j.state == Job::kDone && !system_app(j.name);
+        shown_done += j.state == Job::kDone && !j.system;
         failed += j.state == Job::kFailed;
         cancelled_n += j.state == Job::kCancelled;
     }
@@ -9601,9 +9688,8 @@ void paint_install(Graphics& g, float W, float H) {
                     sub = tr(hero->update ? L"App updated." : L"App installed.");
                 } else {
                     title = fmt(L"{0} is ready", {name});
-                    const std::vector<std::string> pkg = package_of(hero->name);
-                    sub = tr(!pkg.empty() && pkg[0] == winapk::launcher::kStorePackage ? L"It's part of Win.apk."
-                             : system_app(hero->name)                ? L"It's part of Google services."
+                    sub = tr(hero->store                             ? L"It's part of Win.apk."
+                             : hero->system                          ? L"It's part of Google services."
                              : setting(L"DesktopShortcut", 1) != 0 ? L"It's in the Start menu and on the desktop."
                                                                    : L"It's in the Start menu.");
                 }
@@ -9679,7 +9765,7 @@ void paint_install(Graphics& g, float W, float H) {
             draw_text(g, job_title(j), g_f.body_semi.get(), g_t.text, RectF(rx, r.Y + px(6), rw, px(20)));
             draw_text(g, state, g_f.caption.get(), ink, RectF(rx, r.Y + px(25), rw, px(17)));
             const float right = r.GetRight() - px(14);
-            if (j.state == Job::kDone && !system_app(j.name)) {
+            if (j.state == Job::kDone && !j.system) {
                 draw_link(g, tr(L"Open"), right, r.Y, rh, g_iv.hot == kActRowOpen + rows[k], kActRowOpen + rows[k], kRight);
             } else if (j.state == Job::kFailed) {
                 draw_link(g, tr(L"Show log"), right, r.Y, rh, g_iv.hot == kActRowLog + rows[k], kActRowLog + rows[k],
@@ -9771,6 +9857,12 @@ void job_ended(const std::wstring& name, InstallEnd::Kind how) {
                   : how == InstallEnd::kDone    ? Job::kDone
                                                 : Job::kFailed;
         j.end = GetTickCount64();
+        if (j.state == Job::kDone) {
+            const std::vector<std::string> pkg = package_of(name);
+            j.system = !pkg.empty() && system_package(pkg[0]);
+            j.store = !pkg.empty() && pkg[0] == winapk::launcher::kStorePackage;
+            j.no_launcher = has_no_launcher(pkg);
+        }
         if (j.state == Job::kFailed) {
             j.reason = how == InstallEnd::kAppRunning ? fmt(L"Close {0} first, then install it again.", {job_label(name)})
                                                       : install_failure_reason(install_log(name));
@@ -11998,6 +12090,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             make_fonts();
             g_icons.clear();
             g_brand.reset();
+            load_account_photo();
             const RECT* r = reinterpret_cast<const RECT*>(lp);
             SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
@@ -12084,6 +12177,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case WM_TIMER:
             if (wp == kAnimTimer) {
+                // A new app's icon and name as its install writes them (at most twice a second: pending_look).
+                for (const Tile& t : g_tiles) {
+                    if (t.app < 0) pending_look(t.job);
+                }
                 InvalidateRect(hwnd, nullptr, FALSE);
                 for (const Embedded* e : all_embedded()) {
                     if (e->panel && e->state == Embedded::kStarting) InvalidateRect(e->panel, nullptr, FALSE);
@@ -12580,7 +12677,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_accounts = std::move(*accounts);
             g_accounts_known = true;
             g_account = g_accounts.empty() ? L"" : g_accounts[0];
-            g_account_photo_key.clear();  // a sign-in or sign-out may have changed the picture
+            load_account_photo();  // a sign-in or sign-out may have changed the picture
             if (g_view == kSettingsView) rebuild_page();  // its Google account rows
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
