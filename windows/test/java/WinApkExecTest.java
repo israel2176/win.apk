@@ -1,6 +1,7 @@
 // WinApkExecTest -- java.lang.ProcessBuilder in Win.apk's java.base overlay (jdk.internal.util
 // .WinApkExec): an Android program (an ELF executable) is started through winapk-runtime.exe --exec,
-// a Windows program as it is, and an Android working directory is the host folder.
+// a Windows program as it is, and an Android working directory is the host folder. The command line is
+// read back as the program it starts reads it: every argument of the app's is one argument.
 //
 //   java --patch-module java.base=<lib/java_base_patch> --add-exports java.base/jdk.internal.util=ALL-UNNAMED
 //        -Dwinapk.android.root=<dir> -Dwinapk.runtime.exe=<build>\winapk-runtime.exe
@@ -14,6 +15,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -44,7 +46,7 @@ public final class WinApkExecTest {
         Map<String, String> env = new HashMap<>(System.getenv());
         env.put("WINAPK_EXEC_TEST", "set by the app");
         String[] cmd = jdk.internal.util.WinApkExec.command(new String[] {elf.getPath(), "a b", "c"}, env);
-        List<String> c = Arrays.asList(cmd);
+        List<String> c = readBack(cmd);
         check("an ELF program goes through winapk-runtime.exe --exec",
                 cmd[0].equals(runtime) && cmd[1].equals("--exec"), cmd[0] + " " + cmd[1]);
         int dash = c.indexOf("--");
@@ -56,6 +58,19 @@ public final class WinApkExecTest {
                 && c.stream().filter("--env"::equals).count() == 1, c);
         check("then the program and the app's argv", dash > 0 && c.get(dash + 1).equals(elf.getPath())
                 && c.subList(dash + 2, c.size()).equals(Arrays.asList(elf.getPath(), "a b", "c")), c);
+        // What an app may put in an argument: each is read back as it was, and none is the runtime's.
+        String[] odd = {elf.getPath(), "", "a \"q\" b", "tail\\", "a b\\", "x\" --apk \"C:\\other.apk", "--apk",
+                "tab\there", "\\\"", "no\u00a0break"};
+        Map<String, String> oddEnv = new HashMap<>(System.getenv());
+        oddEnv.put("WINAPK_EXEC_TEST", "a\" -- \"b\\");
+        String[] oddCmd = jdk.internal.util.WinApkExec.command(odd.clone(), oddEnv);
+        List<String> o = readBack(oddCmd);
+        int oddDash = o.indexOf("--");
+        check("--exec is the first argument, as written", oddCmd[1].equals("--exec"), oddCmd[1]);
+        check("an argument with quotes, a final backslash or nothing in it is one argument",
+                oddDash > 0 && o.subList(oddDash + 2, o.size()).equals(Arrays.asList(odd)), o);
+        check("and so is a variable's value", o.indexOf("WINAPK_EXEC_TEST=a\" -- \"b\\") == o.indexOf("--env") + 1
+                && o.indexOf("--env") < oddDash, o);
         String[] plain = {text.getPath(), "x"};
         check("any other file as it is", jdk.internal.util.WinApkExec.command(plain.clone(), null)[0]
                 .equals(text.getPath()), null);
@@ -71,7 +86,8 @@ public final class WinApkExecTest {
             // No app's job here (the runtime holds one): the program is this test's child as it is.
             System.clearProperty("winapk.app.job");
             // For real: ProcessBuilder, the Process's streams, waitFor.
-            ProcessBuilder pb = new ProcessBuilder(new File(args[0]).getAbsolutePath(), "exit=5", "from java");
+            ProcessBuilder pb = new ProcessBuilder(new File(args[0]).getAbsolutePath(), "exit=5", "from java",
+                    "a \"q\" b", "tail\\", "", "--apk");
             pb.environment().put("WINAPK_EXEC_TEST", "from the builder");
             Process p = pb.start();
             try (OutputStream in = p.getOutputStream()) {
@@ -82,12 +98,62 @@ public final class WinApkExecTest {
             int code = p.waitFor();
             check("the program's output", out.contains("argv:from java\n") && out.contains("env:from the builder\n")
                     && out.contains("LOWER\n"), out);
+            check("its arguments as the app gave them", out.contains("argc=7\n") && out.contains("argv:a \"q\" b\n")
+                    && out.contains("argv:tail\\\n") && out.contains("argv:\n") && out.contains("argv:--apk\n"), out);
             check("its stderr, nothing of the runtime's", err.equals("to stderr\n"), err);
             check("its exit status", code == 5, code);
         }
 
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    /** The arguments of `cmd` as the process it starts reads them: the line ProcessImpl writes (an
+     *  argument with a space and no quotes around it gets them, any other is written as it is), split as
+     *  the C runtime splits it (windows/include/winapk/command_line.h, command_line_argument). */
+    private static List<String> readBack(String[] cmd) {
+        StringBuilder line = new StringBuilder();
+        for (int i = 1; i < cmd.length; i++) {
+            String a = cmd[i];
+            boolean quoted = a.length() >= 2 && a.startsWith("\"") && a.endsWith("\"");
+            boolean space = a.isEmpty();
+            for (char ch : a.toCharArray()) space |= Character.isSpaceChar(ch) || Character.isWhitespace(ch);
+            line.append(' ').append(!quoted && space ? "\"" + a + "\"" : a);
+        }
+        List<String> out = new ArrayList<>();
+        out.add(cmd[0]);
+        String s = line.toString();
+        for (int i = 0;;) {
+            while (i < s.length() && (s.charAt(i) == ' ' || s.charAt(i) == '\t')) i++;
+            if (i >= s.length()) return out;
+            StringBuilder cur = new StringBuilder();
+            boolean in = false;
+            for (; i < s.length() && (in || (s.charAt(i) != ' ' && s.charAt(i) != '\t')); i++) {
+                char ch = s.charAt(i);
+                if (ch == '\\') {
+                    int slashes = 0;
+                    for (; i < s.length() && s.charAt(i) == '\\'; i++) slashes++;
+                    if (i < s.length() && s.charAt(i) == '"') {
+                        cur.append("\\".repeat(slashes / 2));
+                        if (slashes % 2 == 1) cur.append('"');
+                        else in = !in;
+                    } else {
+                        cur.append("\\".repeat(slashes));
+                        i--;
+                    }
+                } else if (ch == '"') {
+                    if (in && i + 1 < s.length() && s.charAt(i + 1) == '"') {
+                        cur.append('"');
+                        i++;
+                    } else {
+                        in = !in;
+                    }
+                } else {
+                    cur.append(ch);
+                }
+            }
+            out.add(cur.toString());
+        }
     }
 
     private static byte[] readAll(InputStream in) throws Exception {

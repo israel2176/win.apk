@@ -12,6 +12,12 @@
  * joins the app's process group (winapk.app.job, the job object the runtime holds): it ends when the
  * app's process ends, as the shim's programs do.
  *
+ * The command line is the one the shim writes for its own (src/bionic/process.cpp): --exec first, which
+ * says whose line it is (windows/include/winapk/command_line.h), and every argument after it written so
+ * that it is read back as one argument, whatever the app put in it (quoted). ProcessImpl only puts
+ * quotes around an argument with a space, so one with a quote of its own, or a backslash at its end,
+ * would reach the program as other arguments than the app gave, or as the runtime's.
+ *
  * Any other command (a Windows program) is left as it is, and outside Win.apk's runtime (no
  * winapk.android.root) nothing changes.
  */
@@ -37,7 +43,6 @@ public final class WinApkExec {
         String host = WinApkPaths.isAndroid(prog) ? WinApkPaths.hostPath(prog) : prog;
         if (!isAndroidProgram(host)) return cmd;
         List<String> out = new ArrayList<>();
-        out.add(runtime);
         out.add("--exec");
         out.add("--android-root");
         out.add(root);
@@ -71,7 +76,45 @@ public final class WinApkExec {
         out.add("--");
         out.add(host);
         for (String a : cmd) out.add(a);
-        return out.toArray(new String[0]);
+        // The runtime's name is ProcessImpl's to write (a path: no quote in it); the rest as the shim writes it.
+        boolean asGiven = javaQuotes();
+        String[] line = new String[out.size() + 1];
+        line[0] = runtime;
+        for (int i = 0; i < out.size(); i++) line[i + 1] = asGiven ? out.get(i) : quoted(out.get(i));
+        return line;
+    }
+
+    /** Whether ProcessImpl itself writes each argument so that it is read back as it was: only in the mode
+     *  jdk.lang.Process.allowAmbiguousCommands=false asks for, where it also refuses an argument that comes
+     *  quoted with a quote inside. In its usual mode an argument in quotes is left as it is. */
+    @SuppressWarnings("removal")
+    private static boolean javaQuotes() {
+        String allow = System.getProperty("jdk.lang.Process.allowAmbiguousCommands",
+                System.getSecurityManager() == null ? "true" : "false");
+        return "false".equalsIgnoreCase(allow) || System.getSecurityManager() != null;
+    }
+
+    /** `a` as one argument of a Windows command line, command_line.h's command_line_quoted: as it is
+     *  when nothing in it splits or groups (or would make ProcessImpl quote it), else in quotes, each
+     *  quote of its own behind a backslash and the backslashes before a quote doubled. */
+    public static String quoted(String a) {
+        boolean plain = !a.isEmpty();
+        for (int i = 0; plain && i < a.length(); i++) {
+            char c = a.charAt(i);
+            plain = c != '"' && !Character.isSpaceChar(c) && !Character.isWhitespace(c);
+        }
+        if (plain) return a;
+        StringBuilder r = new StringBuilder("\"");
+        for (int i = 0;; i++) {
+            int slashes = 0;
+            for (; i < a.length() && a.charAt(i) == '\\'; i++) slashes++;
+            if (i == a.length()) {
+                r.append("\\".repeat(slashes * 2));
+                break;
+            }
+            r.append("\\".repeat(a.charAt(i) == '"' ? slashes * 2 + 1 : slashes)).append(a.charAt(i));
+        }
+        return r.append('"').toString();
     }
 
     /** The working directory as a host folder: an Android path is mapped, any other kept. */
