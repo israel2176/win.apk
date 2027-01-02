@@ -887,8 +887,10 @@ bool run_intrinsic(Cpu& c, uint64_t target) {
             break;
         default: {  // longjmp, _longjmp, siglongjmp
             if (buf[21] != (kJmpBufMagic ^ buf[12])) {
-                // Bionic's longjmp checks the jmp_buf's checksum and aborts with this message: SIGABRT, which
-                // the app's handler may leave by a siglongjmp of its own, and no SIGILL.
+                // Bionic's longjmp checks the jmp_buf's checksum and ends in async_safe_fatal with this message:
+                // the log's line, the abort message, then abort's SIGABRT, which the app's handler may leave
+                // by a siglongjmp of its own, and no SIGILL.
+                bionic::log_line(7, "libc", "setjmp checksum mismatch");
                 bionic::set_abort_message("setjmp checksum mismatch");
                 host_call(c, reinterpret_cast<uint64_t>(mini_bionic_resolve("abort")));
                 return true;

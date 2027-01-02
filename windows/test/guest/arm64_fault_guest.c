@@ -129,13 +129,14 @@ EXPORT int fault_not_sigill(void) {
     install(kIll, (void*)count_ill, 0);
     install(kAbrt, (void*)jump_out, 0);
     install(kSegv, (void*)jump_out, 0);
-    if (sigsetjmp(g_env, 1) == 0) {
+    int sig = sigsetjmp(g_env, 1);
+    if (sig == 0) {
         siglongjmp(unfilled, 1);
     } else {
-        ok |= (g_runs == 1) << 0;
+        ok |= (g_runs == 1 && sig == kAbrt) << 0;
     }
     int (*volatile none)(void) = 0;
-    const int sig = sigsetjmp(g_env, 1);
+    sig = sigsetjmp(g_env, 1);
     if (sig == 0) {
         none();
     } else {
