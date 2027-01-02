@@ -104,9 +104,12 @@ one() {
     local rc=0
     # One argument, as ART's own runner gives every test (the name of its native library).
     # The runtime's own JVM options that change what code does (host/runtime_main.cpp): no bytecode
-    # verification, the serial collector, 16 MB stacks, a 1 GB heap.
+    # verification, the serial collector, 16 MB stacks, a 1 GB heap. System.out is UTF-8, as Android's is and
+    # ART's expected output: with the machine's own encoding a test that prints a yen sign (092-locale)
+    # passed only where the locale is a UTF-8 one.
     (cd "$w" && timeout 60 java -Xss16m -Xmx1g -XX:+UseSerialGC -XX:+UnlockDiagnosticVMOptions \
         -XX:-BytecodeVerificationRemote -XX:-BytecodeVerificationLocal -Dartrun.host="$ARTRUN_HOST" \
+        -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 \
         -javaagent:"$ARTRUN_AGENT" -cp "$w/out.jar:$ARTRUN_RT" Main arttest \
         > "$w/stdout.txt" 2> "$w/stderr.txt") || rc=$?
     if [[ $rc == 124 ]]; then printf '%s\ttimeout\n' "$t"

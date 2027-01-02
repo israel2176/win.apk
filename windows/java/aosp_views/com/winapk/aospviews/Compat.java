@@ -57,7 +57,10 @@ public final class Compat {
 
     // ---- android.text.TextUtils / android.os.StrictMode (hidden) ----
     public static String emptyIfNull(String s) { return s == null ? "" : s; }
-    public static String formatSimple(String format, Object... args) { return String.format(format, args); }
+    /** AOSP's formatSimple appends String.valueOf of each argument: ASCII digits in every locale. */
+    public static String formatSimple(String format, Object... args) {
+        return String.format(java.util.Locale.ROOT, format, args);
+    }
     public static void noteResourceMismatch(Object tag) {}
 
     // ---- android.text ----

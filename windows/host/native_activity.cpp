@@ -984,7 +984,8 @@ WINAPK_GUEST_ABI void AConfiguration_fromAssetManager(Configuration* out, void*)
         w = 360;
         h = 800;
     }
-    out->orientation = w >= h ? kOrientationLand : kOrientationPort;
+    // A square display is portrait, as Java's Configuration has it (AOSP's DisplayContent: dw <= dh).
+    out->orientation = w > h ? kOrientationLand : kOrientationPort;
     out->screen_width_dp = w;
     out->screen_height_dp = h;
     out->smallest_screen_width_dp = w < h ? w : h;

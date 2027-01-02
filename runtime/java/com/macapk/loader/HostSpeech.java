@@ -9,6 +9,9 @@ final class HostSpeech {
     static native String[] nativeVoices();
 
     /** Little-endian ints: rate, channels, how many words, each word's frame, start and end; then 16-bit PCM.
-     *  Null when Windows could not speak it. */
+     *  Null when Windows could not speak it, or nativeStop was called while it did. */
     static native byte[] nativeSynthesize(String voice, String text, double rate, double pitch);
+
+    /** Ends the nativeSynthesize under way on another thread. */
+    static native void nativeStop();
 }

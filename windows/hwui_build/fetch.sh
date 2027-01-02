@@ -12,9 +12,12 @@ get() {  # get <project> <dest> [subdir]
   if curl -sS --retry 3 -o "$S/$2.tgz" "$url" && "$PY" "$HERE/untar.py" "$S/$2.tgz" "$S/$2.tmp"; then
     mv "$S/$2.tmp" "$S/$2"; rm -f "$S/$2.tgz"; echo "ok $2"
   else
-    echo "FAIL $2 ($url)"; rm -rf "$S/$2.tmp"
+    echo "FAIL $2 ($url)"; rm -rf "$S/$2.tmp"; : > "$S/.failed"
   fi
 }
+# A project that did not arrive fails the script: a tree with one missing would only fail the build later, or be
+# cached as it is.
+mkdir -p "$S"; rm -f "$S/.failed"
 get platform/frameworks/base hwui libs/hwui &
 get platform/frameworks/base core_jni core/jni &
 get platform/frameworks/minikin minikin &
@@ -47,3 +50,4 @@ get platform/frameworks/base androidfw libs/androidfw &
 get platform/frameworks/base graphics_jni native/graphics/jni &
 get platform/external/skia skia14 &
 wait
+if [ -e "$S/.failed" ]; then rm -f "$S/.failed"; echo "fetch.sh: not every project was fetched" >&2; exit 1; fi

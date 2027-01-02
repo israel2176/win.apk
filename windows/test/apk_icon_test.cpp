@@ -2,12 +2,13 @@
 //
 //   apk_icon_test                    the built-in cases: a small APK made here (binary manifest, resource
 //                                    table with a density per configuration, an alias, an adaptive icon), a
-//                                    bundle around it, and damaged copies
+//                                    bundle around it, damaged copies, and files made to cost hours
 //   apk_icon_test <file>...          also each file: its package and what icon was found (OK or NONE)
 //
 // No Windows call: g++ -std=c++17 -I windows/shell windows/test/apk_icon_test.cpp windows/shell/apk_icon.cpp -lz
 #include "apk_icon.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -341,6 +342,38 @@ void built_in() {
         winapk::shell::find_icon(MemorySource(b), &icon);  // must return, whatever it finds
     }
     check(true, "3000 corrupted copies parsed without a crash");
+
+    // Files made to cost: a reference whose every value is a reference again, and a manifest whose attributes
+    // all name one long string. Each is answered at once, with no icon.
+    {
+        // drawable/0 has 40 values, each @drawable/0; the adaptive icon's background is @drawable/0. Followed
+        // value by value to the depth references go, that is 40^8 lookups.
+        std::vector<TypeChunk> loop = {{1, 0xfffe, {{0x03, 0}}}, {3, 0, {{0x1d, 0x00336699}}}};
+        for (int i = 0; i < 40; ++i) loop.push_back({2, static_cast<uint16_t>(160 + i), {{0x01, 0x7f020000}}});
+        const Bytes self = xml({"drawable", "adaptive-icon", "background", "foreground"}, {0x01010199},
+                               Tag{1, {}, {Tag{2, {{0, 0x01, 0x7f020000}}, {}}, Tag{3, {{0, 0x01, 0x7f030000}}, {}}}});
+        const auto start = std::chrono::steady_clock::now();
+        ok = winapk::shell::find_icon(MemorySource(zip({{"AndroidManifest.xml", manifest(0x7f010000)},
+                                                         {"resources.arsc", table({"res/a.xml"}, loop)},
+                                                         {"res/a.xml", self}})),
+                                      &icon);
+        const auto took = std::chrono::steady_clock::now() - start;
+        check(!ok && took < std::chrono::seconds(5), "a reference that fans out into itself: no icon, at once");
+    }
+    {
+        // Three tags of 60000 attributes, each attribute's name and text a 120-character string: 43 MB of
+        // copies from a manifest of 4 MB, before <application> is reached.
+        Tag heavy{5, std::vector<Attr>(60000, Attr{5, 0x03, 5, 5}), {}};
+        Tag app{2, {{0, 0x01, 0x7f010000}}, {}};
+        Tag root{1, {{3, 0x03, 4, 4}}, {heavy, heavy, heavy, app}};
+        const Bytes m = xml({"icon", "manifest", "application", "package", "com.example.icons", std::string(120, 'x')},
+                            {0x01010002}, root);
+        ok = winapk::shell::find_icon(MemorySource(zip({{"AndroidManifest.xml", m},
+                                                         {"resources.arsc", arsc},
+                                                         {values[1], picture("xxhdpi")}})),
+                                      &icon);
+        check(!ok, "a manifest that copies more text than a walk may: no icon");
+    }
 }
 
 }  // namespace

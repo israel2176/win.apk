@@ -436,6 +436,24 @@ public final class HostDocumentsProvider extends DocumentsProvider {
         return contains(dir.toLowerCase(Locale.ROOT), path.toLowerCase(Locale.ROOT));
     }
 
+    /** Whether `realPath` is a Windows drive's root, "C:/". */
+    static boolean driveRoot(String realPath) {
+        return (realPath.length() == 2 || (realPath.length() == 3 && realPath.charAt(2) == '/'))
+                && realPath.charAt(1) == ':' && Character.isLetter(realPath.charAt(0));
+    }
+
+    /** Whether Windows says the drive `root` is on is a removable one (a USB stick, a card, a disc).
+     *  One it does not answer for is not. */
+    private static boolean removable(File root) {
+        try {
+            java.nio.file.FileStore store = java.nio.file.Files.getFileStore(root.toPath());
+            return Boolean.TRUE.equals(store.getAttribute("volume:isRemovable"))
+                    || Boolean.TRUE.equals(store.getAttribute("volume:isCdrom"));
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /**
      * ExternalStorageProvider.shouldBlockFromTree (:294-343), with its host
      * analogue. DocumentsUI will not let the user pick a blocked directory for
@@ -457,6 +475,7 @@ public final class HostDocumentsProvider extends DocumentsProvider {
      *     restricts them for the initial location, everything below them: on a
      *     device those subtrees are unreachable in the picker, while the macOS panel
      *     can walk into them.
+     *     On Windows a fixed drive's root ("C:\\") is that root: the whole disk.
      * Not blocked: a removable volume's root (AOSP allows every directory on USB,
      * :305-310), the user's home and anything else on the host.
      *
@@ -466,7 +485,7 @@ public final class HostDocumentsProvider extends DocumentsProvider {
         try {
             if (dir == null || !dir.isDirectory()) return null;
             String p = realPath(dir);
-            if ("/".equals(p)) return "the host filesystem root";
+            if ("/".equals(p) || (driveRoot(p) && !removable(dir))) return "the host filesystem root";
             String androidRoot = realPath(new File(SharedStorage.androidRoot()));
             if (p.equals(androidRoot)) return "the app's android root (its whole device filesystem)";
             String sd = realPath(SharedStorage.externalStorageRoot());

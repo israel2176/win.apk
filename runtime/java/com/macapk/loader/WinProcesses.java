@@ -50,6 +50,14 @@ public final class WinProcesses {
         }
     }
 
+    /** The arguments of `pid`'s command line, its program first, or null when it is not known: a
+     *  process that cannot be asked, or an app's child program (--exec), whose arguments are the
+     *  app's. UnsatisfiedLinkError where the natives are not bound. */
+    public static java.util.List<String> arguments(int pid) {
+        String line = commandLine(pid);
+        return line == null ? null : splitCommandLine(line);
+    }
+
     /** The value of `--apk` on `pid`'s command line, or null. Quoted values are
      *  split as CommandLineToArgvW splits them (the launcher and the broker quote
      *  every argument). */

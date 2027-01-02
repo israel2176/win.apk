@@ -1596,6 +1596,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case kMsgShow: {
             if (g_embed_parent) {  // inside the launcher's window, which decides what is in front
                 ShowWindow(hwnd, SW_SHOWNA);
+                if (g_presented) signal_launcher_ready();  // it drew before it was shown, and may rest now
                 return 0;
             }
             static bool shown = false;

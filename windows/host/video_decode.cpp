@@ -768,6 +768,7 @@ struct Source::Impl {
     Com<IStream> memory;  // keeps a memory source's bytes alive
     bool decode_video = true;
     bool video = false, audio = false;
+    bool no_video_stream = false;  // the source has none: no other reader would find one
     bool video_done = false, audio_done = false;
     Layout layout;
     std::string mime;
@@ -808,6 +809,8 @@ struct Source::Impl {
                 video = !mime.empty() && read_layout(native.p, &layout);
             }
             if (video) reader->SetStreamSelection(kVideo, TRUE);
+        } else {
+            no_video_stream = true;
         }
         Com<IMFMediaType> want, got;
         if (SUCCEEDED(MFCreateMediaType(&want)) && SUCCEEDED(want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) &&
@@ -926,7 +929,8 @@ static bool read_on_gpu(IMFAttributes* attrs) {
 
 std::unique_ptr<Source> Source::open(const std::wstring& path_or_url, bool decode_video) {
     if (!mf_ready()) return nullptr;
-    // On the graphics card, then without it for a stream the reader cannot set up there.
+    // On the graphics card, then without it for a stream the reader cannot set up there. A source with no
+    // video stream (a song, a radio URL) is the first reader's: a second would only open and parse it again.
     for (bool on_gpu : {true, false}) {
         auto impl = std::make_unique<Impl>();
         impl->decode_video = decode_video;
@@ -937,7 +941,7 @@ std::unique_ptr<Source> Source::open(const std::wstring& path_or_url, bool decod
         // decoder cannot give NV12 itself.
         if (!on_gpu) attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
         if (SUCCEEDED(MFCreateSourceReaderFromURL(path_or_url.c_str(), attrs.p, &impl->reader)) && impl->setup() &&
-            (impl->video || !on_gpu))
+            (impl->video || !on_gpu || impl->no_video_stream))
             return std::unique_ptr<Source>(new Source(std::move(impl)));
     }
     return nullptr;
@@ -957,7 +961,7 @@ std::unique_ptr<Source> Source::open(std::vector<uint8_t> bytes, bool decode_vid
         Com<IMFByteStream> stream;
         if (!impl->memory || FAILED(MFCreateMFByteStreamOnStream(impl->memory.p, &stream))) return nullptr;
         if (SUCCEEDED(MFCreateSourceReaderFromByteStream(stream.p, attrs.p, &impl->reader)) && impl->setup() &&
-            (impl->video || !on_gpu))
+            (impl->video || !on_gpu || impl->no_video_stream))
             return std::unique_ptr<Source>(new Source(std::move(impl)));
     }
     return nullptr;

@@ -80,18 +80,17 @@ public final class SystemClient {
     /** On when Mac.apk Settings > Google services > "Use Google GMS" is on
      *  (this file exists; the launcher writes it, because a Dock-launched app
      *  gets no environment from the launcher). MACAPK_BROKER=1/0 overrides
-     *  either way (gates pin it). Default OFF. */
+     *  either way (gates pin it). Default OFF.
+     *  Win.apk: the launcher's setting is the one answer, and it reaches the runtime as MACAPK_BROKER
+     *  (runtime_main reads HKCU\Software\Win.apk GoogleServices): no file turns the broker on. */
     public static boolean enabled() {
         String e = System.getenv("MACAPK_BROKER");
         if (e != null && !e.isEmpty()) return "1".equals(e);
+        if (HostAppSupport.windowsHost()) return false;
         return useGoogleGmsFile().exists();
     }
 
     public static java.io.File useGoogleGmsFile() {
-        // Win.apk: the launcher's setting reaches the runtime as MACAPK_BROKER
-        // (runtime_main reads HKCU\Software\Win.apk GoogleServices); a file
-        // in the data folder is honoured too.
-        if (HostAppSupport.windowsHost()) return HostAppSupport.file("use-google-gms");
         // The Mac's real home, captured before anything may repoint user.home
         // (SharedStorage.hostHome, same as the folders switch).
         return new java.io.File(SharedStorage.hostHome(),
