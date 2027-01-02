@@ -1358,6 +1358,12 @@ public final class MacApkPackageManager extends PackageManager {
             }
         }
         if (info.applicationInfo != null) {
+            // The installed package's uid, as its own process and the broker
+            // have it (AppUids): the archive parse above is of a file, which
+            // has none, and a list of installed apps must not answer another
+            // uid than getApplicationInfo and Binder's calling uid do.
+            Manifest rm = registryManifest(row);
+            info.applicationInfo.uid = AppUids.installedUid(row.pkg, rm != null ? rm.sharedUserId : null);
             // AOSP: FLAG_INSTALLED is set for every package installed for the
             // user (the archive parse is of a not-yet-installed file, so it
             // correctly leaves it clear -- this row IS installed).
@@ -4743,14 +4749,9 @@ public final class MacApkPackageManager extends PackageManager {
         ApplicationInfo info = parsed != null ? parsed.applicationInfo(flags) : null;
         final boolean aosp = info != null;
         if (!aosp) info = ownAppInfo(flags);
-        info.uid              = AppUids.SINGLE;
         // THIS package's app uid (AppUids, per package with the broker on; the
-        // field's default otherwise) -- also when this PM answers for a peer.
-        if (AppUids.enabled()) {
-            Manifest um = manifest();
-            int u = AppUids.uidFor(this.packageName, um != null ? um.sharedUserId : null);
-            if (u > 0) info.uid = u;
-        }
+        // single uid otherwise) -- also when this PM answers for a peer.
+        info.uid              = AppUids.installedUid(this.packageName, parsed != null ? parsed.sharedUserId : null);
         info.minSdkVersion    = this.minSdk;
         info.targetSdkVersion = this.targetSdk;
         // `<application android:enabled>`. This field defaulted to true and was

@@ -48,6 +48,20 @@ public final class AppUids {
         return u;
     }
 
+    /** The uid an installed package's ApplicationInfo carries, its uid on a
+     *  device: PackageManagerService keeps one per package, and getPackageUid,
+     *  getApplicationInfo, getInstalledApplications and Binder's calling uid
+     *  all answer it. The package manager asks here for every installed
+     *  package, its own and the others', so no door can answer a different
+     *  one; the broker's uidFor is the same table. With the broker off, or
+     *  when the table cannot be read, the single uid. `sharedUserId` is the
+     *  manifest's, null when the manifest could not be read. */
+    public static int installedUid(String pkg, String sharedUserId) {
+        if (!enabled()) return SINGLE;
+        int u = uidFor(pkg, sharedUserId);
+        return u > 0 ? u : SINGLE;
+    }
+
     private static File file() {
         // Win.apk: in the data folder, beside installed_apps.json.
         if (HostAppSupport.windowsHost()) return HostAppSupport.file("app_uids.properties");
