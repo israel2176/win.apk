@@ -103,6 +103,7 @@
 #include "winapk/protector_compat.h"
 #include "winapk/arm64_aot.h"
 #include "winapk/mini_bionic.h"
+#include "winapk/primary_abi.h"
 
 namespace macapk::sqlite {
 void RegisterNativeSqliteMethods(JNIEnv* env);  // runtime/src/native_sqlite.cpp
@@ -996,27 +997,6 @@ std::wstring aot_sysroot(const fs::path& clang) {
 }
 
 fs::path arm64_libs(const fs::path& base) { return base.parent_path() / "lib" / "arm64"; }
-
-// Whether the app's arm64 library folder also holds an x86_64 library. App protectors (Virbox's
-// lib<x>_x86.so, NetEase's libnesec-x86.so, ijiami's libexec_x86.so) put one there for an x86 device
-// that runs ARM apps through a translator (Houdini): the stub picks it when Build.SUPPORTED_ABIS
-// names x86_64, and it expects that translator's hooks around it. Win.apk is not that device, so
-// such an app is shown an arm64 one instead (WINAPK_ARM64_DEVICE: Build.SUPPORTED_ABIS, /proc/cpuinfo,
-// gsm.version.baseband). Measured: Govee Home's Virbox stub loaded the x86_64 library and crashed.
-bool arm64_libs_carry_x86_64(const fs::path& base) {
-    std::error_code ec;
-    for (const auto& e : fs::directory_iterator(arm64_libs(base), ec)) {
-        if (e.path().extension() != L".so") continue;
-        HANDLE h = CreateFileW(e.path().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        unsigned char head[20] = {};
-        DWORD got = 0;
-        const bool read = ReadFile(h, head, sizeof head, &got, nullptr) && got == sizeof head;
-        CloseHandle(h);
-        if (read && std::memcmp(head, "\x7f" "ELF", 4) == 0 && (head[18] | head[19] << 8) == 62) return true;
-    }
-    return false;
-}
 
 fs::path with_suffix(const fs::path& so, const wchar_t* suffix) { return so.wstring() + suffix; }
 
@@ -2743,6 +2723,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         SetEnvironmentVariableW(L"MACAPK_BROKER", L"1");
         SetEnvironmentVariableW(L"MACAPK_APK_PATH", nullptr);  // the app that started it, not the broker's
+        SetEnvironmentVariableW(L"WINAPK_ARM64_DEVICE", nullptr);  // likewise: the broker is the x86_64 device's
         // A maintenance window: no app is open; the broker runs the jobs that are due and stops a few minutes
         // after the last (SystemServer.MAINTENANCE, BrokerJobs).
         SetEnvironmentVariableW(L"MACAPK_BROKER_MAINTENANCE", b.options.maintenance ? L"1" : nullptr);
@@ -2763,6 +2744,7 @@ int wmain(int argc, wchar_t** argv) {
     // --verify-apk too: it only reads the file; and --java-test, a test's main.
     if (b.options.gms || b.options.verify || b.options.app_links || b.options.java_test) {
         SetEnvironmentVariableW(L"MACAPK_APK_PATH", nullptr);
+        SetEnvironmentVariableW(L"WINAPK_ARM64_DEVICE", nullptr);
         HANDLE t = CreateThread(nullptr, 64 * 1024 * 1024, gms_thread, &b, STACK_SIZE_PARAM_IS_A_RESERVATION,
                                 nullptr);
         if (!t) return 1;
@@ -2826,10 +2808,12 @@ int wmain(int argc, wchar_t** argv) {
     // value inherited from the process that started this one (the broker
     // starting Play services for an app) names another app.
     SetEnvironmentVariableW(L"MACAPK_APK_PATH", b.options.apk.c_str());
-    // An app that ships an x86 translator's sidecar is shown an arm64 device (arm64_libs_carry_x86_64);
-    // like MACAPK_APK_PATH, always this run's own answer.
-    SetEnvironmentVariableW(L"WINAPK_ARM64_DEVICE",
-                            !b.options.install_only && arm64_libs_carry_x86_64(b.options.apk) ? L"1" : nullptr);
+    // An app whose primary ABI is arm64-v8a is a translated one, and is shown an ARM CPU as Android's native
+    // bridge shows it one (winapk/primary_abi.h; cpuinfo.cpp, and Build.java for the ABI lists); like
+    // MACAPK_APK_PATH, always this run's own answer.
+    SetEnvironmentVariableW(
+        L"WINAPK_ARM64_DEVICE",
+        !b.options.install_only && winapk::primary_abi_is_arm64(b.options.apk.parent_path() / "lib") ? L"1" : nullptr);
     if (b.options.install_only) {
         // The app's code is converted (its child JVM) while this process's JVM writes the app's icon and
         // name (AppMeta, on boot_thread): neither needs the other (the icon comes from the APK's

@@ -110,9 +110,8 @@ public class SystemProperties {
         KNOWN.put("ro.system.build.date.utc",             Long.toString(Build.TIME / 1000L));
         // "0"/"1", NOT "false"/"true": AOSP reads it with getInt.
         KNOWN.put("ro.debuggable",                        Build.IS_DEBUGGABLE ? "1" : "0");
-        // An app shown an arm64 device (Build's SUPPORTED_ABIS above) is shown one
-        // with a radio, as the shim's store has it (windows/src/bionic/misc.cpp).
-        if (System.getenv("WINAPK_ARM64_DEVICE") != null) KNOWN.put("gsm.version.baseband", Build.RADIO);
+        // ---- the radio's, RADIO as AOSP reads it
+        KNOWN.put("gsm.version.baseband",                 Build.RADIO);
         // The device's STABLE display density, in dpi. Every real device has
         // this set by init from build.prop before anything else runs (it is
         // write-once), and AOSP's DisplayMetrics.getDeviceDensity() reads it to

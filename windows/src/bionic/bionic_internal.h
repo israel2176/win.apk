@@ -296,9 +296,9 @@ std::string proc_maps_file_text();
 // present,online}, writes this machine's text to `host`, the file host_path() mapped it to,
 // once per process (the kernel's files, which Windows has not got).
 void refresh_cpu_file(const char* guest_path, const std::wstring& host);
-// cpuinfo.cpp: whether this app is shown an arm64 device (WINAPK_ARM64_DEVICE, set by the host for an
-// app whose arm64 library folder ships an x86 translator's sidecar): /proc/cpuinfo is an arm64
-// kernel's, and gsm.version.baseband is set.
+// cpuinfo.cpp: whether this app's primary ABI is arm64-v8a (WINAPK_ARM64_DEVICE, set by the host from
+// winapk/primary_abi.h): /proc/cpuinfo is then an arm64 kernel's, as under Android's native bridge, and the
+// ABI lists name arm64-v8a alone.
 bool arm64_device();
 
 // cacerts.cpp: the host directory that answers Android's system CA store

@@ -23,10 +23,13 @@ public class Build {
     }
 
     private static String[] macapkSupportedAbis() {
-        // An app whose arm64 library folder also ships an x86_64 library (an app protector's sidecar
-        // for an x86 device with an ARM translator) is shown an arm64 device: listing x86_64 makes its
-        // stub load that sidecar, which expects the translator's hooks (the host sets this; see
-        // arm64_libs_carry_x86_64 in runtime_main.cpp). Measured: Govee Home's Virbox Protector.
+        // An app whose primary ABI is arm64-v8a (the host sets this, windows/include/winapk/primary_abi.h)
+        // is told of an arm64 device. An open difference: on an x86_64 device with an ARM translator it
+        // reads x86_64,arm64-v8a like every app. With x86_64 listed, Virbox Protector's stub (Govee Home)
+        // loads its x86_64 library, which checks its own code, and the loader has changed that code: a raw
+        // SYSCALL instruction and a stack guard load become others in place (x86_syscall.cpp, fs_tls_patch.cpp).
+        // It then jumps to address 0xdead. This goes when those are answered with the code left as it is
+        // (docs/research/packers.md, "Virbox Protector").
         if (System.getenv("WINAPK_ARM64_DEVICE") != null) return new String[] { "arm64-v8a" };
         String host = macapkHostAbi();
         return "x86_64".equals(host) ? new String[] { "x86_64", "arm64-v8a" } : new String[] { host };
@@ -253,7 +256,7 @@ public class Build {
     // re-supply it under either name.
     public static String getSerial() { return SERIAL; }
 
-    // getRadioVersion(): baseband/radio firmware version. No radio on this host.
+    // getRadioVersion(): baseband/radio firmware version, gsm.version.baseband as AOSP reads it.
     //
     // ⚠ null, NOT the RADIO field. These are two DIFFERENT AOSP contracts and we
     // were conflating them: the deprecated Build.RADIO field falls back to
@@ -262,8 +265,12 @@ public class Build {
     // javadoc says "May return null (if, for instance, the radio is not
     // currently on)". A caller that null-checks -- the documented contract --
     // was being handed the literal string "unknown" and had no way to tell it
-    // from a real baseband version. No radio is exactly the case the null is for.
-    public static String getRadioVersion() { return null; }
+    // from a real baseband version. So null is for a property that is unset; the device's
+    // list has it (windows/include/winapk/device_props.inc), and both say what it says.
+    public static String getRadioVersion() {
+        String baseband = SystemProperties.get("gsm.version.baseband");
+        return baseband.isEmpty() ? null : baseband;
+    }
 
     // Build.Partition (API 29): describes a versioned system partition. Apps that
     // call getFingerprintedPartitions() iterate these; we expose the system

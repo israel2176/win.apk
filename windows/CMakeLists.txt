@@ -220,6 +220,11 @@ target_include_directories(winapk-linux-syscalls-test PRIVATE include)
 add_executable(winapk-device-props-test test/device_props_test.cpp)
 target_include_directories(winapk-device-props-test PRIVATE include)
 
+# Which installed apps run as arm64 apps, Android's primary ABI (include/winapk/primary_abi.h). No Windows
+# call in it. test/primary_abi_test.cpp.
+add_executable(winapk-primary-abi-test test/primary_abi_test.cpp)
+target_include_directories(winapk-primary-abi-test PRIVATE include)
+
 # What the fingerprint's and Windows Hello's answers mean to BiometricPrompt (host/user_verification.h). No
 # Windows call in it. test/user_verification_test.cpp.
 add_executable(winapk-user-verification-test test/user_verification_test.cpp)

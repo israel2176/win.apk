@@ -19,8 +19,8 @@
 // One property a line: WINAPK_DEVICE_PROP("name", "value"), both plain string literals (the generator
 // reads the text). Unset is not the same as empty: a property a device has with no value is listed with "".
 //
-// Not in the list, each answered where it is known: persist.sys.timezone (the shim names Windows' zone
-// when it is first asked for) and gsm.version.baseband (only for an app shown an arm64 device, misc.cpp).
+// Not in the list, answered where it is known: persist.sys.timezone (the shim names Windows' zone
+// when it is first asked for).
 
 // ---- ro.build.*: the build. The version is PresentedSdk's: API 34, and in the process of an app whose
 // minSdkVersion is higher, that level and its release.
@@ -65,8 +65,8 @@ WINAPK_DEVICE_PROP("ro.hardware", "apple_silicon")
 WINAPK_DEVICE_PROP("ro.hardware.egl", "emulation")
 
 // ---- the ABIs: an x86_64 device that also runs arm64-v8a code, 64-bit only. abilist32 is empty, not
-// unset: init sets all three lists. An app shown an arm64 device (WINAPK_ARM64_DEVICE) has arm64-v8a alone
-// in the lists, in both stores.
+// unset: init sets all three lists. An app whose primary ABI is arm64-v8a (WINAPK_ARM64_DEVICE) has that
+// alone in the lists, in both stores (android.os.Build says why).
 WINAPK_DEVICE_PROP("ro.product.cpu.abi", "x86_64")
 WINAPK_DEVICE_PROP("ro.product.cpu.abilist", "x86_64,arm64-v8a")
 WINAPK_DEVICE_PROP("ro.product.cpu.abilist32", "")
@@ -81,6 +81,12 @@ WINAPK_DEVICE_PROP("ro.system.build.date.utc", "1767225600")
 WINAPK_DEVICE_PROP("ro.debuggable", "0")
 WINAPK_DEVICE_PROP("ro.secure", "1")
 WINAPK_DEVICE_PROP("ro.config.low_ram", "false")
+
+// ---- the radio's baseband, which the phone process sets on every phone: Build.RADIO and
+// Build.getRadioVersion() read it. Unset is a device with no telephony, and an app that finds it empty takes
+// the device for an emulator (Virbox Protector then stops the app). There is no radio to name, so it is
+// Build's "unknown".
+WINAPK_DEVICE_PROP("gsm.version.baseband", "unknown")
 
 // The display's density in dpi, which DisplayMetrics' DENSITY_DEVICE reads. In an app's process it is the
 // density of the window the app opens in (-Dmacapk.display.density); 320 is a process with no window's.

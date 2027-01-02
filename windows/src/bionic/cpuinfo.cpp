@@ -222,11 +222,12 @@ unsigned clock_mhz(uint32_t max_leaf, const std::string& brand) {
     return static_cast<unsigned>(std::strtod(brand.c_str() + at + 1, nullptr) * 1000 + 0.5);
 }
 
-// What an arm64 kernel shows (arch/arm64/kernel/cpuinfo.c), for an app that is shown an arm64
-// device (WINAPK_ARM64_DEVICE, set by the host for an app whose arm64 library folder ships an x86
-// translator's sidecar). The Features line is what AT_HWCAP tells arm64 code (arm64::kHwcap: fp,
-// asimd) and nothing more; the core is a Cortex-A55 (implementer 0x41, part 0xd05), the most common
-// little core. Virbox Protector reads this file and stops an app whose CPU is an Intel one.
+// What an arm64 kernel shows (arch/arm64/kernel/cpuinfo.c), for an app whose primary ABI is arm64-v8a
+// (arm64_device): Android's native bridge mounts its translator's ARM text over /proc/cpuinfo in such an
+// app's process (native_bridge.cc, MountCpuinfoForInstructionSet). The Features line is what AT_HWCAP tells
+// arm64 code (arm64::kHwcap: fp, asimd) and nothing more; the core is a Cortex-A55 (implementer 0x41, part
+// 0xd05), the most common little core. Virbox Protector reads this file and stops an app whose CPU is an
+// Intel one.
 std::string arm64_cpuinfo_text() {
     const int count = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
     std::string text;
