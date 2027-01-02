@@ -72,8 +72,7 @@ void* egl_h(JNIEnv* env, jobject wrapper) {
     return reinterpret_cast<void*>(static_cast<intptr_t>(h));
 }
 
-// For a NULL handle AOSP hands
-// back the very objects it stored in EGL14.EGL_NO_CONTEXT / EGL_NO_DISPLAY /
+// For a NULL handle AOSP hands back the very objects it stored in EGL14.EGL_NO_CONTEXT / EGL_NO_DISPLAY /
 // EGL_NO_SURFACE, never a new wrapper (frameworks/base core/jni/
 // android_opengl_EGL14.cpp toEGLHandle; nativeClassInit sets those three
 // static fields to the same global refs). Apps compare by REFERENCE: WebRTC's
@@ -271,7 +270,6 @@ typedef long long    MEGLTime;
 // HandleAllocator gives a released surface id to the NEXT surface created
 // (HandleAllocator::allocate pops mReleasedList first), which would then alias
 // the app's handle.
-//
 
 struct Egl14Win { void* dpy; void* app; void* cur; };
 std::vector<Egl14Win> g_egl14Wins;   // guarded by Egl14WinLock
