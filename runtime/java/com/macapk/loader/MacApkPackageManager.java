@@ -1360,11 +1360,11 @@ public final class MacApkPackageManager extends PackageManager {
         if (info.applicationInfo != null) {
             // The installed package's uid, as its own process and the broker
             // have it (AppUids): the archive parse above is of a file, which
-            // has none, and getInstalledApplications answered 10000 for a
-            // package whose getApplicationInfo and Binder calling uid said
-            // 10001 and up.
+            // has none, and a list of installed apps must not answer another
+            // uid than getApplicationInfo and Binder's calling uid do.
             Manifest rm = registryManifest(row);
             info.applicationInfo.uid = AppUids.installedUid(row.pkg, rm != null ? rm.sharedUserId : null);
+            // AOSP: FLAG_INSTALLED is set for every package installed for the
             // user (the archive parse is of a not-yet-installed file, so it
             // correctly leaves it clear -- this row IS installed).
             info.applicationInfo.flags |= ApplicationInfo.FLAG_INSTALLED;
