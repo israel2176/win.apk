@@ -2012,6 +2012,7 @@ public final class Boot {
                 manifest.applicationMetaData, manifest.services, providerMap);
         pm.macapkSetApplicationMetaTypes(manifest.applicationMetaDataTypes);
         pm.macapkSetVersionInfo(manifest.minSdk, manifest.targetSdk, manifest.versionNameRaw, manifest.versionCode);
+        pm.macapkSetManifest(manifest);  // run()'s parse of this APK: not read a second time
         pm.macapkSetReportedDataDir(appDataDir.getAbsolutePath());
         android.content.pm.ApplicationInfo ai;
         try {

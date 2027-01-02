@@ -1760,13 +1760,24 @@ public final class MacApkPackageManager extends PackageManager {
     // BOTH routes (android:parentActivityName AND the PARENT_ACTIVITY
     // meta-data), so this was purely our gap.
     //
-    // The activity/receiver maps come from Manifest.parse, which
-    // MacApkPackageManager loads LAZILY off its own apkPath rather than being
-    // handed them by Boot: the parse is a few ms, happens at most once, and
-    // keeping it here avoids threading another constructor argument through
-    // Application/Boot for data only this class consumes.
+    // The activity/receiver maps come from Manifest.parse: the parse whoever
+    // made this package manager handed it (macapkSetManifest), else one it
+    // does LAZILY off its own apkPath, at most once.
     private volatile Manifest lazyManifest;
     private volatile boolean  lazyManifestTried;
+
+    /** The manifest of apkPath, from who made this package manager having parsed it already (Boot
+     *  for the app, SystemClient.pmFor for a broker's package): manifest() answers from it instead
+     *  of reading the same APK with the same parser a second time in one start. Android's package
+     *  manager parses a package once and answers every query from that. Nothing changes a parsed
+     *  Manifest, and its services and meta-data maps are shared with this class already. */
+    public void macapkSetManifest(Manifest m) {
+        if (m == null) return;  // manifest() reads it itself, as before
+        synchronized (this) {
+            lazyManifest = m;
+            lazyManifestTried = true;
+        }
+    }
 
     private Manifest manifest() {
         if (lazyManifestTried) return lazyManifest;

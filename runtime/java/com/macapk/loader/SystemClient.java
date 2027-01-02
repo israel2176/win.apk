@@ -839,6 +839,7 @@ public final class SystemClient {
                         m.applicationMetaData, m.services, prov);
                 pm.macapkSetApplicationMetaTypes(m.applicationMetaDataTypes);
                 pm.macapkSetVersionInfo(m.minSdk, m.targetSdk, m.versionNameRaw, m.versionCode);
+                pm.macapkSetManifest(m);
                 return pm;
             } catch (Throwable t) {
                 NativeLog.w(TAG, "cannot read " + apk + " for " + pkg + ": " + t);
