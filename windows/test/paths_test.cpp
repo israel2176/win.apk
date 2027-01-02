@@ -249,7 +249,9 @@ void own_status() {
 
 // /proc/cpuinfo and /sys/devices/system/cpu/{possible,present,online}, read through the shim's own open as an
 // engine reads them: one "processor" block per logical processor Windows counts, the CPUID vendor, a flags line
-// with what every x86_64 processor has, and the CPU list "0-<n-1>".
+// with what every x86_64 processor has, and the CPU list "0-<n-1>". With WINAPK_ARM64_DEVICE set, as in an app
+// whose primary ABI is arm64-v8a, the text is an arm64 kernel's: the features and the core arm64 code is told of
+// (arm64::kHwcap, kMidr).
 void cpu_files() {
     const auto g_open = shim<int (WINAPK_GUEST_ABI*)(const char*, int, unsigned)>("open");
     const auto g_read = shim<int64_t (WINAPK_GUEST_ABI*)(int, void*, size_t)>("read");
@@ -276,7 +278,16 @@ void cpu_files() {
     for (size_t at = info.find("processor\t: "); at != std::string::npos; at = info.find("processor\t: ", at + 1)) {
         ++blocks;
     }
-    if (blocks != cpus || info.find("\nvendor_id\t: ") == std::string::npos ||
+    const bool arm64 = GetEnvironmentVariableA("WINAPK_ARM64_DEVICE", nullptr, 0) > 0;
+    if (arm64) {
+        const std::string first = "processor\t: 0\nBogoMIPS\t: 52.00\nFeatures\t: fp asimd\nCPU implementer\t: 0x41\n"
+                                  "CPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0xd08\nCPU revision\t: 0\n\n";
+        if (blocks != cpus || info.compare(0, first.size(), first) != 0 || info.size() < first.size() * cpus) {
+            ++g_failed;
+            std::fprintf(stderr, "FAIL arm64 /proc/cpuinfo (%zu blocks for %lu processors):\n%s\n", blocks,
+                         static_cast<unsigned long>(cpus), info.c_str());
+        }
+    } else if (blocks != cpus || info.find("\nvendor_id\t: ") == std::string::npos ||
         info.find("\nmodel name\t: ") == std::string::npos || info.find(" sse2 ") == std::string::npos ||
         info.find(" lm ") == std::string::npos || info.find("\nsiblings\t: ") == std::string::npos ||
         info.size() < 2 || info.compare(info.size() - 2, 2, "\n\n") != 0) {
@@ -293,7 +304,7 @@ void cpu_files() {
             std::fprintf(stderr, "FAIL %s: \"%s\", want \"%s\"\n", path.c_str(), got.c_str(), list.c_str());
         }
     }
-    for (const wchar_t* f : {L"\\proc\\cpuinfo", L"\\sys\\devices\\system\\cpu\\possible",
+    for (const wchar_t* f : {L"\\proc\\cpuinfo", L"\\proc\\cpuinfo.arm64", L"\\sys\\devices\\system\\cpu\\possible",
                              L"\\sys\\devices\\system\\cpu\\present", L"\\sys\\devices\\system\\cpu\\online"}) {
         DeleteFileW((scratch + f).c_str());
     }

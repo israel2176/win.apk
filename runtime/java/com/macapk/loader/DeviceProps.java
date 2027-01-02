@@ -52,6 +52,7 @@ public final class DeviceProps {
         m.put("ro.debuggable", "0");
         m.put("ro.secure", "1");
         m.put("ro.config.low_ram", "false");
+        m.put("gsm.version.baseband", "unknown");
         m.put("ro.sf.lcd_density", "320");
         DEFAULTS = Collections.unmodifiableMap(m);
     }

@@ -86,6 +86,9 @@ int main() {
     check("the ABI list is the 64-bit list, then the 32-bit one", prop("ro.product.cpu.abilist") == abis);
     check("the ABI is the first of the list", abis.substr(0, abis.find(',')) == prop("ro.product.cpu.abi"));
 
+    // The phone process sets it on a device with a radio; empty or unset reads as an emulator.
+    check("the baseband is named", !prop("gsm.version.baseband").empty());
+
     // build/make: a user build has ro.debuggable=0 and ro.secure=1, an eng or userdebug one the reverse
     // of the first.
     check("a user build is not debuggable and is secure",

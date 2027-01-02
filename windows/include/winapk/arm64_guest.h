@@ -204,6 +204,15 @@ void* abi_override(const char* name);
 constexpr uint64_t kHwcap = (uint64_t{1} << 0) | (uint64_t{1} << 1);
 constexpr uint64_t kHwcap2 = 0;
 
+// The core arm64 code is told it runs on: what a read of MIDR_EL1 gives (Linux
+// emulates it for user space) and what /proc/cpuinfo says of it. A Cortex-A72
+// r0p0, an ARMv8.0 core, because libraries go by the core as well as by the
+// features: on an ARMv8.2 one (a Cortex-A55, -A75...) PyTorch's cpuinfo, which
+// XNNPACK is built on, takes FP16, SQRDMLAH and SDOT to be there whatever the
+// Features line says (src/arm/linux/aarch64-isa.c), and the interpreter has none
+// of them.
+constexpr uint32_t kMidr = 0x410fd080;
+
 // A raw Linux system call (SVC #0) from arm64 code: number `nr` (x8),
 // arguments x0-x5. False if it is not one the shim can answer; otherwise
 // *result is what the kernel would return (-errno on failure).

@@ -426,6 +426,75 @@ With this, #270 (its raw `SYSCALL`s), the converter's out-of-range
 soundcore draws its first screen, the "Terms of Use and Privacy Policy"
 dialog (about 35 s to the first frame on the test machine).
 
+## Virbox Protector (`lib<id>.so`, `lib<id>_x86.so`)
+
+Govee Home 7.8.01 (`com.govee.home`, #400). The app is arm64-only; its
+`lib/arm64-v8a` holds Virbox's loader twice, `libl68ae1757.so` (arm64) and
+`libl68ae1757_x86.so` (x86_64), and the stub's Java code loads the second when
+`Build.SUPPORTED_ABIS` names x86_64: the copy for an x86 device that runs ARM
+apps through a translator. NetEase's `libnesec-x86.so` and ijiami's
+`libexec_x86.so` lie in `lib/arm64-v8a` for the same reason, but they run in
+Win.apk, and are what it loads whether or not x86_64 is listed (below). So an
+x86_64 library in the arm64 folder does not say that an app needs an arm64
+device, which Win.apk used to take it for (#400: such an app was given
+`arm64-v8a` alone in the ABI lists, an ARM `/proc/cpuinfo` and a baseband).
+
+**The x86_64 loader checks its own code.** With x86_64 listed it jumps to
+address `0xdead` from its first constructor, before any system or libc call
+(under Wine, January 2027; the same with an ARM or an Intel `/proc/cpuinfo`, and
+with the baseband set or not). The same library, loaded by a small program on
+Linux, runs its constructors to the end; with any one of its 36 `SYSCALL`
+instructions changed to `UD2`, as the loader does (above), it jumps to `0xdead`
+there too. The other change Win.apk makes in an x86_64 library's code, the stack
+guard loads (`src/fs_tls_patch.cpp`), is caught the same way: with both turned
+off in a test build it gets on to its checks of `/proc/self/maps` and
+`TracerPid`, its raw system calls then reaching the Windows kernel. Running it
+needs both answered with the code left as it reads on a device, and then an
+x86_64 `libart.so` stand-in with what the arm64 one has.
+
+**The arm64 loader** reads `/proc/cpuinfo` and stops on an Intel CPU, and stops
+on an empty `gsm.version.baseband` (#400). It looks up `libart.so`'s own
+functions, which the arm64 stand-in answers (`include/winapk/art_stand_in.h`),
+and adds the app's code as 11 DEX files, one `addDexPath` at a time.
+
+What an app is shown, then (`include/winapk/primary_abi.h`: the app's primary
+ABI, as Android's installer picks it; an app with x86_64 libraries is never
+concerned):
+
+| | On an x86_64 device with an ARM translator | Win.apk |
+|---|---|---|
+| `/proc/cpuinfo` in an app whose primary ABI is arm64-v8a | The translator's ARM text (`native_bridge.cc`, `MountCpuinfoForInstructionSet`) | An ARM text: the features (`fp asimd`) and the core (Cortex-A72) arm64 code is also told of by `getauxval` and `MIDR_EL1` (`include/winapk/arm64_guest.h`) |
+| `gsm.version.baseband` | Set, for every app | Set (`unknown`), for every app |
+| `SUPPORTED_ABIS` and the `abilist` properties in that app | `x86_64,arm64-v8a`, as in every app | The same |
+| `Build.CPU_ABI`, `os.arch` in that app | The app's: `arm64-v8a`, `aarch64` | The PC's: `x86_64`, `amd64`, **a difference** |
+
+Measured headless under Wine (a build of `dac0a451`; "listed" is
+`x86_64,arm64-v8a` with an ARM `/proc/cpuinfo` and the baseband, what Win.apk
+does; "alone" is the same with `arm64-v8a` only, which no app gained from):
+
+| App | The old rule | Listed | Alone | Loader, in all three |
+|---|---|---|---|---|
+| soundcore 6.4.0, 3.9.7 | Terms dialog | Terms dialog | Terms dialog | `libexec_x86.so`, `libexecmain_x86.so` |
+| soundcore 5.0.39, 5.0.30 | Terms dialog | Terms dialog | Terms dialog | `libexec.so`, `libexecmain.so`, from the assets |
+| Dreamehome 2.6.7.0 | Splash screen | Splash screen | Splash screen | `libnesec-x86.so` |
+| Govee Home 7.8.01 | Does not start: abort `0x539` | Does not start: `0xdead` | Does not start: abort `0x539` | The arm64 one, the x86_64 one when listed |
+
+With what Win.apk does now ("listed", the core a Cortex-A72): the four soundcore
+versions draw the same Terms dialog, Dreamehome its first page after the splash
+screen ("Welcome to Dreamehome App!"), OpenSudoku 5.0.1, arm64-only with no
+protector, its first screen. Govee Home ends in its x86_64 loader as before, at
+`0xdead` or, in some runs of either build, with exit code 9 and no line in the log.
+
+**Open: Govee Home does not start**, with either loader. The x86_64 one, which it
+takes as on a device that lists x86_64, needs what is said above. The arm64 one,
+with `arm64-v8a` alone listed, aborts with the message `0x00000539` since every
+app is presented API 34 (#496): below API 35, by its disassembly, it asks for a
+`libart.so`/`libdexfile.so` function that opens a DEX, under several names, and
+finds none in the stand-in. Presented API 36 in a test build (before #496 an app
+was given its own targetSdk, up to 36), it goes on and adds its 11 DEX files,
+and the app then stops on a class of its own it does not find
+(`FirebaseInitProvider`), not looked into.
+
 ## What cannot work
 
 Protectors that hand the decrypted code to ART's internals instead of its

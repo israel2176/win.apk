@@ -1228,16 +1228,6 @@ std::map<std::string, std::string>& props() {
         for (const DeviceProp& p : kDeviceProps) all.emplace(p.name, p.value);
         return all;
     }();
-    // An app shown an arm64 device (arm64_device) is shown one with a radio, as phones are: Virbox
-    // Protector stops an app whose baseband is empty, which only an emulator's is. "unknown" is what
-    // Build.RADIO says, and is enough. Its ABI lists name arm64-v8a alone, as Build's SUPPORTED_ABIS do.
-    static const bool radio = [] {
-        if (!arm64_device()) return true;
-        m.emplace("gsm.version.baseband", "unknown");
-        m["ro.product.cpu.abilist"] = m["ro.product.cpu.abilist64"] = "arm64-v8a";
-        return true;
-    }();
-    (void)radio;
     return m;
 }
 
