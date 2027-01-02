@@ -373,13 +373,15 @@ std::string android_path_of(const std::wstring& host_file) {
     std::string prefix;
     size_t below = 0;
     const auto in = [&](const std::wstring& dir, const std::string& name) {
-        for (const std::wstring& d : {dir, long_name(dir)}) {
-            if (!is_under(host_file, d)) continue;
+        const auto under = [&](const std::wstring& d) {
+            if (!is_under(host_file, d)) return false;
             prefix = name;
             below = d.size() + 1;
             return true;
-        }
-        return false;
+        };
+        // The long name is asked of Windows, a walk of every directory of it: only when the name as given
+        // is not the file's.
+        return under(dir) || under(long_name(dir));
     };
     if (!(!data.empty() && !package.empty() && in(data, "/data/data/" + package)) &&
         !in(root + L"\\sdcard", "/storage/emulated/0") && !(in(root, "") && host_file.size() > below)) {
