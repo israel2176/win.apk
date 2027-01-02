@@ -409,14 +409,21 @@ WINAPK_GUEST_ABI jint nh_GetCreatedJavaVMs(JavaVM** vms, jsize size, jsize* coun
 WINAPK_GUEST_ABI jint nh_CreateJavaVM(JavaVM**, JNIEnv**, void*) { return JNI_ERR; }  // the process has its one
 WINAPK_GUEST_ABI jint nh_GetDefaultJavaVMInitArgs(void*) { return JNI_ERR; }
 
-// libnativehelper's answer to a null FileDescriptor (file_descriptor_jni.c): NullPointerException, not a fault.
-bool null_file_descriptor(JNIEnv* env, jobject fd) {
-    if (fd) return false;
-    if (jclass npe = env->FindClass("java/lang/NullPointerException")) {
-        env->ThrowNew(npe, nullptr);
-        env->DeleteLocalRef(npe);
+// libnativehelper's check (file_descriptor_jni.c, EnsureArgumentIsFileDescriptor): a null, or an object that is no
+// FileDescriptor, aborts the program with the reason, where GetObjectClass would fault with none.
+void ensure_file_descriptor(JNIEnv* env, jobject fd) {
+    const char* why = nullptr;
+    if (!fd) {
+        why = "FileDescriptor is NULL";
+    } else {
+        jclass cls = env->FindClass("java/io/FileDescriptor");
+        if (!env->IsInstanceOf(fd, cls)) why = "Argument is not a FileDescriptor";
+        env->DeleteLocalRef(cls);
     }
-    return true;
+    if (!why) return;
+    std::fprintf(stderr, "[win.apk] file_descriptor_jni: %s; aborting\n", why);
+    std::fflush(stderr);
+    std::abort();
 }
 
 jfieldID file_descriptor_field(JNIEnv* env, jobject fd) {
@@ -435,13 +442,13 @@ WINAPK_GUEST_ABI jobject nh_AFileDescriptor_create(JNIEnv* genv) {
 
 WINAPK_GUEST_ABI int nh_AFileDescriptor_getFd(JNIEnv* genv, jobject fd) {
     JNIEnv* env = host_env_of(genv);
-    if (null_file_descriptor(env, fd)) return -1;
+    ensure_file_descriptor(env, fd);
     return env->GetIntField(fd, file_descriptor_field(env, fd));
 }
 
 WINAPK_GUEST_ABI void nh_AFileDescriptor_setFd(JNIEnv* genv, jobject fd, int value) {
     JNIEnv* env = host_env_of(genv);
-    if (null_file_descriptor(env, fd)) return;
+    ensure_file_descriptor(env, fd);
     env->SetIntField(fd, file_descriptor_field(env, fd), value);
 }
 
