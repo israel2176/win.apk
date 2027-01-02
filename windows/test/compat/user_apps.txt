@@ -79,7 +79,7 @@ com.accurate.channel.forecast.live.weather	-	-	-	10b18cf738adda423b7372ec9670f4d
 org.telegram.messenger	-	-	-	49c1522548ebacd46ce322b6fd47f6092bb745d0f88082145caf35e14dcc38e1	#195	draws	-	Telegram (arm64): its first screen; a phone number to go on
 com.tadiran.mytadiran.prod	-	-	-	b5673de6965fa0e594cdf4a24a6183248086b2bcca16562084a995d506d57f29	#179	login	-	MyTadiran (air conditioner remote)
 com.baseus.intelligent	-	-	-	f21077f28b009f3f968a3ca9d01c5dc81107d1f8f83d42300ccd08b4e87732d3	-	login	-	Baseus (arm64): boots (docs/APPS.md)
-com.govee.home	-	-	-	94257a44978717e568b00c24bfcc385ec2f1cfeaf42885bbeb3232c94907eb43	-	login	-	Govee Home (arm64): Virbox ships an x86-64 copy of its library inside lib/arm64-v8a; boots (docs/APPS.md)
+com.govee.home	-	-	-	94257a44978717e568b00c24bfcc385ec2f1cfeaf42885bbeb3232c94907eb43	-	fails	-	Govee Home (arm64): Virbox's x86_64 loader checks its own code and ends the app (docs/APPS.md)
 il.co.yellow.app	-	-	-	c8bdab1bc72d5ef2eb4a94f5c6205d18d47ac96b7c8e06bc1c67af748924b971	-	unknown	-	Yellow: partly, its map needs Google services (docs/APPS.md)
 com.nfo.me.android	-	-	-	7ec6897fb885c2e40b45aae5bdbe8e1e2f7018bbde1f929638fdbe90ed69c072	-	login	-	Me - Caller ID (arm64): boots (docs/APPS.md)
 com.lionscribe.hebdate	-	-	-	dcaa99627068c02ddbe77c34f6223d33cc41aad088c6be8edf796398862ab58d	-	fails	-	HebDate (x86_64): DexProtector, does not start (docs/APPS.md)

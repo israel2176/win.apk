@@ -173,6 +173,7 @@ before it is `run-<app>.1.log`). The most useful lines:
 | `MidiManager: there are no MIDI devices here yet` | The app tried to open a MIDI device; it is told that the open failed |
 | `[win.apk] cannot load <library>` or `UnsatisfiedLinkError` | A native library did not load: 32-bit ARM only (`this is a 32-bit ARM library`), packed or encrypted, or for another CPU |
 | `FATAL EXCEPTION: <thread>` | The app crashed: an exception nothing caught, on that thread; the lines after it say what and where. The app then ends, as on a phone, and the launcher shows **Wiz has stopped** |
+| `[win.apk] debug mode: the thread agent's pipe is not this process's to make` | **Debug mode** is on and something else already holds the name this run's thread agent would answer on; the app runs as usual, and the Threads window shows only what Windows knows of its threads. Open the app again |
 | `Exception` | An error the app reported; it may have handled it |
 | `Win.apk.InputTimeout: ANR:` | The app did not take the input it was given for five seconds; the launcher asked **Wiz isn't responding**, and the next line says the answer (`Close app` or `Wait`) |
 | `[win.apk] crash:` and `crash dump:` | The app's native code crashed. A minidump was written next to the log (`crash-<app>-<time>.dmp`): attach it too |

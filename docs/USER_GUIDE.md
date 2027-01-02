@@ -326,7 +326,7 @@ In an app:
 | **Escape** | Android's Escape key. An app that does nothing with it gets Back, as on a phone with a keyboard: the screen goes back, a dialog closes |
 | **Alt+Left**, the mouse's back button, a keyboard's Back key | Android's Back |
 | A controller's buttons in an app that reads none | As on a phone: **B** goes back, **A** presses what has the focus |
-| Switch to another program (Alt+Tab, a click elsewhere) | The app's window loses the focus, as when a phone's notification shade is pulled over it: the app keeps running (it is not paused), a game may pause itself, and keys held down are released. Coming back gives the focus back |
+| Switch to another program (Alt+Tab, a click elsewhere) | The app's window loses the focus, as an app on a split screen when you touch the other one: the app keeps running (it is not paused), a game may pause itself, and keys held down are released. Coming back gives the focus back |
 | **Ctrl+Shift+F12** | A snapshot of the display for a problem report: the app's picture as it drew it and the window as you see it, in the logs folder (`snapshot-<app>-<time>-frame.png` and `-window.png`), with a line in the app's log giving its density and the scale it is shown at. A short sound says it is saved |
 | Close the window | The app quits as an Android app leaves the screen: the window goes at once, the app is paused, stopped and destroyed (so it saves what it saves on a phone), and then it ends. An app that does not answer is ended after two seconds |
 | Minimize the window | The app goes to the background (paused and stopped, and told to free what only its screens need), and comes back when you restore the window. A screen the app marked as not kept (`noHistory`) is closed when left, as on a phone |
@@ -513,7 +513,9 @@ phone.
 
 ## Language and country
 
-Apps see your Windows display language as the phone's language. The country
+Apps see your Windows display language as the phone's language. Dates, numbers
+and currencies in apps follow that language too, as on a phone, not Windows'
+**Regional format**. The country
 an app is told you are in (the one a phone takes from its SIM card and mobile
 network) is Windows' **Settings > Time & language > Region > Country or
 region**, not the language's: Windows shown in English (United States) with
@@ -887,6 +889,11 @@ Win.apk's own.
 becomes an empty one of Win.apk's own again, and your files stay where they
 are.
 
+When an app asks you to choose a folder for it to use, the root of a fixed
+drive (`C:\`) is refused, as Android refuses the root of a phone's storage:
+choose a folder inside it. The root of a USB stick or a memory card can be
+chosen.
+
 ## Logs
 
 The log window (an app's details page, **Troubleshooting > Show log**, or Ctrl+L) shows
@@ -950,7 +957,8 @@ details page (**Troubleshooting > Threads**, that app only) or with Ctrl+T.
 
 A process opened before debug mode was on has no agent: its threads are
 still all listed, with what Windows knows (ID, name, CPU, the module they
-started in), and the window says to reopen the app. With debug mode off
+started in), and the window says to reopen the app. So has one whose log says
+`the thread agent's pipe is not this process's to make`. With debug mode off
 nothing is started in the apps: no agent, no pipe.
 
 ## Removing apps and uninstalling
@@ -1039,7 +1047,7 @@ bin\winapk-runtime.exe [--data <dir>] [--jdk <dir>] [--lib <dir>] --app-links <l
 | `--apk-set-to <file> <app.apk>...` | Write each file's package and split name to `<file>`, a line each (`<package>`, tab, `<split>`, tab, `<file>`): how the library tells which of several `.apk` files opened together are one app's parts |
 | `--app-links <apk> hosts <folder>` | Write the app's App Links (each `android:autoVerify` host, with the start of the paths its filters take) to `<folder>\applinks.txt` and print them (`LINK` lines: host, tab, path prefix) |
 | `--app-links <apk> check <url> <folder>` | Whether the link should open in the app: one of its VIEW + BROWSABLE + DEFAULT filters takes it and the site's `assetlinks.json` names the app (`VERDICT` `ok`, `no-filter`, `no` or `fail`, and `PACKAGE`); verdicts are kept in `<folder>`. Exits 0 ok, 4 no filter, 5 the site does not name the app, 6 the site could not be asked |
-| `--verify-apk <file>` | Print an app file's package and whether its signature verifies and Google signed it (`PACKAGE`, `VERIFIED`, `REASON`, `SCHEME`, `LINEAGE`, `GOOGLE` lines), its native code's ABIs, minSdkVersion, targetSdkVersion and version (`ABIS`, `MINSDK`, `TARGETSDK`, `VERSIONCODE`, `VERSIONNAME`) and the newest API level Win.apk presents (`SDK`), as the Google services setup asks |
+| `--verify-apk <file>` | Print an app file's package and whether its signature verifies and Google signed it (`PACKAGE`, `VERIFIED`, `REASON`, `SCHEME`, `LINEAGE`, `GOOGLE` lines), its native code's ABIs, minSdkVersion, targetSdkVersion and version (`ABIS`, `MINSDK`, `TARGETSDK`, `VERSIONCODE`, `VERSIONNAME`) and the API level Win.apk presents (`SDK`), as the Google services setup asks |
 
 Exit codes: 0 done, 2 wrong arguments, 3 when `--install-only` finds the app
 running, or the install is refused as Android refuses it (its reason in the log). `--gms` exits 0 done, 1 error (an `ERROR` line on standard output),

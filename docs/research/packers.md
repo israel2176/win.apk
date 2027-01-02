@@ -466,7 +466,7 @@ concerned):
 | `/proc/cpuinfo` in an app whose primary ABI is arm64-v8a | The translator's ARM text (`native_bridge.cc`, `MountCpuinfoForInstructionSet`) | An ARM text: the features (`fp asimd`) and the core (Cortex-A72) arm64 code is also told of by `getauxval` and `MIDR_EL1` (`include/winapk/arm64_guest.h`) |
 | `gsm.version.baseband` | Set, for every app | Set (`unknown`), for every app |
 | `SUPPORTED_ABIS` and the `abilist` properties in that app | `x86_64,arm64-v8a`, as in every app | The same |
-| `Build.CPU_ABI`, `os.arch` in that app | The app's: `arm64-v8a`, `aarch64` | The PC's: `x86_64`, `amd64`, **a difference** |
+| `Build.CPU_ABI`, `os.arch` in that app | The app's: `arm64-v8a`, `aarch64` | The PC's: `x86_64` for both, **a difference** |
 
 Measured headless under Wine (a build of `dac0a451`; "listed" is
 `x86_64,arm64-v8a` with an ARM `/proc/cpuinfo` and the baseband, what Win.apk

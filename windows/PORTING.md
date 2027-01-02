@@ -818,7 +818,8 @@ applies on Windows, where `FileDescriptor` holds a `handle`.
   and an `--exec` child, now read Android 14's values: SDK 34, ABI lists with
   `arm64-v8a`, `ro.kernel.qemu` unset. Known differences that remain:
   `persist.sys.timezone` (the shim answers Windows' zone, Java ""),
-  `Build.CPU_ABI` and `Build.getRadioVersion()` for an arm64-shown device,
+  `Build.CPU_ABI` and `os.arch`, which stay x86_64 in an app whose primary ABI
+  is arm64-v8a (Android's native bridge makes them the app's),
   `SystemProperties.set()` a no-op in Java while `__system_property_set`
   writes the native store, and an `--exec` child gets the list's defaults,
   not its parent's per-app values.

@@ -5,7 +5,7 @@
 ## What's new in 1.2
 
 ### App fixes
-Fixed problems that kept apps from starting or working, among them Chrome, soundcore, Yango and Govee Home, apps on Unity 6 and .NET, voice and video calls in apps on WebRTC, and AOSP's Files and Gallery. Several hundred system functions that apps' native code calls were added or corrected, checked with Google's own Android tests.
+Fixed problems that kept apps from starting or working, among them Chrome, soundcore and Yango, apps on Unity 6 and .NET, voice and video calls in apps on WebRTC, and AOSP's Files and Gallery. Several hundred system functions that apps' native code calls were added or corrected, checked with Google's own Android tests.
 
 ### New
 - **Clear storage and Clear cache** in App details, with the size of each.
@@ -17,6 +17,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - **Apps read aloud** with Windows' voices, Hebrew included when Windows has a Hebrew voice.
 - **An app's own links** (its URL scheme) open it from Windows.
 - **The PC stays awake** while an app asks for it, during a video for example.
+- **Dates and numbers** in apps follow your Windows display language, as on a phone, not the regional format.
 - **The mouse pointer** takes the shape the app gives it.
 - **Bluetooth headsets** connected to Windows are seen by apps.
 - **An on-screen keyboard** for an app that needs one, turned on in its App details.
@@ -41,7 +42,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 ## מה חדש ב-1.2
 
 ### תיקונים באפליקציות
-תוקנו בעיות שמנעו מאפליקציות לעלות או לעבוד, בין השאר ב-Chrome, ב-soundcore, ‏Yango ו-Govee Home, באפליקציות שבנויות על Unity 6 ועל ‎.NET, בשיחות קול ווידאו באפליקציות שמשתמשות ב-WebRTC, ובאפליקציות הקבצים והגלריה של אנדרואיד. נוספו ותוקנו כמה מאות פונקציות מערכת שאפליקציות משתמשות בהן, והן נבדקו עם המבחנים של Google עצמה לאנדרואיד.
+תוקנו בעיות שמנעו מאפליקציות לעלות או לעבוד, בין השאר ב-Chrome, ב-soundcore וב-Yango, באפליקציות שבנויות על Unity 6 ועל ‎.NET, בשיחות קול ווידאו באפליקציות שמשתמשות ב-WebRTC, ובאפליקציות הקבצים והגלריה של אנדרואיד. נוספו ותוקנו כמה מאות פונקציות מערכת שאפליקציות משתמשות בהן, והן נבדקו עם המבחנים של Google עצמה לאנדרואיד.
 
 ### חדש
 - **ניקוי אחסון וניקוי מטמון** בפרטי האפליקציה, עם הגודל של כל אחד.
@@ -53,6 +54,7 @@ Fixed problems that kept apps from starting or working, among them Chrome, sound
 - **הקראת טקסט**: אפליקציות מקריאות בקולות של Windows, גם בעברית כשמותקן ב-Windows קול עברי.
 - **קישורים מיוחדים של אפליקציה** פותחים אותה מתוך Windows.
 - **המחשב לא נרדם** כשאפליקציה מבקשת זאת, למשל בזמן סרטון.
+- **תאריכים ומספרים** באפליקציות מוצגים לפי שפת התצוגה של Windows, כמו בטלפון, ולא לפי התבנית האזורית.
 - **סמן העכבר** מקבל את הצורה שהאפליקציה קובעת.
 - **אוזניות Bluetooth** שמחוברות ל-Windows מזוהות באפליקציות.
 - **מקלדת על המסך** לאפליקציה שצריכה אותה. מפעילים אותה בפרטי האפליקציה.

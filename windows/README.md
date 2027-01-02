@@ -243,6 +243,11 @@ fails when the code reads a `WINAPK_*` or `MACAPK_*` name with no row here):
 - **Test hooks**: what CI or a test in this repository sets.
 - **Diagnostics**: logs, traces and dumps that change nothing for the app.
 
+Two families are not in the table: upstream's GL traces in the parts of
+`runtime/src` the build takes (`MACAPK_TRACE_GLDRAW`, `MACAPK_TRACE_GLVIEWPORT_STACK`)
+and the DEX converter's own `DEX2JVM_*` (`com.macapk.dex`), upstream's, some of which
+still turn a step of the conversion on or off.
+
 | Variable | Kind | Effect |
 |---|---|---|
 | `WINAPK_PHONE_SIZE=WxH` | Plumbing | The phone's size in dp, from Settings > Screen size and the app's orientation (`launcher_main.cpp` `apply_runtime_env`) |
@@ -265,13 +270,13 @@ fails when the code reads a `WINAPK_*` or `MACAPK_*` name with no row here):
 | `MACAPK_INSTALLHELPER`, `MACAPK_PM_REGISTRY_FILE`, `MACAPK_STAGING_DIR`, `MACAPK_INSTALLER_RECORD_FILE`, `MACAPK_GMS_DIR` | Plumbing | Set by the runtime unless already set (tests set their own): the launcher's path for its helper verbs, the installed-apps registry, the install staging folder, the installers of record, the Google account's folder |
 | `WINAPK_USER_FOLDER_TARGETS` | Plumbing | Set by the runtime: the Windows folders the shared-storage junctions point at, so the Java side knows the host owns the mapping |
 | `WINAPK_RELAUNCH_AFTER=<pid>` | Plumbing | Set by the runtime for the copy that replaces it (`Process.killProcess` on a restart): wait for that process first |
-| `WINAPK_ARM64_DEVICE=1` | Plumbing | Set by the runtime for this run alone, and removed otherwise, when the app's arm64 library folder also holds an x86_64 library (an app protector's sidecar for an x86 device with an ARM translator, `runtime_main.cpp` `arm64_libs_carry_x86_64`): the app is shown an arm64 device, `Build.SUPPORTED_ABIS` (`runtime/java/android/os/Build.java`) and the shim's `/proc/cpuinfo` and CPU files (`src/bionic/cpuinfo.cpp`) |
+| `WINAPK_ARM64_DEVICE=1` | Plumbing | Set by the runtime for this run alone, and removed otherwise, when the app's primary ABI is arm64-v8a (`include/winapk/primary_abi.h`: the installed app has libraries in `lib/arm64` and none in `lib/x86_64`), so that it runs translated. The shim's `/proc/cpuinfo` is then an arm64 kernel's text, as Android's native bridge mounts one for such an app (`src/bionic/cpuinfo.cpp`): the features (`fp asimd`) and the core (Cortex-A72) arm64 code is also told of by `getauxval` and `MIDR_EL1`. Nothing else goes by it: `Build.SUPPORTED_ABIS` and the properties are the device's, the same in every app. Processes with no app of their own (`--system`, `--gms`, `--verify-apk`, `--java-test`) clear it |
 | `WINAPK_WINDOW_PID=<pid>` | Plumbing | Set by the broker on a second process of a running package (removed for its main process, `SystemServer.java`): the pid of the package's process with the window, which this one sends its native window's frames to and takes the window's size from (`host/guest_remote.h`) |
 | `WINAPK_AOT_CLANG=<clang.exe>` | Plumbing | The clang the arm64 translation compiles with; the launcher sets it when it finds one outside Win.apk's own `clang\` and the PATH |
 | `MACAPK_APPDATA_ROOT` | Plumbing | Upstream's folder of the Play Store's install ledger (`InstallerOfRecord.playLedger`; the macOS layout when unset) |
 | `WINAPK_PROXY=socks5://host:port` | Plumbing | The SOCKS proxy the Google services layer's push connection (`McsClient`) goes through, for a network that has one; set by the user, nothing sets it |
 | `WINAPK_NFC_READERS=<name>[;<name>]` | Plumbing | Card readers that are NFC besides those whose name says contactless (`HostNfc.java`): parts of readers' names as Windows lists them, a contact reader too, whose card is then a tag (`android/nfc/NfcService.java`); set by the user, nothing sets it (`NfcServiceTest` sets its own) |
-| `WINAPK_LOCALES=he-IL[,en-US]` | Plumbing and test hook | The device's system languages for this run, ranked, BCP-47 tags separated by commas, instead of Windows' locale: what a phone's Settings > System > Languages sets. The first becomes the process's default locale (`-Duser.language`, `-Duser.script`, `-Duser.country`: `Locale.getDefault()`) and ICU's starting one (`-Dicu.locale.default`); the whole list is `LocaleList.getDefault()` and the system `Configuration`'s locales (`-Dwinapk.locales`). The sweep's `--locales`; unset, Windows' locale stands |
+| `WINAPK_LOCALES=he-IL[,en-US]` | Plumbing and test hook | The device's system languages for this run, ranked, BCP-47 tags separated by commas, instead of Windows' display language, which alone is the list when this is unset: what a phone's Settings > System > Languages sets (`host/system_locales.h`, `winapk-system-locales-test`). Either way the one list is what everything starts from: its first is the process's default locale in every category (`-Duser.language`, `-Duser.script`, `-Duser.country`, `-Duser.variant`: `Locale.getDefault()`) and ICU's (`-Dicu.locale.default`), the whole of it `LocaleList.getDefault()` and the system `Configuration`'s locales (`-Dwinapk.locales`). Windows' regional format is not read. The sweep's `--locales` |
 | `WINAPK_DEBUG=1` or `0` | Plumbing and diagnostic | Debug mode for this run, over the launcher's Settings > Troubleshooting > Debug mode (`HKCU\Software\Win.apk\DebugMode`): the runtime starts its thread agent (`host/debug_agent.cpp`), which answers the launcher's Threads window on `\\.\pipe\winapk-debug-<pid>` (`include/winapk/debug_protocol.h`): `threads` lists every Windows thread of the process with its kind (java, guest, jvm, runtime, system), Java name and state and where it started; `stack <tid> <jid>` gives one thread's Java frames, contended monitor and native stack. Only for a run of an app and the system broker, not an install |
 | `WINAPK_SHORT_DATA_DIR=0` | Test hook | The app's data directory by its long name, not the 8.3 one (`-Dwinapk.data.dir`). For Wine, which makes short names up and does not find a new file by one: without it every save through a temporary file fails there. `run_app_wine.sh` and the sweep under `--launcher wine` set it |
 | `WINAPK_HEADLESS=1` | Test hook | No window; `WINAPK_HEADLESS_FRAME=<file.bmp>` saves the last frame and `WINAPK_HEADLESS_EXIT_AFTER_FRAMES=<n>` exits after that many presented frames (an idle app counts too). stderr is unbuffered, and a log line of the framework's or of a guest library's goes out in one write (`include/winapk/log_line.h`), so the probe's and the layout sweep's `PROBE` lines on stdout never land inside one |
@@ -337,7 +342,9 @@ Every test is a program built by CMake; `ci.yml` runs each of them on
 | `winapk-icu-test` | The NDK's `libicu.so`, and `libicuuc.so` and `libicui18n.so` for .NET apps (`src/bionic/icu.cpp`, on Windows' `icu.dll`): every NDK function icu.dll has, bidi, transliteration, case; the names with and without `_72`, collation, search, a date's format, doubles in and out. SKIPPED where Windows has no `icu.dll` (before Windows 10 1903, Wine) |
 | `winapk-arm64-test <dir>` | The arm64 engines: `test/guest/arm64_isa.c` built for the host and for arm64 at three optimization levels must agree on every function, on the interpreter, the JIT and the AOT translation; then `arm64_bridge_guest.c` (calls in both directions, variadics, threads, atexit, `fts` filling arm64's `struct stat`, `<fenv.h>` on arm64's 8-byte `fenv_t` and the guest's FPCR and FPSR with nothing written past it (#334), cleanup handlers, libc++abi's abort path short of the abort: `vasprintf`, `android_set_abort_message`, `openlog`/`syslog`/`vsyslog`/`closelog`; raw SVCs by arm64's numbers (`mmap` 222, `mprotect` 226, `munmap` 215, also through `syscall()`, `getpid`, `gettid`, `getuid`, `nanosleep`, `uname`, an unknown number's `-ENOSYS`; and by the kernel's conventions: `getcwd`'s length, `rt_sigaction`'s kernel struct read back and a bad `sigsetsize`, `rt_sigprocmask`, `setpriority`/`getpriority`'s 20 - nice, `clock_nanosleep`'s `-EINVAL`, `openat` relative to a directory descriptor and arm64's `O_DIRECTORY`, `flock`, `fdatasync`, `renameat`, `epoll` with arm64's 16-byte event on an `eventfd2`, `getrlimit`, `getcpu`, `timerfd`, `memfd_create`, `mlock`/`mlock2`/`mlockall`/`munlockall`, `mincore`, `mremap`, `ptrace`, an xattr's `ENOTSUP`; the calls answered as for x86_64 through the one table (`arm64_raw_syscalls3`: `umask`, `fchmod`, `fstatfs`, `statfs`, `setrlimit`, `times`, `sched_setaffinity`, `setsid`, `socketpair`, `sendto`, `recvfrom`, `shutdown`, and `faccessat` and `fchmodat` with three arguments); `set_tid_address`'s word cleared when the thread ends; `TPIDR_EL0` slot 1 the thread's record, which `pthread_self` returns and which begins as Bionic's `pthread_internal_t` (the thread list, a new thread linked in front of its creator and unlinked once joined, then the tid); the auxiliary vector arm64 code is given: `AT_HWCAP` FP and ASIMD only, `AT_HWCAP2` 0, `AT_PLATFORM` `aarch64`, `/proc/self/auxv` by raw `openat` and by `fopen` the same as `getauxval`); a host function's page refused to an arm64 `mprotect` (import and SVC) and `MAP_FIXED` with `EACCES`, `PROT_READ \| PROT_EXEC` a no-op, the function never guest code, while a page of the exe's `.rdata` may become executable and back (`include/winapk/host_code.h`); and that each shim function whose `va_list` the bridge converts serves no other name); `arm64_flow_guest.c` (returns into an ancestor frame with RET and BR, coroutines, RETAA, deep recursion on a 1 MB thread, `pthread_getattr_np`'s bounds against the guest stack the caller runs on (and an 8 MB thread's), saturating conversions, FRECPS/FRSQRTS, an exclusive-monitor counter shared by translated code and the JIT, the STLR/LDAR litmus test) against values worked out by hand; `arm64_fault_guest.c` (an app's signal handlers for faults in arm64 code: leaving by `siglongjmp` from a load, a store, `memcpy`, a call through null, `raise` and a callback of `qsort`; a page made writable and the store made again; a stack overflow on the alternate stack; registers read and set at a load, a BRK and an undefined instruction, which translated code cannot give); `arm64_patch_guest.c` (a library patching its own code, and code patched by one thread while another runs it), `arm64_eh_guest.cpp` (C++ exceptions through the NDK's libc++ and unwinder, built when `ANDROID_NDK_HOME` names an NDK), a library unloaded with `dlclose`, one linked at another address, a translation cut short under a stamp that says it is sealed (refused) and the same one whole (loaded); 400 functions of random instructions from `gen_arm64_fuzz.py`, whose results on the JIT and the translation must match the interpreter's (`WINAPK_FUZZ_STATE=<i>` starts every function from function i's states, to bisect a difference); and `arm64_bench.c` (the speed ratios) |
 | `winapk-aot-stamp-test` | A library's translation stamp (`include/winapk/aot_stamp.h`), with no file behind it: each kind written and read back, an old stamp read as a short one, a newer build's word; what the loader refuses and when it asks for a sealed DLL; for each kind whether the worker has a step to take now (none for a library never loaded, no profile; a changed library or translator, another CPU, the back-off after failures and its limit, a pass to finish, a profile that grew, the interval between two translations from a profile); which stamps the launcher takes for "translated by its profile" |
-| `winapk-device-props-test` | The device's list of system properties (`include/winapk/device_props.inc`, no Windows call: any machine) does not contradict itself, as on a device, where the build makes each value from others: the fingerprint is its eight parts, the ABI list is the 64-bit list then the 32-bit one and starts with the ABI, the release forms agree, each partition's fingerprint and date are the build's, a user build is secure and not debuggable, every value fits `PROP_VALUE_MAX`. `python3 windows/tools/gen_device_props.py --check` fails when `runtime/java/com/macapk/loader/DeviceProps.java` is not that list's; `test/java/com/macapk/loader/DevicePropsTest.java` holds `SystemProperties` and `Build` to it (the same keys, and in a process with no app the same values; with `WINAPK_ARM64_DEVICE` that side) |
+| `winapk-device-props-test` | The device's list of system properties (`include/winapk/device_props.inc`, no Windows call: any machine) does not contradict itself, as on a device, where the build makes each value from others: the fingerprint is its eight parts, the ABI list is the 64-bit list then the 32-bit one and starts with the ABI, there is a baseband version, the release forms agree, each partition's fingerprint and date are the build's, a user build is secure and not debuggable, every value fits `PROP_VALUE_MAX`. `python3 windows/tools/gen_device_props.py --check` fails when `runtime/java/com/macapk/loader/DeviceProps.java` is not that list's; `test/java/com/macapk/loader/DevicePropsTest.java` holds `SystemProperties` and `Build` to it (the same keys, and in a process with no app the same values) |
+| `winapk-primary-abi-test` | Which installed apps run as arm64 apps, Android's primary ABI (`include/winapk/primary_abi.h`, no Windows call: any machine), over `lib` folders made in the temporary folder: arm64 libraries alone, both, x86_64 alone, an empty folder, none, 32-bit ARM alone |
+| `winapk-system-locales-test` | The device's one list of system languages (`host/system_locales.h`, no Windows call: any machine): Windows' display language, `en-US` when Windows names none, `WINAPK_LOCALES` over it; its first language; a tag's language, script, region and variant as the JVM's `user.*` properties take them |
 | `winapk-speech-test` | Text spoken by Windows' voices (`host/speech.h`): the WAV reader, every voice's language, and with the first voice a sentence's length and loudness, a faster rate, and each word's place in the sound. A Windows with no voice (Wine) skips all but the reader |
 | `winapk-jump-list-test` | An app's shortcuts as its jump list (`host/jump_list.h`): two tasks published for an AppUserModelID of the test's own and found, commands and labels, in the file Windows keeps the list in; another list over them; none, which takes it away. Skipped under Wine, which has no jump lists |
 | `winapk-host-code-test` | Which pages of a loaded PE image are host code, which an arm64 library may not `mprotect` (`include/winapk/host_code.h`), on made-up headers: a range in an executable section, one reaching into it from either side, its last partial page, a raw size larger than the virtual size, a section reaching its alignment; `.rdata`, `.data` and the headers are not code (Facebook's `force_dlopen` trampoline over `gai_strerror`'s string); headers that are not a PE image's or are cut short count as code |
@@ -1879,13 +1886,13 @@ bash windows/test/apicheck/run.sh <android.jar> <stage> [<out dir>]
 bash windows/test/apicheck/selftest.sh [<scratch dir>]
 ```
 
-`windows/test/apicheck/README.md` has the list's format and how it is seeded.
-In CI it is two informational steps of the "AOSP app layer" job, over the
-build's stage and its own `jre` (`apicheck-out/` in the job's artifact):
-`missing.txt` is not in the tree yet, so a run writes the list and passes,
-and the artifact's `missing.txt` is the file to check in. Seed it with the
-shipped `jre`: a full JDK has packages the shipped one lacks, and counts them
-as the JDK's.
+`windows/test/apicheck/README.md` has the list's format and how it is changed.
+In CI it is a step of the "AOSP app layer" job, over the build's stage and its
+own `jre` (`apicheck-out/` in the job's artifact); the job's last step fails
+when a member no longer resolves that the list does not have. The list, 1,691
+lines, was seeded from CI's run of 2027-01-02 ([run 53332207922](https://github.com/israel2176/win.apk/actions/runs/53332207922)).
+Compare with the shipped `jre`: a full JDK has packages the shipped one lacks,
+and counts them as the JDK's.
 
 ### The NDK's symbols
 
@@ -1908,9 +1915,9 @@ in the runtime and logs what it is not given, compared with
 `bionictests/ndk_missing.txt`. Each exits 1 on a missing name its list does
 not have. Found means the name is answered, under any system library's name,
 not that it behaves as Android's; libicu's part depends on the PC's `icu.dll`.
-`ndk_missing.txt` holds only its header until it is filled from a first run
-(the `ndk-symbols/missing.txt` of the Bionic job's artifact); until then the
-step, informational, reports every missing name as new.
+Both lists are CI's Windows runner's (`ndk_missing.txt`, 291 names, from the
+run of 2027-01-02), and the Bionic job's step "No symbol was lost" fails when
+one of them would grow.
 
 ### Every screen against Android
 
@@ -1964,14 +1971,14 @@ start; those throw alike on both sides, and only a difference counts.
 | What changed | Ubuntu | | Reads the pull request's files: docs alone, or files outside `windows/`, `runtime/` and CI's own, run nothing; `launcher/` or `package/` alone build and package but run no app; anything else runs everything, and the UI gate when the framework, the host, the loader or the gate changed. By hand or at night, everything (but Google's pinned apps, which ask APKPure, by hand only); a push to `main`, the build alone (and the UI gate's caches) |
 | Guest libraries | Ubuntu | What changed | The x86_64 and arm64 test libraries and the end-to-end inputs (`test/build_guest.sh`, `test/build_e2e.sh`) |
 | Launcher check | Ubuntu | What changed | The launcher compiled with MinGW-w64, warnings as errors: an answer in about a minute |
-| Linux checks (the environment table, ASan, UBSan, fuzz) | Ubuntu | What changed | First `scripts/env_table_check.py`: every `WINAPK_*`/`MACAPK_*` variable the code reads has a row in the table above. Then what has no Windows call, with a second compiler and warnings as errors: `gen_device_props.py --check` and `device_props_test.cpp`, `linux_syscalls_test.cpp` against this machine's kernel headers, `sensor_model_test.cpp`, and the sweep's `backlog_test.py`, `sweep_screens_test.py` and `user_apps_test.py`. Then the software codecs' and the NDK muxer's tests under AddressSanitizer and UndefinedBehaviorSanitizer (`test/soft_codecs/`), then, whether or not those passed, `test/sanitize/run.sh`: the unit tests that make no Windows call under both sanitizers and 60 s of libFuzzer over the app file parser (`shell/apk_icon.cpp` `find_icon`; a finding is in the `sanitize` artifact). 30 minutes at most |
+| Linux checks (the environment table, ASan, UBSan, fuzz) | Ubuntu | What changed | First `scripts/env_table_check.py`: every `WINAPK_*`/`MACAPK_*` variable the code reads has a row in the table above. Then what has no Windows call, with a second compiler and warnings as errors: `gen_device_props.py --check` and `device_props_test.cpp`, `primary_abi_test.cpp`, `system_locales_test.cpp`, `linux_syscalls_test.cpp` against this machine's kernel headers, `sensor_model_test.cpp`, and the sweep's `backlog_test.py`, `sweep_screens_test.py` and `user_apps_test.py`. Then the software codecs' and the NDK muxer's tests under AddressSanitizer and UndefinedBehaviorSanitizer (`test/soft_codecs/`), then, whether or not those passed, `test/sanitize/run.sh`: the unit tests that make no Windows call under both sanitizers and 60 s of libFuzzer over the app file parser (`shell/apk_icon.cpp` `find_icon`; a finding is in the `sanitize` artifact). 30 minutes at most |
 | Build | `windows-latest` | What changed | Every CMake target with MSYS2 CLANG64 through ccache (the cache is restored from the newest run, `main`'s for a pull request's first one), then `stage_runtime.sh build stage` and `bake_jre.sh` into `stage/jre`. Uploads `winapk-binaries` (every exe, and `build/java/android-framework.jar`) and `runtime-stage` |
 | Unit tests | `windows-latest` | Guest libraries, Build | Every test program above, the arm64 AOT translation included |
 | Runtime tests | `windows-latest` | Guest libraries, Build | The tests that need the staged jars or ANGLE, reflection over every class of the staged framework jars (`scripts/ReflectScan.java`), the APK booted headless and in a window (`headless-boot` artifact), the GMS CLI, and the frame bench in a window, its frame times in the run's summary ([Frame time](#frame-time)). The tests on a plain JVM take `build/java/android-framework.jar` (the framework as compiled, uploaded with the binaries): the stage's lacks what AOSP's views and resources shadow, whose own classes need natives only `winapk-runtime` binds |
 | App smoke test | `windows-latest` | Build | The ten apps of `test/compat/smoke.txt` (`--require-drew`) on the staged JRE with one framework archive made first (`--cds-prepare`): fails when one no longer draws, after a second try with three times the frames (`smoke` artifact; the first try's log is `<package>.1.log`). Each app's peak working set and private bytes go in the report and the run's summary ([Footprint](#footprint)), with the seconds to its first frame and the private bytes then, which the step "Start time and memory against the budget (informational)" compares with `test/compat/smoke_budget.txt` (`sweep.py --check-budget`; the `smoke` artifact's `budget.txt` has the lines to copy in to fill the budget). The apps' classes, merged, are the `framework-classlist` artifact: copy it to `java/winapk-framework.classlist` when the framework or the smoke set has changed much |
-| AOSP app layer | Ubuntu | Build | `build_aosp_app.sh` against `winapk-binaries`' whole `build/java/android-framework.jar`, over the build's stage (which has AOSP's resources and views) on Linux, then `test/aospapp/run.sh` in two steps (`AOSPAPP_TESTS`): AOSP's `ActivityThread` through an application's and two activities' lifecycle on a plain JVM, then `MagnifierTest` (a window's child layers and `Magnifier.show`) and `TaskRulesTest` (the task's rules), informational (`continue-on-error` on the step, as the accessibility step); then `StateRestoreTest` (the task across the end of its process, sealed), which fails the run; its verdicts, the jar's size and LinkScan's count in the summary, the log and LinkScan's list in the `aosp-app` artifact |
+| AOSP app layer | Ubuntu | Build | `build_aosp_app.sh` against `winapk-binaries`' whole `build/java/android-framework.jar`, over the build's stage (which has AOSP's resources and views) on Linux, then `test/aospapp/run.sh` in two steps (`AOSPAPP_TESTS`): AOSP's `ActivityThread` through an application's and two activities' lifecycle on a plain JVM, then `MagnifierTest` (a window's child layers and `Magnifier.show`) and `TaskRulesTest` (the task's rules), informational (`continue-on-error` on the step, as the accessibility step); then `StateRestoreTest` (the task across the end of its process, sealed), which fails the run, as does a member of Android's public API that no longer resolves ([The API surface gate](#the-api-surface-gate)); its verdicts, the jar's size and LinkScan's count in the summary, the log and LinkScan's list in the `aosp-app` artifact |
 | ART run-tests | Ubuntu | Build | On pull requests and the night's run: `test/artrun/run.sh` over the staged framework. How many pass is informational; a test of `pass.txt` that no longer passes fails the job (a timeout only warns) |
-| Bionic's tests, built; Bionic's tests through the shim | Ubuntu; `windows-latest` | Build | On pull requests and the night's run: `test/bionictests/`. A test of `pass.txt` that no longer passes fails the job, after one more try alone (`TIMEOUT` and `NOTRUN` only warn). CtsJniTestCases and ctesque, steps of the same job, and dEQP run nightly too and stay informational, as do the job's two symbol counts (`symbols.py`: Bionic's public symbols in the shim, and with `--ndk` the NDK's other libraries' in the runtime, the `ndk-symbols` files of its artifact) |
+| Bionic's tests, built; Bionic's tests through the shim | Ubuntu; `windows-latest` | Build | On pull requests and the night's run: `test/bionictests/`. A test of `pass.txt` that no longer passes fails the job, after one more try alone (`TIMEOUT` and `NOTRUN` only warn). CtsJniTestCases and ctesque, steps of the same job, and dEQP run nightly too and stay informational. The job's two symbol counts (`symbols.py`: Bionic's public symbols in the shim, and with `--ndk` the NDK's other libraries' in the runtime, the `ndk-symbols` files of its artifact) fail it when a symbol is missing that their lists do not have. A test that passes only in a process of its own counts as passed and is named in the summary and `alone.txt` |
 | AOSP graphics | `windows-latest` | Build | `test/aospgfx/`: AOSP's Canvas on Robolectric's native runtime in `winapk-runtime.exe` on the staged JRE (the agent built with MSYS2 CLANG64 clang; android-all and the DLL fetched from Maven Central and cached). Fails when a check fails; the `aosp-graphics` artifact has the picture, the benchmark frame and the logs. [AOSP graphics](#aosp-graphics-milestone-1) |
 | UI gate, Android's side and the base | Ubuntu | What changed | Android's lines for the UI probe and `test/screens/gate.txt`'s apps (`gate_oracle.sh`, cached by what they are made from), the base's commit, and the base's framework jars when `main` has no CI build of it left (`ui-oracle`, `ui-base-jars`). [The UI gate](#the-ui-gate-only-closer-to-android) |
 | UI gate, `<target>` | `windows-latest` × 3 | Build, UI gate's Android side | One per target: Win.apk at the base and at the head (`gate_side.sh`), then `regress.py`; fails on a `REGRESSED`, `FARTHER` or `MISSING` line, with the first of them in the summary (`ui-gate-<target>` artifact) |
@@ -2085,7 +2092,12 @@ every such change is listed here:
   that makes an `ApplicationInfo` by hand sets the app uid (`AppUids.SINGLE`),
   which AOSP's class starts at 0, root: `MacApkPackageManager.java`,
   `Context.java`, `CameraCaptureHandler.java`, `DeviceCredentialHandler.java`,
-  `SpecialAccessHandler.java`. Hidden members AOSP's `ApplicationInfo` calls to
+  `SpecialAccessHandler.java`. An installed package's uid is
+  `AppUids.installedUid`, which `MacApkPackageManager` answers by every door
+  (`getApplicationInfo`, `getPackageInfo` and the lists of installed apps, which
+  said 10000 for every other package with the broker on); only the packages Win.apk
+  makes up keep `SINGLE`. `windows/test/java/com/macapk/loader/AppUidTest.java` (CI).
+  Hidden members AOSP's `ApplicationInfo` calls to
   cross a process in a `Parcel`, added as AOSP declares them: `Parcel`'s
   `writeString8Array`, `createString8Array`, `maybeWriteSquashed`,
   `readSquashed` and `SquashReadHelper`, `UserHandle.getUid(int, int)`,
@@ -2197,7 +2209,10 @@ every such change is listed here:
   `native_cocoa.cpp` `session_end_thread`) instead of destroying them, so
   the task is kept; `AppHost.processCrashed`, called by Boot's crash handler
   before the process ends, drops the crashed top as
-  `finishTopCrashedActivities` does.
+  `finishTopCrashedActivities` does. `AppHost.hostFocusChanged`: the host
+  window's focus to the task, whose resumed activity stays resumed and hears
+  `onTopResumedActivityChanged`, as in multi-window
+  (`windows/java/aosp_app/.../Tasks.java` `updateTopResumed`).
 - `runtime/java/com/macapk/loader/BrokerPermissions.java` (new),
   `SystemServer.java`, `SystemClient.java`, `RemoteProviders.java`,
   `SpecialAccessStore.java`, `app/AppHost.java`: the broker's checks are
@@ -2278,6 +2293,13 @@ every such change is listed here:
 - `runtime/java/com/macapk/loader/SystemClient.java`: a call from the broker
   that arrives before the process has read the broker's pid from its
   registration waits for it, instead of being refused as a stranger's.
+  `enabled()`: on Windows only `MACAPK_BROKER`, the launcher's setting, turns the
+  broker on; a `use-google-gms` file in the data folder no longer does.
+- `runtime/java/com/macapk/loader/Boot.java`, `SystemClient.java`,
+  `MacApkPackageManager.java` (`macapkSetManifest`): the package manager answers
+  from the manifest its maker has parsed already instead of reading the same APK
+  again. `Boot` no longer reads upstream's platform resource table on a thread at
+  the start: AOSP's resources do not use it.
 - `runtime/java/android/net/LocalServerSocket.java`, `LocalSocket.java`,
   `LocalSocketAddress.java`: the ABSTRACT namespace (`new LocalServerSocket(name)`,
   `connect(new LocalSocketAddress(name))`), which upstream refuses. Windows has
@@ -2558,7 +2580,9 @@ every such change is listed here:
   report the headsets Windows has connected for audio
   (`getProfileConnectionState`, `getProfileProxy`, `getActiveDevice`,
   `BluetoothDevice.isConnected`) and send AOSP's connect/disconnect
-  broadcasts; upstream answered DISCONNECTED and delivered no proxy.
+  broadcasts; upstream answered DISCONNECTED and delivered no proxy. A list
+  Windows could not give changes nothing (`poll`): it was read as every headset
+  gone.
   `windows/test/java/android/bluetooth/BluetoothAudioProfilesTest.java`.
 - `runtime/java/android/content/res/Resources.java`: `getIntArray` resolves the
   items of a typed `<array>` (for example a list of color references) instead
@@ -2938,7 +2962,9 @@ every such change is listed here:
   10,000 files per folder, breadth first (`walkHostFolder`); no walk, size or
   delete follows a junction inside a folder; and `mapUserFolders` stays off when
   the host maps, since it would merge a junction into itself. A folder or file
-  the user picks gets its `primary:<path>` document id through a junction too,
+  the user picks gets its `primary:<path>` document id through a junction too
+  (a fixed drive's root, `C:\`, is refused as a tree, `blockedFromTree`, as
+  Android's picker refuses a volume's root; a removable drive's is allowed),
   and the provider compares paths with Windows' `\` made `/` (`realPath`), so an
   app can list, open and write in the folder it was given
   (`windows/test/java/com/macapk/loader/PickedFolderTest.java`). On the Mac
@@ -4380,8 +4406,8 @@ every such change is listed here:
   `AndroidProtocolHandler` reads and other paths from the app's files when `WebSettings.getAllowFileAccess()`.
   Copies an earlier development build made under the Android root's `/.macapk/webassets/<package>` are
   deleted. The Mac's engine does not call it; upstream's `macapkMaterializeAssetPage` is as upstream had it.
-- `runtime/java/android/os/LocaleList.java`: the system languages come from `-Dwinapk.locales`
-  (`WINAPK_LOCALES`) first, when the host passes it; otherwise as before.
+- `runtime/java/android/os/LocaleList.java`: the system languages come from `-Dwinapk.locales`, which the host
+  always passes (`host/system_locales.h`: `WINAPK_LOCALES`, else Windows' display language).
 - `runtime/java/android/telephony/TelephonyManager.java`: `getSimCountryIso()` and `getNetworkCountryIso()`
   are Windows' "Country or region" (`-Dwinapk.country`, the host's `windows_country`:
   `GetUserDefaultGeoName`), not the default locale's region, which the JDK takes from the display
@@ -4921,8 +4947,9 @@ every such change is listed here:
   own, silent, is deleted), its engine Windows' voices:
   - `runtime/java/com/macapk/loader/HostSpeechService.java` (new, a `TextToSpeechService` of `com.macapk.host`) and
     `HostSpeech.java`, its natives: `windows/host/speech.cpp` over `Windows.Media.SpeechSynthesis`, with the rate, the
-    pitch and the words' places (`onRangeStart`). `com/macapk/loader/MacApkPackageManager.java` resolves the engine for
-    `TTS_SERVICE`; `ActivityHost.java` answers `ACTION_CHECK_TTS_DATA` with the voices and opens Windows' Speech page
+    pitch and the words' places (`onRangeStart`); `onStop` ends Windows' synthesis of the utterance (`nativeStop`), so
+    the next does not wait for the rest of a long text. `com/macapk/loader/MacApkPackageManager.java` resolves the engine
+    for `TTS_SERVICE`; `ActivityHost.java` answers `ACTION_CHECK_TTS_DATA` with the voices and opens Windows' Speech page
     for `TTS_SETTINGS` and `INSTALL_TTS_DATA`.
   - `ITextToSpeechManager` in the process (`windows/java/aosp_app/com/winapk/aospapp/TextToSpeechManagerService.java`)
     binds the engine for `TextToSpeech`, as the system server's does; an app's own engine the same way.
@@ -5092,13 +5119,19 @@ every such change is listed here:
   `runtime/java/com/macapk/loader/DeviceProps.java` (`windows/tools/gen_device_props.py` writes it from
   `windows/include/winapk/device_props.inc`, the list the shim's store starts as; never edited by hand), then puts
   `Build`'s values over it as before. `ro.hardware.egl`, `ro.config.low_ram` and `ro.secure` ("1", new to Java) come
-  from the list; an app shown an arm64 device (`WINAPK_ARM64_DEVICE`) gets `gsm.version.baseband`, as the shim's
-  store has it; `macapkSnapshot()` is the table for `DevicePropsTest`.
+  from the list, and so does `gsm.version.baseband` ("unknown", for every app), which `Build.getRadioVersion()` reads
+  as AOSP's does (it returned null). `Build.SUPPORTED_ABIS` is the same in every app: `WINAPK_ARM64_DEVICE` no longer
+  changes it. `macapkSnapshot()` is the table for `DevicePropsTest`.
 - `runtime/src/native_sqlite.cpp`: a read-write connection to a file opens with AOSP 14's journal settings,
   `journal_mode=TRUNCATE` (`config_db_default_journal_mode`; it was `DELETE`), `journal_size_limit=524288` and
   `wal_autocheckpoint=100`, and no `cache_size` (AOSP sets none); a read-only or in-memory connection gets none of
   them. A WAL request is still answered with the default mode, now `TRUNCATE`, where a device honours it. The
   `MACAPK_SQLITE_JOURNAL_MODE` variable that chose another mode is gone (no switches).
+- `runtime/src/native_methods.cpp`, `gles3_bridges.inc`, `egl14_bridges.inc` and
+  `runtime/translator/src/bionic_shim.cpp` (libjnigraphics): upstream's kill switches are gone, each at its default:
+  `MACAPK_GL_OFF`, `MACAPK_GL_EMPTY_EXT`, `MACAPK_GLES_TEXIMAGE_PASSTHROUGH`, `MACAPK_JNI_NO_CALLS_IN_CRITICAL`,
+  `MACAPK_EGL14_NOHANDLE_SINGLETON`, `MACAPK_EGL14_WINDOW_REAL`, `MACAPK_ABM_RGBA_BYTES` and
+  `MACAPK_ABM_NOTIFY_EVERY_UNLOCK`.
 
 ## License
 
