@@ -283,12 +283,15 @@ public final class WindowAnimations {
     /** The window has drawn since it became visible (WindowStateAnimator.commitFinishDrawingLocked, performShow). */
     static void drawn(AospWindows.Win w) {
         if (w.shown || !w.visible || w.attrs == null) return;
-        w.shown = true;
+        synchronized (Compositor.LOCK) { w.shown = true; }  // a frame reads it under the lock
         if (isMain(w)) {
             if (sNext != null && sNext.awaited == w.attrs.token) ready(w);
         } else {
             Animation a = load(w, R.styleable.WindowAnimation_windowEnterAnimation);
-            if (a != null) w.run = new Run(a, false, w.frame.width(), w.frame.height());
+            if (a != null) {
+                Run run = new Run(a, false, w.frame.width(), w.frame.height());
+                synchronized (Compositor.LOCK) { w.run = run; }  // a frame reads it under the lock
+            }
         }
         Compositor.compose();
     }

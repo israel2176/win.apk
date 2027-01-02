@@ -243,8 +243,12 @@ final class Compositor {
     /** The window is removed or hidden: its layer goes, once what it leaves with has run. */
     static void leave(AospWindows.Win w) {
         if (!WindowAnimations.leaving(w)) detach(w);
-        w.shown = false;
-        w.run = null;
+        // Under the lock the animation thread's frame reads them under (push, WindowAnimations.at): a window
+        // hidden while its enter animation runs must not lose its run between that frame's two looks at it.
+        synchronized (LOCK) {
+            w.shown = false;
+            w.run = null;
+        }
     }
 
     /** WINAPK_AOSP_VIEWS_TRACE=1: each relayout, each window's first frame and each new window order
