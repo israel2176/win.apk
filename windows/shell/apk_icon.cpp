@@ -22,6 +22,7 @@ constexpr uint64_t kMaxXml = 1ull << 20;            // an icon's XML drawable
 constexpr uint64_t kMaxNestedInflate = 192ull << 20;  // a deflated base APK inside a bundle
 constexpr int kMaxSplits = 24;                      // density splits looked into
 constexpr int kMaxDepth = 8;                        // references followed
+constexpr size_t kMaxPath = 0xffff;                 // a resource's file path: a zip entry's name is no longer
 constexpr size_t kMaxXmlText = 16u << 20;           // the tags' and attributes' text one walk of an XML copies
 constexpr int kMaxWork = 4096;                      // one icon's resolving: a table lookup or a file read counts
 constexpr int kLookupWork = 64;                     // kLookupWork, a value looked at 1
@@ -65,7 +66,8 @@ public:
         return true;
     }
     uint32_t count() const { return count_; }
-    std::string get(uint32_t i) const {
+    // String i; empty when there is none, or when it is longer than `max`.
+    std::string get(uint32_t i, size_t max = SIZE_MAX) const {
         if (i >= count_) return {};
         const uint64_t at = static_cast<uint64_t>(strings_) + u32(offsets_ + 4ull * i);
         if (at >= size_) return {};
@@ -82,7 +84,9 @@ public:
                 return true;
             };
             size_t chars = 0, bytes = 0;
-            if (!len8(p, &chars) || !len8(p, &bytes) || bytes > static_cast<size_t>(end - p)) return {};
+            if (!len8(p, &chars) || !len8(p, &bytes) || bytes > static_cast<size_t>(end - p) ||
+                bytes > max)
+                return {};
             return std::string(reinterpret_cast<const char*>(p), bytes);
         }
         if (end - p < 2) return {};
@@ -93,7 +97,7 @@ public:
             n = ((n & 0x7fff) << 16) | u16(p);
             p += 2;
         }
-        if (n > static_cast<size_t>(end - p) / 2) return {};
+        if (n > static_cast<size_t>(end - p) / 2 || n > max) return {};
         std::string out;  // UTF-16 to UTF-8 (paths and package names are ASCII; the rest is kept whole)
         for (size_t i = 0; i < n; ++i) {
             uint32_t c = u16(p + 2 * i);
@@ -197,6 +201,7 @@ bool walk_xml(const std::vector<uint8_t>& xml,
             if (header < 16 || size < header + 20u) return false;
             const uint8_t* ext = c + header;
             const std::string tag = copy(u32(ext + 4));
+            if (text > kMaxXmlText) return false;  // tags with no attributes name long strings as well
             const uint16_t attr_start = u16(ext + 8), attr_size = u16(ext + 10), attr_count = u16(ext + 12);
             if (attr_size < 20 || header + attr_start + static_cast<uint64_t>(attr_size) * attr_count > size)
                 return false;
@@ -264,7 +269,8 @@ public:
         return strings_ok_ && !packages_.empty();
     }
 
-    std::string string(uint32_t i) const { return strings_.get(i); }
+    // A value's file path. A crafted table's string can be megabytes, and is asked for once per value.
+    std::string string(uint32_t i) const { return strings_.get(i, kMaxPath); }
 
     // Every value of resource id, skipping configurations a phone in English, by day, would not take
     // (another country or language, night mode, a television, car or watch).
