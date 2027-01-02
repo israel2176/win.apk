@@ -172,7 +172,7 @@ constexpr UINT kRunForwarded = WM_APP + 26;   // a shortcut's start (--run) hand
 constexpr UINT kReportSent = WM_APP + 28;     // lParam: new Report (what the report server answered)
 constexpr UINT kLinkChecked = WM_APP + 27;    // Settings' "Open a link": lParam new LinkCheck (open_link_thread)
 constexpr UINT kAppSizes = WM_APP + 29;       // lParam: new AppSizesJob (an app's sizes, for its details page)
-constexpr UINT kGmsSignedOut = WM_APP + 30;   // a sign-out ended; wParam: exit code, lParam: new std::wstring (the account)
+constexpr UINT kGmsSignedOut = WM_APP + 30;   // a sign-out ended; wParam: exit code, lParam: new std::wstring (account)
 constexpr UINT_PTR kInfoBarTimer = 2;  // the InfoBar closes itself
 constexpr UINT_PTR kUpdateTimer = 3;   // hourly: is the daily update check due?
 constexpr UINT_PTR kSetupScanTimer = 4;  // the Downloads folder settled: look for new files in it
@@ -3474,7 +3474,19 @@ int find_target(const Targets& targets, LPARAM lp) {
     return 0;
 }
 
-// Hover tracking for the custom-drawn buttons of a window; true when it changed.
+// Asks for `r` of a window's layout to be painted again, with a margin for a stroke or a focus ring that
+// reaches past it. The layout's coordinates are the window's own, in a mirrored window too (as the mouse
+// messages' are). buffered_paint draws only what was asked for.
+void invalidate(HWND hwnd, const RectF& r) {
+    if (r.Width <= 0 || r.Height <= 0) return;
+    const float pad = px(4);
+    const RECT rc{static_cast<LONG>(std::floor(r.X - pad)), static_cast<LONG>(std::floor(r.Y - pad)),
+                  static_cast<LONG>(std::ceil(r.GetRight() + pad)), static_cast<LONG>(std::ceil(r.GetBottom() + pad))};
+    InvalidateRect(hwnd, &rc, FALSE);
+}
+
+// Hover tracking for the custom-drawn buttons of a window; true when it changed. Only the target the mouse
+// left and the one it came to are painted again: a target's hover is drawn inside its own rectangle.
 bool track_hot(HWND hwnd, LPARAM lp, const Targets& targets, int* hot, bool* tracking) {
     if (!*tracking) {
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
@@ -3482,8 +3494,10 @@ bool track_hot(HWND hwnd, LPARAM lp, const Targets& targets, int* hot, bool* tra
     }
     const int now = find_target(targets, lp);
     if (now == *hot) return false;
+    for (const auto& t : targets) {
+        if (t.second != 0 && (t.second == *hot || t.second == now)) invalidate(hwnd, t.first);
+    }
     *hot = now;
-    InvalidateRect(hwnd, nullptr, FALSE);
     return true;
 }
 
@@ -3522,6 +3536,12 @@ void buffered_paint(HWND hwnd, Draw draw) {
             Gdiplus::Matrix mirror(-1, 0, 0, 1, g_paint_w, 0);
             g.SetTransform(&mirror);
         }
+        // Only what Windows asks for is drawn: a hover invalidates its own rectangle (invalidate), and the blit
+        // below reaches no further than the update region. rcPaint is in the window's coordinates, the layout's
+        // (set after the mirror, so it lands on the same pixels); a pixel wider for a mirrored DC's rounding.
+        g.SetClip(RectF(static_cast<float>(ps.rcPaint.left) - 1, static_cast<float>(ps.rcPaint.top) - 1,
+                        static_cast<float>(ps.rcPaint.right - ps.rcPaint.left) + 2,
+                        static_cast<float>(ps.rcPaint.bottom - ps.rcPaint.top) + 2));
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
         g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
@@ -3622,6 +3642,7 @@ std::vector<Embedded*> all_embedded() {
 bool extra_store_on(size_t i);
 void open_extra_store(size_t i);
 const App* extra_store_app(size_t i, bool check, bool* wrong = nullptr);
+const App* extra_store_known(size_t i);
 
 // Where getting and updating the Store's app stands (store_app.h). The library's thread only.
 winapk::launcher::StoreSetup g_store_setup;
@@ -4148,10 +4169,11 @@ void paint_rail(Graphics& g) {
 void paint_layer(Graphics& g) {
     const RectF& c = g_l.content;
     const RectF card(c.X, c.Y + px(8), c.Width + px(16), c.Height + px(16));  // its other corners are off-screen
-    g.SetClip(c);
+    const Gdiplus::GraphicsState paint = g.Save();  // within the paint's own clip (buffered_paint)
+    g.SetClip(c, Gdiplus::CombineModeIntersect);
     fill_round(g, card, px(kRadiusCard), g_t.layer);
     stroke_round(g, card, px(kRadiusCard), g_t.border);
-    g.ResetClip();
+    g.Restore(paint);
 }
 
 fs::path gms_dir();
@@ -4233,6 +4255,7 @@ void paint_scrollbar(Graphics& g, bool nearby) {
 void paint_tile(Graphics& g, int i) {
     const RectF r = tile_rect(i);
     if (r.GetBottom() < g_l.grid.Y || r.Y > g_l.grid.GetBottom()) return;
+    if (!g.IsVisible(inset(r, -px(6), -px(6)))) return;  // not in what this paint draws (a hover elsewhere)
     const Tile& t = g_tiles[static_cast<size_t>(i)];
     const App* app = t.app >= 0 ? &g_apps[static_cast<size_t>(t.app)] : nullptr;
     const bool sel = app && app->name == g_selected;
@@ -4309,9 +4332,10 @@ void paint_grid(Graphics& g) {
         paint_drop_card(g);
         return;
     }
-    g.SetClip(gr);
+    const Gdiplus::GraphicsState paint = g.Save();  // within the paint's own clip (buffered_paint)
+    g.SetClip(gr, Gdiplus::CombineModeIntersect);
     for (size_t i = 0; i < g_tiles.size(); ++i) paint_tile(g, static_cast<int>(i));
-    g.ResetClip();
+    g.Restore(paint);
     if (g_scroll > 0) {
         Gdiplus::Pen line(g_t.border, 1);
         g.DrawLine(&line, gr.X + px(8), gr.Y, gr.GetRight() - px(8), gr.Y);
@@ -6355,7 +6379,8 @@ void paint_page(Graphics& g) {
     }
     s.view = RectF(c.X, header, c.Width, (std::max)(0.0f, c.GetBottom() - header));
     s.scroll = (std::min)(s.scroll, page_max_scroll());
-    g.SetClip(s.view);
+    const Gdiplus::GraphicsState paint = g.Save();  // within the paint's own clip (buffered_paint)
+    g.SetClip(s.view, Gdiplus::CombineModeIntersect);
     float y = s.view.Y + px(8) - s.scroll;
     float reveal_at = -1;
     for (size_t si = 0; si < s.sections.size(); ++si) {
@@ -6393,10 +6418,11 @@ void paint_page(Graphics& g) {
             if (row.kind == Row::kToggle && hot) {
                 GraphicsPath clip;
                 rounded(clip, card, px(kRadiusCard));
+                const Gdiplus::GraphicsState view = g.Save();
                 g.SetClip(&clip, Gdiplus::CombineModeIntersect);
                 Gdiplus::SolidBrush b(g_t.hover);
                 g.FillRectangle(&b, rr);
-                g.SetClip(s.view);
+                g.Restore(view);
             }
             if (ri > 0) {
                 Gdiplus::Pen line(g_t.divider, 1);
@@ -6441,7 +6467,7 @@ void paint_page(Graphics& g) {
         y += px(20);
     }
     s.content_h = y + s.scroll - s.view.Y + px(56);  // room for the InfoBar at the end
-    g.ResetClip();
+    g.Restore(paint);
     if (s.reveal >= 0) {  // known only now that the page is laid out: painted again there
         s.reveal = -1;
         s.scroll = (std::max)(0.0f, (std::min)(reveal_at, page_max_scroll()));
@@ -8370,7 +8396,7 @@ void show_panel_log() {
 Hit panel_hit(float x, float y) {
     const Embedded* e = shown_embedded();
     // A third-party store with no app: its site.
-    if (g_view == kExtraStoreView && !extra_store_app(g_extra, false))
+    if (g_view == kExtraStoreView && !extra_store_known(g_extra))  // no stat of its file at every mouse move
         return contains(g_l.panel_open, x, y) ? Hit{kHitPanelOpen, -1} : Hit{};
     const bool setup_failed = g_view == kStoreView && !store_app() &&
                               g_store_setup.step() == winapk::launcher::StoreSetup::Step::kFailed;
@@ -12044,11 +12070,49 @@ void apply_language() {
     else rebuild_tiles();
 }
 
+// Where the library's window draws a hit's hover: the pane's item, a button, a tile, the InfoBar's close or
+// link, the grid's scrollbar. Empty for what has none (a page's controls have their own, page_hot_rect).
+RectF hot_rect(const Hit& h) {
+    switch (h.kind) {
+        case kHitNav: return h.tile >= 0 && h.tile < kNavCount ? g_l.nav[h.tile] : RectF();
+        case kHitAccount: return g_l.account;
+        case kHitAdd: return g_l.add;
+        case kHitTile: return tile_rect(h.tile);
+        case kHitThumb:
+        case kHitTrack: return g_l.max_scroll > 0 ? thumb_rect() : RectF();
+        case kHitRetry:
+        case kHitPanelOpen: return g_l.panel_open;
+        case kHitPanelLog: return g_l.panel_log;
+        case kHitInfoClose: return g_l.info_close;
+        case kHitInfoLink: return g_l.info_link;
+        default: return RectF();
+    }
+}
+
+// Only what the mouse left and what it came to is painted again, not the window.
 void set_hot(const Hit& h) {
     if (h == g_hot) return;
+    invalidate(g_main, hot_rect(g_hot));
+    invalidate(g_main, hot_rect(h));
+    // The grid's scrollbar is drawn stronger while the mouse is over a tile (paint_grid).
+    if ((g_hot.kind == kHitTile) != (h.kind == kHitTile) && g_l.max_scroll > 0) invalidate(g_main, thumb_rect());
     g_hot = h;
     if (g_tip) SendMessageW(g_tip, TTM_POP, 0, 0);  // the next hover asks for the new target's text
-    InvalidateRect(g_main, nullptr, FALSE);
+}
+
+// Where a page draws the hover of `hot` (an index into its targets, the back arrow or the scrollbar).
+RectF page_hot_rect(int hot) {
+    if (hot == kPageBack) return g_page.back_r;
+    if (hot == kPageThumb) return g_page.thumb;
+    return hot >= 0 && hot < static_cast<int>(g_page.targets.size()) ? g_page.targets[static_cast<size_t>(hot)].r
+                                                                       : RectF();
+}
+
+void set_page_hot(int hot) {
+    if (hot == g_page.hot) return;
+    invalidate(g_main, page_hot_rect(g_page.hot));
+    invalidate(g_main, page_hot_rect(hot));
+    g_page.hot = hot;
 }
 
 // The window's size is kept between runs, in DIPs so a DPI change does not grow it.
@@ -12149,11 +12213,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             const Hit h = hit_test(x, y);
             if (page_view()) {
-                const int ph = h.kind == kHitPage ? page_hit(x, y) : -1;
-                if (ph != g_page.hot) {
-                    g_page.hot = ph;
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
+                set_page_hot(h.kind == kHitPage ? page_hit(x, y) : -1);
             }
             set_hot(h);
             return 0;
@@ -12161,7 +12221,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSELEAVE:
             g_tracking = false;
             if (!g_thumb_drag && !g_page.thumb_drag) {
-                g_page.hot = -1;
+                set_page_hot(-1);
                 set_hot({});
             }
             return 0;
