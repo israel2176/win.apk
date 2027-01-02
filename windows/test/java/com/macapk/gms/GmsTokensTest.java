@@ -272,6 +272,27 @@ public final class GmsTokensTest {
                             && String.valueOf(GoogleAuthClient.lastError()).contains("does not verify"),
                     String.valueOf(GoogleAuthClient.lastError()));
         }
+        // Who a caller is, by how it was started: an app's run, the account's own side (--gms, --system),
+        // or neither, which is refused: an app's child program, whose command line is not known, and a
+        // runtime in any other mode.
+        check("a runtime with --apk runs that app", "x.apk".equals(GmsTokenService.appOf(1,
+                java.util.Arrays.asList("winapk-runtime.exe", "--apk", "x.apk", "--data", "d"))));
+        check("--gms is the account's own side",
+                GmsTokenService.appOf(1, java.util.Arrays.asList("winapk-runtime.exe", "--gms", "token-service")) == null);
+        check("--system is the account's own side",
+                GmsTokenService.appOf(1, java.util.Arrays.asList("winapk-runtime.exe", "--data", "d", "--system")) == null);
+        for (java.util.List<String> args : java.util.Arrays.asList(null,
+                java.util.Arrays.asList("winapk-runtime.exe"),
+                java.util.Arrays.asList("winapk-runtime.exe", "--verify-apk", "x.apk"),
+                java.util.Arrays.asList("other.exe", "--apk"))) {
+            boolean refused = false;
+            try {
+                GmsTokenService.appOf(1, args);
+            } catch (SecurityException e) {
+                refused = true;
+            }
+            check("a process that is neither is refused: " + args, refused);
+        }
         GmsTokenService.sIdentity = pid -> new String[] { APP, APP_SIG };
         // The licence check is the service's, about the caller's own package.
         PlayLicenseClient.Result lic = PlayLicenseClient.check(OTHER_APP, 1);

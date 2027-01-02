@@ -93,15 +93,34 @@ public class GmsTokenService extends Binder {
     // ---- who is asking -------------------------------------------------------------
 
     /** {package, certificate SHA-1 (lower-case hex, or null when the APK's signature does
-     *  not verify)} of the calling process, or null for the account's own side (a runtime
-     *  started without --apk, or this process). Tests replace it. */
+     *  not verify)} of the calling process, or null for the account's own side (this process,
+     *  or a runtime started as the account's owner is: --gms or --system, and no --apk). A
+     *  process that is neither, or whose command line is not known (an app's child program
+     *  among them), is refused: not naming an app does not make a caller the owner. Tests
+     *  replace it. */
     static volatile java.util.function.IntFunction<String[]> sIdentity = GmsTokenService::identityOfPid;
 
     private static final Map<String, String[]> sApkIdentity = new ConcurrentHashMap<>();
 
+    /** The app file a process started with `args` runs, or null for the account's own side;
+     *  SecurityException for a process that is neither. */
+    static String appOf(int pid, java.util.List<String> args) {
+        if (args == null) throw new SecurityException("pid " + pid + ": how it was started is not known");
+        int at = args.indexOf("--apk");
+        if (at >= 0 && at + 1 < args.size()) return args.get(at + 1);
+        if (args.contains("--gms") || args.contains("--system")) return null;
+        throw new SecurityException("pid " + pid + " runs no app and is not the account's own side");
+    }
+
     static String[] identityOfPid(int pid) {
         if (pid == ProcessHandle.current().pid()) return null;
-        String apk = com.macapk.loader.WinProcesses.apkArgument(pid);
+        java.util.List<String> args;
+        try {
+            args = com.macapk.loader.WinProcesses.arguments(pid);
+        } catch (UnsatisfiedLinkError e) {
+            return null;   // a plain JVM (the tests'): no process to ask
+        }
+        String apk = appOf(pid, args);
         if (apk == null) return null;
         java.io.File f = new java.io.File(apk);
         String key = f.getAbsolutePath() + "\n" + f.lastModified() + "\n" + f.length();
