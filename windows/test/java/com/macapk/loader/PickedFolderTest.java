@@ -91,6 +91,12 @@ public final class PickedFolderTest {
             check("refused: /sdcard/" + no, HostDocumentsProvider.blockedFromTree(new File(sd, no)) != null, true);
         }
         check("allowed", HostDocumentsProvider.blockedFromTree(albums.toFile()), null);
+        // A Windows drive's root is the whole disk, as "/" is (the drive's kind is Windows' to say).
+        check("drive root C:/", HostDocumentsProvider.driveRoot("C:/"), true);
+        check("drive root d:", HostDocumentsProvider.driveRoot("d:"), true);
+        check("not a drive root: C:/Users", HostDocumentsProvider.driveRoot("C:/Users"), false);
+        check("not a drive root: /", HostDocumentsProvider.driveRoot("/"), false);
+        check("refused: /", HostDocumentsProvider.blockedFromTree(new File("/")) != null, true);
 
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
