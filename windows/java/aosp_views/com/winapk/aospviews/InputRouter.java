@@ -89,10 +89,13 @@ final class InputRouter {
         return null;
     }
 
-    /** The host's window gained or lost Windows' input focus. Main thread. */
+    /** The host's window gained or lost Windows' input focus: the focused window's, and the task's
+     *  (its resumed activity is or is not the top resumed one). Main thread. */
     static void hostFocus(boolean focused) {
         sHostFocused = focused;
         windowsChanged();
+        com.macapk.loader.app.AppHost app = com.macapk.loader.app.AppHost.get();
+        if (app != null) app.hostFocusChanged(focused);
     }
 
     /** The windows changed (one came, went, showed or hid): moves the focus if it must. Main

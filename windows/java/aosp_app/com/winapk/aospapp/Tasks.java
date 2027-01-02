@@ -37,6 +37,7 @@ import android.app.servertransaction.LaunchActivityItem;
 import android.app.servertransaction.PauseActivityItem;
 import android.app.servertransaction.ResumeActivityItem;
 import android.app.servertransaction.StopActivityItem;
+import android.app.servertransaction.TopResumedActivityChangeItem;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -127,6 +128,10 @@ public final class Tasks {
     private AospApp owner;
     /** The task is behind (the window minimized, or moved back by the app or Back at its root). */
     private boolean inBackground;
+    /** The host's window has Windows' input focus: the task is the focused one. */
+    private boolean hostFocused = true;
+    /** ActivityTaskSupervisor.mTopResumedActivity: the activity told it is the top resumed one. */
+    private Record topResumed;
     /** ProcessProfileRecord.mPendingUiClean: an activity of the process has been resumed since its
      *  last TRIM_MEMORY_UI_HIDDEN. */
     private boolean pendingUiClean;
@@ -239,6 +244,7 @@ public final class Tasks {
             if (r.state == State.RESUMED || r.state == State.PAUSING || r.state == State.PAUSED) {
                 r.state = State.STOPPING;
                 stopping.remove(r);
+                updateTopResumed();
                 ClientTransaction tx = ClientTransaction.obtain(app, r.token);
                 tx.setLifecycleStateRequest(StopActivityItem.obtain(0));
                 schedule(tx);
@@ -379,6 +385,8 @@ public final class Tasks {
         if (inBackground || terminating) return;
         inBackground = true;
         System.err.println("[aosp-app] the task behind (the host's window minimized or the task moved back)");
+        // Another task is the focused one now: the top hears it before it is stopped.
+        updateTopResumed();
         // Nothing of it is on show, a transition neither: what waited for one stops now.
         stopWaiting();
         Record r = top();
@@ -407,9 +415,44 @@ public final class Tasks {
                 || !r.launched && r != pendingLaunch) {
             resume(r);
         }
+        updateTopResumed();
     }
 
     boolean inBackground() { return inBackground; }
+
+    /** The host's window lost Windows' input focus to another program's, or has it again: the task
+     *  is not the focused one, or is again, as a task on show in multi-window that the user left
+     *  for another. Its top stays resumed and is told it is no longer the top resumed activity, or
+     *  is again (onTopResumedActivityChanged). */
+    void hostFocus(boolean focused) {
+        if (hostFocused == focused) return;
+        hostFocused = focused;
+        updateTopResumed();
+    }
+
+    /** ActivityTaskSupervisor.updateTopResumedActivityIfNeeded: the top resumed activity is the
+     *  focused task's resumed one (none while the host's window has not the focus, or the task is
+     *  behind). The one that was is told first, then the one that is
+     *  (ActivityRecord.scheduleTopResumedActivityChanged), each once per change. Asked whenever a
+     *  record becomes resumed or stops being it (before the transaction that pauses, stops or
+     *  destroys it, as setState comes before it there; after the one that launches it, which makes
+     *  the client's record) and when the task's focus changes. Android waits for the first to
+     *  report back before it tells the second (activityTopResumedStateLost), two processes being
+     *  two queues; here both are transactions on the one main thread, run in this order. */
+    private void updateTopResumed() {
+        Record t = top();
+        Record next = hostFocused && !inBackground && t != null && t.launched && t.state == State.RESUMED ? t : null;
+        if (next == topResumed) return;
+        if (topResumed != null) scheduleTopResumed(topResumed, false);
+        topResumed = next;
+        if (next != null) scheduleTopResumed(next, true);
+    }
+
+    private void scheduleTopResumed(Record r, boolean onTop) {
+        ClientTransaction tx = ClientTransaction.obtain(app, r.token);
+        tx.addCallback(TopResumedActivityChangeItem.obtain(onTop));
+        schedule(tx);
+    }
 
     // ---- The host's windows over the task (com.macapk.loader.SpecialAccessHandler.Cover) ----
 
@@ -428,6 +471,7 @@ public final class Tasks {
         if (opaque) {
             if (finishNoHistory(r)) return;
             r.state = State.STOPPING;
+            updateTopResumed();
             ClientTransaction tx = ClientTransaction.obtain(app, r.token);
             tx.setLifecycleStateRequest(StopActivityItem.obtain(0));
             schedule(tx);
@@ -814,6 +858,7 @@ public final class Tasks {
         r.state = State.RESUMED;
         pendingUiClean = true;
         schedule(tx);
+        updateTopResumed();
         // Resumed, it has no saved state (ActivityRecord.activityResumedLocked: setSavedState(null)).
         forgetState(r);
     }
@@ -827,6 +872,7 @@ public final class Tasks {
 
     private void pause(Record r, boolean userLeaving) {
         r.state = State.PAUSING;
+        updateTopResumed();
         ClientTransaction tx = ClientTransaction.obtain(app, r.token);
         tx.setLifecycleStateRequest(PauseActivityItem.obtain(r.finishing, userLeaving, 0, false, false));
         schedule(tx);
@@ -856,6 +902,7 @@ public final class Tasks {
         r.state = State.RESUMED;
         pendingUiClean = true;
         schedule(tx);
+        updateTopResumed();
         forgetState(r);
     }
 
@@ -978,6 +1025,7 @@ public final class Tasks {
         }
         r.state = State.DESTROYING;
         stopping.remove(r);
+        updateTopResumed();
         ClientTransaction tx = ClientTransaction.obtain(app, r.token);
         tx.setLifecycleStateRequest(DestroyActivityItem.obtain(r.finishing, 0));
         schedule(tx);

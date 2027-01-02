@@ -107,6 +107,11 @@ public interface AppHost {
     /** The window came back: the task comes to the front (restarted, started, resumed). */
     void taskToFront();
 
+    /** The window lost Windows' input focus to another program's (false), or has it again: the task
+     *  is no longer the focused one, as a task on show in multi-window the user left for another.
+     *  Its resumed activity stays resumed and hears onTopResumedActivityChanged. */
+    default void hostFocusChanged(boolean focused) {}
+
     /** A process of the app's other than the default one left (System.exit from a component
      *  declared android:process): its activities, by class name, finish, as the system removes a
      *  dead process's activities. */

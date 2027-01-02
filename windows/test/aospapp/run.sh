@@ -4,7 +4,7 @@
 # the host's graphics redirect) and AospAppLifecycleTest.java, and runs it; then MagnifierTest.java (the
 # text magnifier's popup as a window's child layers) on the same harness; then TaskRulesTest.java (the
 # task's rules: no-history activities, startActivities' flags, what a start with no package named may
-# reach, TRIM_MEMORY_UI_HIDDEN); then StateRestoreTest.java (the task kept across the end of the app's
+# reach, TRIM_MEMORY_UI_HIDDEN, onTopResumedActivityChanged with the host window's focus); then StateRestoreTest.java (the task kept across the end of the app's
 # process), one run per process.
 #
 #   windows/test/aospapp/run.sh <stage> <deps> [out] [full android-framework.jar]
