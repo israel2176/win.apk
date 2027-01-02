@@ -2,10 +2,10 @@
 """The apps users reported (user_apps.txt): fetched for the sweep, and their section of its report.
 
     user_apps.py --apkeep <apkeep> --runtime <staged runtime dir> --apks <dir> --out <report dir>
-                 [--apps user_apps.txt] [--jdk <dir>] [--launcher wine] [--only pkg,...] [--shard I/N]
+                 [--apps user_apps.txt] [--set all|pr] [--jdk <dir>] [--launcher wine] [--only pkg,...] [--shard I/N]
     sweep.py --runtime <staged runtime dir> --apps <apks dir>/apps.txt --apks <apks dir> --out <report dir>
     sweep.py --merge <report dir>... --out <report dir> --baseline ""
-             [--user-apps user_apps.txt] [--user-apps-state user_apps_state.txt]
+             [--user-apps user_apps.txt] [--user-apps-set all|pr] [--user-apps-state user_apps_state.txt]
 
 The sweep's own corpus (apps.txt) is F-Droid's, which has none of the apps people open issues about.
 user_apps.txt lists those, by package, with the issues that reported each and what is expected of it
@@ -16,14 +16,20 @@ Android 14 (sdk=34), then `winapk-runtime --verify-apk` for the file's package, 
 signer. What came is compared with the line's pins:
 
     version   APKPure's version name; "-" takes the newest
-    arch      x86_64 or arm64-v8a; "-" asks for x86_64, then arm64-v8a where that gave no 64-bit code
-    sha256    the file's; "-" while the line is new
+    arch      x86_64 or arm64-v8a; "-" asks as Win.apk's device lists them, x86_64 then arm64-v8a: the
+              newest version with code for either, its x86_64 build where it has one. (Asked for x86_64
+              alone APKPure gives the last version that had any: soundcore's is 3.9.1 beside 6.4.0.)
+    sha256    the file's; "-" takes any
     signer    the signing certificates' SHA-256, --verify-apk's SIGNER; "-" while the line is new
 
 APKPure packs its own .xapk files and may pack one again, so a file whose hash changed is still run
 when its pinned signer is the same (the report says so); with no signer pinned, or another signer,
-it is not run. A line with no pin is run as fetched, and the report gives its version, hash and
-signer to pin it with.
+it is not run. A line with only its signer pinned runs the newest version its publisher signed, which
+is what a user who installs the app today has. A line with no signer is run as fetched, and the
+report gives its version, hash and signer to pin it with.
+
+--set pr takes only the lines marked "pr": the few a pull request boots (CI's "Apps users reported");
+--merge wants the same set (--user-apps-set), or the rest would read as not tried.
 
 It writes <apks dir>/apps.txt, "package versionCode file" for each app that may run, which sweep.py
 takes as its corpus (--apps; the file is in --apks already, a bundle too), and
@@ -32,10 +38,11 @@ takes as its corpus (--apps; the file is in --apks already, a bundle too), and
     not-on-apkpure   APKPure lists no version of it for this device: it is not there, or not served
                      to the machine's address (a region's app)
     version-gone     APKPure lists versions, not the pinned one
-    download-failed  the version is listed and no file came in three tries
+    download-failed  the version is listed and no file came in three tries, or APKPure could not be asked
     not-verified     the file is not an app --verify-apk can read, or its signature does not verify
     wrong-package, wrong-version   the file is another app's, or another version's
-    no-64-bit-code   only 32-bit code (armeabi-v7a, x86): Win.apk refuses it
+    no-64-bit-code   no version APKPure lists has code for the ABIs asked for (only armeabi-v7a, x86):
+                     Win.apk refuses it
     hash-changed, signer-changed   against the pins, above
 
 A fetch that fails is reported and fails nothing. <report dir>/fetch/<package>.log is apkeep's and
@@ -73,12 +80,18 @@ EXPECT = ("draws", "login", "fails", "unknown")
 APP_FILES = (".apk", ".xapk", ".apkm", ".apks")
 # 5 s then 20 s apart, as the launcher's setup_fetch_thread and CI's "Google's pinned apps".
 TRY_WAITS = (0, 5, 20)
+# What apkeep prints when the app is listed and no file of it has the code asked for: another try gives no other.
+NO_VARIANT = "Could not find a download containing the specified arch"
+SETS = ("all", "pr")
+# --verify-apk's exit codes for a file it read: signed by Google, and by another signer (3 and 1 are a signature
+# that does not verify and no app).
+VERIFY_READ = (0, 4)
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PACKAGE_RE = re.compile(r"^[A-Za-z][\w]*(\.[A-Za-z_][\w]*)+$")
 
 
 def read_user_apps(path):
-    """The list's lines: tab-separated package, version, arch, sha256, signer, issues, expect, note.
+    """The list's lines: tab-separated package, version, arch, sha256, signer, issues, expect, set, note.
     '#' starts a comment line; "-" is an empty pin. A line that does not read is an error, not skipped:
     a skipped app would silently not run."""
     apps, seen = [], set()
@@ -88,9 +101,9 @@ def read_user_apps(path):
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             fields = [x.strip() for x in line.split("\t")]
-            if len(fields) not in (7, 8):
-                raise ValueError(f"{path}:{n}: {len(fields)} tab-separated fields, not 7 or 8")
-            pkg, version, arch, sha256, signer, issues, expect = fields[:7]
+            if len(fields) not in (8, 9):
+                raise ValueError(f"{path}:{n}: {len(fields)} tab-separated fields, not 8 or 9")
+            pkg, version, arch, sha256, signer, issues, expect, mark = fields[:8]
 
             def bad(what):
                 return ValueError(f"{path}:{n}: {pkg}: {what}")
@@ -110,14 +123,21 @@ def read_user_apps(path):
                 raise bad(f"issues {issues!r} is not #N,#N or -")
             if expect not in EXPECT:
                 raise bad(f"expect {expect!r} is not one of {', '.join(EXPECT)}")
+            if mark not in ("pr", "-"):
+                raise bad(f"set {mark!r} is not pr or -")
             if not version:
                 raise bad("no version (- takes the newest)")
             seen.add(pkg)
             apps.append({"package": pkg, "version": None if version == "-" else version,
                          "arch": None if arch == "-" else arch, "sha256": None if sha256 == "-" else sha256,
                          "signer": None if signer == "-" else signer, "issues": [int(i) for i in numbers],
-                         "expect": expect, "note": fields[7] if len(fields) == 8 else ""})
+                         "expect": expect, "pr": mark == "pr", "note": fields[8] if len(fields) == 9 else ""})
     return apps
+
+
+def in_set(apps, which):
+    """The list's apps of --set: all of them, or the ones marked "pr"."""
+    return [a for a in apps if which == "all" or a["pr"]]
 
 
 def sha256_of(path):
@@ -136,11 +156,6 @@ def listed_versions(text):
         if line.startswith("|"):
             versions += [v.strip() for v in line.lstrip("| ").split(",") if v.strip()]
     return versions
-
-
-def has_64_bit(abis):
-    """--verify-apk's ABIS: no native code at all runs anywhere."""
-    return not abis or any(a in ARCHES for a in abis)
 
 
 class Tools:
@@ -172,19 +187,19 @@ class Tools:
         return ([self.launcher] if self.launcher and exe.lower().endswith(".exe") else []) + [exe]
 
     def download(self, pkg, version, arch, into):
-        """One apkeep run into the empty folder `into`; the app file it left, or None."""
-        self._run(self._wrap(self.apkeep) + ["-a", f"{pkg}@{version}" if version else pkg, "-d", "apk-pure", "-o",
-                                             f"acknowledge_dangers=true,arch={arch},sdk=34", self._path(into)],
-                  900, cwd=into)
+        """One apkeep run into the empty folder `into`; the app file it left, None, or NO_VARIANT."""
+        _, out, _ = self._run(self._wrap(self.apkeep) + ["-a", f"{pkg}@{version}" if version else pkg, "-d", "apk-pure",
+                                                         "-o", f"acknowledge_dangers=true,arch={arch},sdk=34",
+                                                         "."], 900, cwd=into)  # also right for a Linux apkeep
         files = [os.path.join(into, f) for f in sorted(os.listdir(into))
                  if f.lower().endswith(APP_FILES) and os.path.getsize(os.path.join(into, f)) > 0]
-        return files[0] if files else None
+        return files[0] if files else NO_VARIANT if NO_VARIANT in out else None
 
     def versions(self, pkg, arch):
-        """The versions APKPure lists for the app, as this device; empty when it lists none."""
-        _, out, _ = self._run(self._wrap(self.apkeep) + ["-l", "-a", pkg, "-d", "apk-pure", "-o",
+        """The versions APKPure lists for the app, as this device; empty when it lists none, None when it could not be asked."""
+        code, out, _ = self._run(self._wrap(self.apkeep) + ["-l", "-a", pkg, "-d", "apk-pure", "-o",
                                                          f"arch={arch},sdk=34"], 300)
-        return listed_versions(out)
+        return listed_versions(out) if code == 0 else None
 
     def verify(self, path):
         """--verify-apk's lines as a dict, with "exit" its exit code."""
@@ -213,66 +228,66 @@ def fetch_app(app, tools, apks, tmp, sleep=time.sleep):
         rec["status"], rec["detail"] = status, detail
         return rec
 
-    last = None
-    for arch in ([app["arch"]] if app["arch"] else ARCHES):
-        path = None
-        for attempt, wait in enumerate(TRY_WAITS):
-            if wait:
-                sleep(wait)
-            part = os.path.join(tmp, f"{pkg}.{arch}.{attempt}")
-            shutil.rmtree(part, ignore_errors=True)
-            os.makedirs(part)
-            path = tools.download(pkg, app["version"], arch, part)
-            if path:
-                break
-        if not path:
-            listed = tools.versions(pkg, arch)
-            if not listed:
-                last = ("not-on-apkpure", f"APKPure lists no version for {arch}: not there, or not served to this "
-                                          "address")
-            elif app["version"] and app["version"] not in listed:
-                last = ("version-gone", f"{app['version']} is not among the versions APKPure lists for {arch}: "
-                                        + ", ".join(listed[:8]))
-            else:
-                last = ("download-failed", f"no file in {len(TRY_WAITS)} tries ({arch})")
-            continue
-        info = tools.verify(path)
-        abis = [a for a in info.get("ABIS", "").split(",") if a]
-        rec.update({"arch": arch, "bundle": not path.lower().endswith(".apk"), "version_name": info.get("VERSIONNAME"),
-                    "version_code": info.get("VERSIONCODE"), "abis": abis, "signer": info.get("SIGNER") or None,
-                    "sha256": sha256_of(path), "size": os.path.getsize(path)})
-        if info["exit"] != 0 or not info.get("PACKAGE"):
-            return end("not-verified", f"--verify-apk: exit {info['exit']}, " + (info.get("REASON") or "no package"))
-        if info["PACKAGE"] != pkg:
-            return end("wrong-package", f"the file is {info['PACKAGE']}")
-        if info.get("VERIFIED") != "1":
-            return end("not-verified", info.get("REASON") or "the signature does not verify")
-        if app["version"] and info.get("VERSIONNAME") != app["version"]:
-            return end("wrong-version", f"the file is {info.get('VERSIONNAME')}")
-        if not has_64_bit(abis):
-            # Asked for x86_64, APKPure may serve what it has; arm64-v8a is asked for next.
-            last = ("no-64-bit-code", f"asked for {arch}, the file's code is " + ",".join(abis))
-            continue
-        if app["signer"] and rec["signer"] != app["signer"]:
-            return end("signer-changed", f"signed by {rec['signer']}")
-        if app["sha256"] and rec["sha256"] != app["sha256"]:
-            if not app["signer"]:
-                return end("hash-changed", f"the file is {rec['sha256']}, and no signer is pinned to tell who made it")
-            rec["detail"] = f"the file changed ({rec['sha256']}), same signer"
-        # One name per app whatever the version: sweep.py finds it in --apks by the list's third field.
-        name = pkg + os.path.splitext(path)[1].lower()
-        os.makedirs(apks, exist_ok=True)
-        shutil.move(path, os.path.join(apks, name))
-        rec.update({"status": "fetched", "file": name})
-        return rec
-    return end(*last)
+    abis_wanted = [app["arch"]] if app["arch"] else ARCHES
+    arch = ";".join(abis_wanted)  # apkeep's list, in order of preference
+    path = None
+    for attempt, wait in enumerate(TRY_WAITS):
+        if wait:
+            sleep(wait)
+        part = os.path.join(tmp, f"{pkg}.{attempt}")
+        shutil.rmtree(part, ignore_errors=True)
+        os.makedirs(part)
+        path = tools.download(pkg, app["version"], arch, part)
+        if path:
+            break
+    if path == NO_VARIANT:
+        return end("no-64-bit-code", f"no file APKPure lists has code for {arch}")
+    if not path:
+        listed = tools.versions(pkg, arch)
+        if listed is None:
+            return end("download-failed", "apkeep could not ask APKPure (fetch/<package>.log has its error)")
+        if not listed:
+            return end("not-on-apkpure", f"APKPure lists no version for {arch}: not there, or not served to this "
+                                         "address")
+        if app["version"] and app["version"] not in listed:
+            return end("version-gone", f"{app['version']} is not among the versions APKPure lists for {arch}: "
+                                       + ", ".join(listed[:8]))
+        return end("download-failed", f"no file in {len(TRY_WAITS)} tries ({arch})")
+    info = tools.verify(path)
+    abis = [a for a in info.get("ABIS", "").split(",") if a]
+    rec.update({"arch": next((a for a in abis_wanted if a in abis), None), "bundle": not path.lower().endswith(".apk"),
+                "version_name": info.get("VERSIONNAME"), "version_code": info.get("VERSIONCODE"), "abis": abis,
+                "signer": info.get("SIGNER") or None, "sha256": sha256_of(path), "size": os.path.getsize(path)})
+    if info["exit"] not in VERIFY_READ or not info.get("PACKAGE"):
+        return end("not-verified", f"--verify-apk: exit {info['exit']}, " + (info.get("REASON") or "no package"))
+    if info["PACKAGE"] != pkg:
+        return end("wrong-package", f"the file is {info['PACKAGE']}")
+    if info.get("VERIFIED") != "1":
+        return end("not-verified", info.get("REASON") or "the signature does not verify")
+    if app["version"] and info.get("VERSIONNAME") != app["version"]:
+        return end("wrong-version", f"the file is {info.get('VERSIONNAME')}")
+    if abis and not rec["arch"]:  # no native code at all runs anywhere
+        return end("no-64-bit-code", f"asked for {arch}, the file's code is " + ",".join(abis))
+    if app["signer"] and rec["signer"] != app["signer"]:
+        return end("signer-changed", f"signed by {rec['signer']}")
+    if app["sha256"] and rec["sha256"] != app["sha256"]:
+        if not app["signer"]:
+            return end("hash-changed", f"the file is {rec['sha256']}, and no signer is pinned to tell who made it")
+        rec["detail"] = f"the file changed ({rec['sha256']}), same signer"
+    # One name per app whatever the version: sweep.py finds it in --apks by the list's third field.
+    name = pkg + os.path.splitext(path)[1].lower()
+    os.makedirs(apks, exist_ok=True)
+    shutil.move(path, os.path.join(apks, name))
+    rec.update({"status": "fetched", "file": name})
+    return rec
 
 
 def pin_line(app, rec):
     """The list's line for the app with what was fetched as its pins."""
     issues = ",".join(f"#{i}" for i in app["issues"]) or "-"
     return "\t".join([app["package"], rec.get("version_name") or "-", rec.get("arch") or "-", rec.get("sha256") or "-",
-                      rec.get("signer") or "-", issues, app["expect"]] + ([app["note"]] if app["note"] else []))
+                      rec.get("signer") or "-", issues, app["expect"], "pr" if app["pr"] else "-"]
+                     + ([app["note"]] if app["note"] else []))
 
 
 def read_state(path):
@@ -318,7 +333,8 @@ def section(apps, fetched, results, baseline, logs, extract):
         got = status.get(pkg, "not-run")
         state[pkg] = got
         counts["drew"] += got == "drew"
-        what = f"yes, {rec.get('version_name') or '?'} ({rec.get('version_code') or '?'}), {rec.get('arch')}" + (
+        what = f"yes, {rec.get('version_name') or '?'} ({rec.get('version_code') or '?'}), " + (
+            rec.get("arch") or "no native code") + (
             ", bundle" if rec.get("bundle") else "") + (f"; {rec['detail']}" if rec.get("detail") else "")
         against = "" if baseline is None else "new" if not was else "same" if was == got else f"**was {was}**"
         if was and was != got:
@@ -326,7 +342,7 @@ def section(apps, fetched, results, baseline, logs, extract):
         # "draws" and "login" both expect a first screen; "unknown" expects nothing yet.
         if (app["expect"] in ("draws", "login")) != (got == "drew") and app["expect"] != "unknown" and got != "not-run":
             unexpected.append(f"{pkg}: expected {app['expect']}, {got}")
-        if not (app["version"] and app["sha256"] and app["signer"]):
+        if not app["signer"]:
             unpinned.append(pin_line(app, rec))
         rows.append((pkg, issues, app["expect"], what, got, "" if got == "drew" else _signature(logs, pkg, extract),
                      against))
@@ -343,13 +359,14 @@ def section(apps, fetched, results, baseline, logs, extract):
             lines += ["", f"{title} ({len(items)}):" if items else f"{title}: none."] + [f"- {i}" for i in items]
     if unpinned:
         lines += ["", f"Not pinned ({len(unpinned)}): their lines of user_apps.txt with what this sweep fetched, to "
-                      "pin them with.", "", "```"] + unpinned + ["```"]
+                      "pin them with (the signer alone keeps the newest version coming).", "", "```"]
+        lines += unpinned + ["```"]
     return lines, state
 
 
-def report(parts, out, results, apps_path, state_path, extract):
-    """The section for a merged report, or [] when no part fetched user apps; writes <out>/user_apps_state.txt and
-    <out>/user_apps_fetch.json."""
+def report(parts, out, results, apps_path, which, state_path, extract):
+    """The section for a merged report over the list's --set `which`, or [] when no part fetched user apps; writes
+    <out>/user_apps_state.txt and <out>/user_apps_fetch.json."""
     fetched = {}
     for part in parts:
         path = os.path.join(part, FETCH_JSON)
@@ -358,8 +375,11 @@ def report(parts, out, results, apps_path, state_path, extract):
                 fetched.update({rec["package"]: rec for rec in json.load(f)})
     if not fetched:
         return []
-    apps = read_user_apps(apps_path)
-    lines, state = section(apps, fetched, results, read_state(state_path), os.path.join(out, "logs"), extract)
+    listed = read_user_apps(apps_path)
+    apps, baseline = in_set(listed, which), read_state(state_path)
+    lines, state = section(apps, fetched, results, baseline, os.path.join(out, "logs"), extract)
+    # The apps of the list outside the set keep the state they had, as one that was not fetched.
+    state = {**{a["package"]: baseline[a["package"]] for a in listed if a["package"] in (baseline or {})}, **state}
     with open(os.path.join(out, FETCH_JSON), "w", encoding="utf-8") as f:
         json.dump([fetched[p] for p in sorted(fetched)], f, indent=2)
     with open(os.path.join(out, STATE_TXT), "w", encoding="utf-8", newline="\n") as f:
@@ -371,6 +391,16 @@ def report(parts, out, results, apps_path, state_path, extract):
     return lines
 
 
+def write_fetched(records, out, apks):
+    """<out>/user_apps_fetch.json and the corpus for sweep.py, <apks>/apps.txt."""
+    with open(os.path.join(out, FETCH_JSON), "w", encoding="utf-8") as f:
+        json.dump(records, f, indent=2)
+    with open(os.path.join(apks, "apps.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# Made by user_apps.py: the apps of user_apps.txt that were fetched, for sweep.py --apps.\n")
+        f.writelines(f"{r['package']} {r.get('version_code') or 0} {r['file']}\n" for r in records
+                     if r["status"] == "fetched")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--apkeep", required=True, help="apkeep (the stage's bin/tools/apkeep.exe)")
@@ -378,6 +408,7 @@ def main():
     ap.add_argument("--apks", required=True, help="where the apps go; apps.txt in it is sweep.py's --apps")
     ap.add_argument("--out", required=True, help="the sweep's report directory")
     ap.add_argument("--apps", default=os.path.join(HERE, "user_apps.txt"))
+    ap.add_argument("--set", choices=SETS, default="all", help="all the list, or its lines marked pr")
     ap.add_argument("--jdk")
     ap.add_argument("--launcher", default=None)
     ap.add_argument("--only", default="")
@@ -387,7 +418,7 @@ def main():
     if not 1 <= index <= count:
         ap.error("--shard is I/N with 1 <= I <= N")
     only = set(filter(None, args.only.split(",")))
-    apps = [a for a in read_user_apps(args.apps) if not only or a["package"] in only]
+    apps = [a for a in in_set(read_user_apps(args.apps), args.set) if not only or a["package"] in only]
     missing = only - {a["package"] for a in apps}
     if missing:
         ap.error("not in " + args.apps + ": " + ", ".join(sorted(missing)))
@@ -400,18 +431,16 @@ def main():
         with open(os.path.join(logs, app["package"] + ".log"), "w", encoding="utf-8") as log:
             tools = Tools(os.path.abspath(args.apkeep), os.path.abspath(args.runtime), args.jdk, args.launcher,
                           os.path.join(apks, "verify-data"), log.write)
-            rec = fetch_app(app, tools, apks, tmp)
+            try:
+                rec = fetch_app(app, tools, apks, tmp)
+            except OSError as e:  # a full disk, a file Windows holds: this app's, not the shard's
+                rec = {"package": app["package"], "status": "download-failed", "detail": str(e)}
+        shutil.rmtree(tmp, ignore_errors=True)  # a file not taken would sit on the disk for the rest of the shard
         records.append(rec)
+        write_fetched(records, out, apks)  # after each: a step stopped at its time limit leaves what came
         print(f"[user-apps] {app['package']}: {rec['status']}"
               + (f" {rec.get('version_name')} ({rec.get('version_code')}) {rec.get('arch')} sha256 {rec.get('sha256')}"
                  if rec["status"] == "fetched" else "") + (f": {rec['detail']}" if rec["detail"] else ""), flush=True)
-    shutil.rmtree(tmp, ignore_errors=True)
-    with open(os.path.join(out, FETCH_JSON), "w", encoding="utf-8") as f:
-        json.dump(records, f, indent=2)
-    with open(os.path.join(apks, "apps.txt"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("# Made by user_apps.py: the apps of user_apps.txt that were fetched, for sweep.py --apps.\n")
-        f.writelines(f"{r['package']} {r.get('version_code') or 0} {r['file']}\n" for r in records
-                     if r["status"] == "fetched")
     got = sum(r["status"] == "fetched" for r in records)
     print(f"[user-apps] {got} of {len(records)} fetched", flush=True)
     return 0

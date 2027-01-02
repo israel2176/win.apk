@@ -8,7 +8,7 @@ blocks them, ranked by how many apps each problem affects.
              [--shard I/N] [--only-from smoke.txt] [--require-drew]
              [--screens SECONDS] [--backlog-top 25]
     sweep.py --merge <report dir>... --out <report dir> [--baseline drew.txt] [--backlog-top 25]
-             [--user-apps user_apps.txt] [--user-apps-state user_apps_state.txt]
+             [--user-apps user_apps.txt] [--user-apps-set all|pr] [--user-apps-state user_apps_state.txt]
     sweep.py --check-budget smoke_budget.txt --out <report dir>
 
 --shard I/N runs only every Nth app starting at the Ith (1-based), so N
@@ -541,7 +541,7 @@ def write_report(results, out, baseline=None, top=25, reported=()):
     return "\n".join(lines)
 
 
-def merge(parts, out, baseline_path, top=25, user_list=None, user_state=None):
+def merge(parts, out, baseline_path, top=25, user_list=None, user_set="all", user_state=None):
     results = []
     for part in parts:
         path = os.path.join(part, "report.json")
@@ -554,7 +554,7 @@ def merge(parts, out, baseline_path, top=25, user_list=None, user_state=None):
             if os.path.isdir(src):
                 shutil.copytree(src, os.path.join(out, sub), dirs_exist_ok=True)
     try:
-        reported = user_apps.report(parts, out, results, user_list, user_state, backlog.extract)
+        reported = user_apps.report(parts, out, results, user_list, user_set, user_state, backlog.extract)
     except Exception as e:  # as the backlog: the sweep's own tables must not be lost to it
         traceback.print_exc()
         reported = ["", f"## Apps users reported\n\nNot made: {type(e).__name__}: {e}"]
@@ -657,6 +657,8 @@ def main():
                     help="with --merge: the packages that drew in the last accepted sweep (default: drew.txt)")
     ap.add_argument("--user-apps", default=os.path.join(HERE, "user_apps.txt"), metavar="FILE",
                     help="with --merge: the list of the apps users reported (default: user_apps.txt)")
+    ap.add_argument("--user-apps-set", choices=user_apps.SETS, default="all",
+                    help="with --merge: the --set user_apps.py fetched")
     ap.add_argument("--user-apps-state", default=os.path.join(HERE, user_apps.STATE_TXT), metavar="FILE",
                     help="with --merge: each such app's state in the last accepted sweep (default: "
                          "user_apps_state.txt)")
@@ -674,7 +676,8 @@ def main():
     out = os.path.abspath(args.out)
     if args.merge:
         os.makedirs(out, exist_ok=True)
-        return merge(args.merge, out, args.baseline, args.backlog_top, args.user_apps, args.user_apps_state)
+        return merge(args.merge, out, args.baseline, args.backlog_top, args.user_apps, args.user_apps_set,
+                     args.user_apps_state)
     if args.check_budget:
         return check_budget(args.check_budget, out)
     if not args.runtime:

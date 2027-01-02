@@ -21,13 +21,14 @@ import backlog  # noqa: E402
 import user_apps  # noqa: E402
 
 SHA_A, SHA_B = "a" * 64, "b" * 64
+BOTH = "x86_64;arm64-v8a"  # what an unpinned line asks apkeep for
 LIST = "\n".join([
     "# a comment",
     "",
-    "\t".join(["com.example.one", "-", "-", "-", "-", "#11,#12", "draws", "One: its home page"]),
-    "\t".join(["com.example.two", "2.0 (beta)", "arm64-v8a", "-", SHA_A, "#20", "login"]),
-    "\t".join(["com.example.three", "-", "-", "-", "-", "-", "fails", "Three: a packer"]),
-    "\t".join(["com.example.four", "-", "-", "-", "-", "#40", "unknown", "Four"]),
+    "\t".join(["com.example.one", "-", "-", "-", "-", "#11,#12", "draws", "pr", "One: its home page"]),
+    "\t".join(["com.example.two", "2.0 (beta)", "arm64-v8a", "-", SHA_A, "#20", "login", "-"]),
+    "\t".join(["com.example.three", "-", "-", "-", "-", "-", "fails", "-", "Three: a packer"]),
+    "\t".join(["com.example.four", "-", "-", "-", "-", "#40", "unknown", "-", "Four"]),
 ]) + "\n"
 
 CRASH_LOG = """\
@@ -43,7 +44,9 @@ def result(pkg, status):
 
 
 class FakeTools:
-    """What APKPure has: {(package, arch): (file name, bytes, --verify-apk's answer)}, and the versions it lists."""
+    """What APKPure has: {(package, apkeep's arch=): (file name, bytes, --verify-apk's answer)}, and the versions it lists."""
+
+    no_variant = False  # apkeep found no file with the code asked for
 
     def __init__(self, files, listed=None):
         self.files, self.listed, self.asked = files, listed or {}, []
@@ -51,7 +54,7 @@ class FakeTools:
     def download(self, pkg, version, arch, into):
         self.asked.append((pkg, version, arch))
         if (pkg, arch) not in self.files:
-            return None
+            return user_apps.NO_VARIANT if self.no_variant else None
         name, data, _ = self.files[(pkg, arch)]
         path = os.path.join(into, name)
         with open(path, "wb") as f:
@@ -64,8 +67,8 @@ class FakeTools:
     def verify(self, path):
         for (pkg, arch), (name, _, info) in self.files.items():
             if os.path.basename(path) == name:
-                return dict({"exit": 0, "PACKAGE": pkg, "VERIFIED": "1", "VERSIONNAME": "1.0", "VERSIONCODE": "10",
-                             "ABIS": arch, "SIGNER": SHA_A}, **info)
+                return dict({"exit": 4, "PACKAGE": pkg, "VERIFIED": "1", "VERSIONNAME": "1.0", "VERSIONCODE": "10",
+                             "ABIS": arch.split(";")[0], "SIGNER": SHA_A}, **info)
         raise AssertionError(path)
 
 
@@ -82,23 +85,25 @@ class ListTest(unittest.TestCase):
         self.assertEqual([a["package"] for a in apps],
                          ["com.example.one", "com.example.two", "com.example.three", "com.example.four"])
         self.assertEqual(apps[0], {"package": "com.example.one", "version": None, "arch": None, "sha256": None,
-                                   "signer": None, "issues": [11, 12], "expect": "draws",
+                                   "signer": None, "issues": [11, 12], "expect": "draws", "pr": True,
                                    "note": "One: its home page"})
         # A version name with a space, a pinned signer, no note.
         self.assertEqual((apps[1]["version"], apps[1]["arch"], apps[1]["signer"], apps[1]["note"]),
                          ("2.0 (beta)", "arm64-v8a", SHA_A, ""))
         self.assertEqual(apps[2]["issues"], [])
+        self.assertEqual([a["package"] for a in user_apps.in_set(apps, "pr")], ["com.example.one"])
+        self.assertEqual(user_apps.in_set(apps, "all"), apps)
 
     def test_a_line_that_does_not_read_is_an_error(self):
-        good = ["com.example.one", "-", "-", "-", "-", "#1", "draws"]
+        good = ["com.example.one", "-", "-", "-", "-", "#1", "draws", "-"]
         for field, value, words in ((0, "example", "not a package name"), (2, "armeabi-v7a", "arch"),
                                     (3, "abc", "sha256"), (4, "abc", "signer"), (5, "one", "issues"),
-                                    (6, "works", "expect")):
+                                    (6, "works", "expect"), (7, "yes", "set")):
             line = list(good)
             line[field] = value
             with self.assertRaisesRegex(ValueError, words):
                 self.read("\t".join(line) + "\n")
-        with self.assertRaisesRegex(ValueError, "1 tab-separated fields, not 7 or 8"):
+        with self.assertRaisesRegex(ValueError, "1 tab-separated fields, not 8 or 9"):
             self.read(" ".join(good) + "\n")  # spaces, not tabs
         with self.assertRaisesRegex(ValueError, "listed twice"):
             self.read(("\t".join(good) + "\n") * 2)
@@ -112,6 +117,11 @@ class ListTest(unittest.TestCase):
         for a in apps:
             self.assertTrue(a["issues"] or "docs/APPS.md" in a["note"], a["package"])
             self.assertTrue(a["note"], a["package"])
+        # A pull request's few are ones with a first screen to draw.
+        few = user_apps.in_set(apps, "pr")
+        self.assertTrue(0 < len(few) <= 8, len(few))
+        for a in few:
+            self.assertIn(a["expect"], ("draws", "login"), a["package"])
 
     def test_listed_versions(self):
         self.assertEqual(user_apps.listed_versions("Versions available for com.example on APKPure:\n"
@@ -122,54 +132,63 @@ class ListTest(unittest.TestCase):
 class FetchTest(unittest.TestCase):
     def fetch(self, app, tools):
         app = dict({"version": None, "arch": None, "sha256": None, "signer": None, "issues": [], "expect": "draws",
-                    "note": ""}, **app)
+                    "pr": False, "note": ""}, **app)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.apks = os.path.join(self.tmp.name, "apks")
         return user_apps.fetch_app(app, tools, self.apks, os.path.join(self.tmp.name, "part"), sleep=lambda s: None)
 
     def test_fetched_unpinned(self):
-        tools = FakeTools({("com.example.one", "x86_64"): ("com.example.one@1.0.xapk", b"one", {})})
+        tools = FakeTools({("com.example.one", BOTH): ("com.example.one@1.0.xapk", b"one", {})})
         rec = self.fetch({"package": "com.example.one"}, tools)
         self.assertEqual((rec["status"], rec["file"], rec["arch"], rec["bundle"], rec["version_name"],
                           rec["version_code"], rec["signer"]),
                          ("fetched", "com.example.one.xapk", "x86_64", True, "1.0", "10", SHA_A))
         self.assertEqual(rec["sha256"], user_apps.sha256_of(os.path.join(self.apks, "com.example.one.xapk")))
-        self.assertEqual(tools.asked, [("com.example.one", None, "x86_64")])  # the first try gave it
+        # Asked once, as a device with both ABIs: x86_64 alone would get an older version (soundcore's 3.9.1).
+        self.assertEqual(tools.asked, [("com.example.one", None, BOTH)])
 
-    def test_arm64_when_x86_64_gives_none_or_32_bit_code(self):
-        arm = ("com.example.one", "arm64-v8a")
-        tools = FakeTools({arm: ("one-arm.apk", b"arm", {})})
-        rec = self.fetch({"package": "com.example.one"}, tools)
+    def test_the_files_code(self):
+        def fetch(abis, asked=BOTH, **app):
+            return self.fetch(dict({"package": "com.example.one"}, **app),
+                              FakeTools({("com.example.one", asked): ("a.apk", b"a", {"ABIS": abis})}))
+
+        rec = fetch("arm64-v8a,armeabi-v7a")
         self.assertEqual((rec["status"], rec["arch"], rec["bundle"]), ("fetched", "arm64-v8a", False))
-        self.assertEqual(len(tools.asked), 3 + 1)  # three tries for x86_64, then arm64-v8a
-        # APKPure serves what it has for x86_64: a 32-bit file is not taken.
-        tools = FakeTools({("com.example.one", "x86_64"): ("one-x86.apk", b"x86", {"ABIS": "x86,armeabi-v7a"}),
-                           arm: ("one-arm.apk", b"arm", {})})
-        self.assertEqual(self.fetch({"package": "com.example.one"}, tools)["arch"], "arm64-v8a")
-        only32 = {"ABIS": "armeabi-v7a"}
-        tools = FakeTools({("com.example.one", "x86_64"): ("a.apk", b"a", only32), arm: ("b.apk", b"b", only32)})
-        rec = self.fetch({"package": "com.example.one"}, tools)
+        self.assertEqual(fetch("arm64-v8a,x86_64")["arch"], "x86_64")
+        rec = fetch("x86,armeabi-v7a")
         self.assertEqual(rec["status"], "no-64-bit-code")
         self.assertIn("armeabi-v7a", rec["detail"])
         self.assertFalse(os.path.exists(self.apks))  # nothing to run
-        # A pinned arch is the only one asked for; an app with no native code runs anywhere.
-        tools = FakeTools({("com.example.one", "x86_64"): ("a.apk", b"a", {"ABIS": ""})})
-        self.assertEqual(self.fetch({"package": "com.example.one", "arch": "x86_64"}, tools)["status"], "fetched")
+        # An app with no native code runs anywhere.
+        rec = fetch("")
+        self.assertEqual((rec["status"], rec["arch"]), ("fetched", None))
+        # A pinned arch is the only one asked for, and the file has to have it.
+        self.assertEqual(fetch("arm64-v8a", "arm64-v8a", arch="arm64-v8a")["status"], "fetched")
+        self.assertEqual(fetch("x86_64", "arm64-v8a", arch="arm64-v8a")["status"], "no-64-bit-code")
 
     def test_no_file(self):
-        rec = self.fetch({"package": "com.example.one"}, FakeTools({}))
-        self.assertEqual(rec["status"], "not-on-apkpure")
-        rec = self.fetch({"package": "com.example.one", "version": "1.0", "arch": "x86_64"},
+        tools = FakeTools({})
+        self.assertEqual(self.fetch({"package": "com.example.one"}, tools)["status"], "not-on-apkpure")
+        self.assertEqual(len(tools.asked), 3)
+        rec = self.fetch({"package": "com.example.one", "version": "1.0"},
                          FakeTools({}, {"com.example.one": ["1.2", "1.1"]}))
         self.assertEqual(rec["status"], "version-gone")
         self.assertIn("1.2, 1.1", rec["detail"])
-        rec = self.fetch({"package": "com.example.one", "version": "1.1", "arch": "x86_64"},
+        rec = self.fetch({"package": "com.example.one", "version": "1.1"},
                          FakeTools({}, {"com.example.one": ["1.2", "1.1"]}))
         self.assertEqual(rec["status"], "download-failed")
+        # APKPure could not be asked: that says nothing of whether it has the app.
+        rec = self.fetch({"package": "com.example.one"}, FakeTools({}, {"com.example.one": None}))
+        self.assertEqual(rec["status"], "download-failed")
+        # Listed, and only as 32-bit code: apkeep says so, and is not asked again.
+        tools = FakeTools({}, {"com.example.one": ["1.2"]})
+        tools.no_variant = True
+        self.assertEqual(self.fetch({"package": "com.example.one"}, tools)["status"], "no-64-bit-code")
+        self.assertEqual(len(tools.asked), 1)
 
     def test_the_file_is_not_the_app(self):
-        key = ("com.example.one", "x86_64")
+        key = ("com.example.one", BOTH)
 
         def status(info, **app):
             return self.fetch(dict({"package": "com.example.one"}, **app), FakeTools({key: ("a.apk", b"a", info)}))
@@ -177,10 +196,12 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(status({"PACKAGE": "com.example.other"})["status"], "wrong-package")
         self.assertEqual(status({"VERIFIED": "0", "REASON": "digest mismatch"})["detail"], "digest mismatch")
         self.assertEqual(status({"exit": 1, "PACKAGE": ""})["status"], "not-verified")
+        self.assertEqual(status({"exit": 3, "VERIFIED": "0", "REASON": "digest mismatch"})["status"], "not-verified")
+        self.assertEqual(status({"exit": 0})["status"], "fetched")  # Google's own app; every other exits 4
         self.assertEqual(status({"VERSIONNAME": "1.1"}, version="1.0")["status"], "wrong-version")
 
     def test_pins(self):
-        key = ("com.example.one", "x86_64")
+        key = ("com.example.one", BOTH)
         tools = FakeTools({key: ("a.apk", b"a", {})})
         real = user_apps.hashlib.sha256(b"a").hexdigest()
 
@@ -237,11 +258,12 @@ class ReportTest(unittest.TestCase):
                       "no, not tried", text)
         self.assertNotIn("Changed against the baseline", text)
         self.assertIn("Not as user_apps.txt expects (1):\n- com.example.two: expected login, crashed", text)
-        # Only the apps that ran have a state; the one with all three pins missing gets its line to pin.
+        # Only the apps that ran have a state; the one with no signer pinned gets its line to pin.
         self.assertEqual(state, {"com.example.one": "drew", "com.example.two": "crashed"})
         self.assertIn("\t".join(["com.example.one", "1.0", "x86_64", SHA_B, SHA_A, "#11,#12", "draws",
-                                 "One: its home page"]), text)
-        self.assertIn("\t".join(["com.example.two", "2.0 (beta)", "arm64-v8a", SHA_B, SHA_A, "#20", "login"]), text)
+                                 "pr", "One: its home page"]), text)
+        # com.example.two's signer is pinned: the newest version its publisher signed is what it runs.
+        self.assertIn("Not pinned (1)", text)
 
     def test_against_a_baseline(self):
         text, state = self.section({"com.example.one": "crashed", "com.example.two": "crashed",
@@ -307,6 +329,16 @@ class ReportTest(unittest.TestCase):
         with open(os.path.join(out, user_apps.FETCH_JSON), encoding="utf-8") as f:
             self.assertEqual([r["package"] for r in json.load(f)],
                              ["com.example.one", "com.example.three", "com.example.two"])
+        # A pull request's set: only its apps are in the section, and the rest keep the state they had.
+        few = os.path.join(self.tmp.name, "few")
+        done = subprocess.run(sweep[:3] + [a, "--out", few] + sweep[7:] + ["--user-apps-set", "pr"],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("1 apps of user_apps.txt: 1 fetched from APKPure, 1 drew.", done.stdout)
+        self.assertNotIn("| com.example.two |", done.stdout)
+        with open(os.path.join(few, user_apps.STATE_TXT), encoding="utf-8") as f:
+            self.assertEqual([line.strip() for line in f if not line.startswith("#")],
+                             ["com.example.one drew", "com.example.three crashed", "com.example.two drew"])
         # The F-Droid sweep's merge, with no fetch record in its parts, has no such section.
         os.remove(os.path.join(a, user_apps.FETCH_JSON))
         os.remove(os.path.join(b, user_apps.FETCH_JSON))
@@ -327,12 +359,12 @@ class CommandTest(unittest.TestCase):
             with open(apkeep, "w") as f:
                 # -l lists nothing; com.example.one comes as a bundle, the others do not come.
                 f.write('#!/bin/sh\n[ "$1" = -l ] && exit 0\ncase "$2" in com.example.one) '
-                        'printf one > "$7/com.example.one.xapk";; esac\n')
+                        'cd "$7" && printf one > com.example.one.xapk;; esac\n')
             runtime = os.path.join(tmp, "stage", "bin", "winapk-runtime.exe")
             os.makedirs(os.path.dirname(runtime))
             with open(runtime, "w") as f:
                 f.write("#!/bin/sh\nprintf 'PACKAGE\\tcom.example.one\\nVERIFIED\\t1\\nABIS\\tx86_64,arm64-v8a\\n"
-                        "VERSIONCODE\\t10\\nVERSIONNAME\\t1.0\\nSIGNER\\t%s\\n'\n" % SHA_A)
+                        "VERSIONCODE\\t10\\nVERSIONNAME\\t1.0\\nSIGNER\\t%s\\n'\nexit 4\n" % SHA_A)
             for exe in (apkeep, runtime):
                 os.chmod(exe, 0o755)
             lst = os.path.join(tmp, "list.txt")
