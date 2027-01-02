@@ -2189,7 +2189,9 @@ every such change is listed here:
   (`ContentProvider.macapkSetCallingAttributionSource`), so
   `getCallingPackage` answers the calling app, not the provider's own
   (Play services' module provider refused every app's module query as coming
-  from a package of another uid).
+  from a package of another uid). With Google services on, a package that is not
+  one of the calling uid's is refused with AOSP's `SecurityException`, and a
+  process the broker has no record of (uid 9999) has none to name.
   `windows/java/aosp_app/.../ActiveBroadcasts.java` and
   `ActivityManagerService.java` keep a registered receiver's permission, pass a
   broadcast's, and answer `grantUriPermission`, `revokeUriPermission` and
