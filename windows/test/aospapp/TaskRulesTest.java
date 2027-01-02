@@ -13,7 +13,11 @@
 //   * the application gets TRIM_MEMORY_UI_HIDDEN once when the task goes behind and its activity has
 //     stopped, none while activities only change places, and again the next time it goes behind;
 //   * a no-history activity (FLAG_ACTIVITY_NO_HISTORY) that a full-screen page of the host's hides is
-//     finished; when it was the task's last, the task ends only once the page has gone.
+//     finished; when it was the task's last, the task ends only once the page has gone;
+//   * the resumed activity hears onTopResumedActivityChanged(true) after its onResume and (false)
+//     before its onPause; the host's window losing the focus to another program's leaves it resumed
+//     and tells it (false), the focus back (true), each once; a task behind or resumed in a window
+//     without the focus is told nothing until the window has the focus.
 //
 //   windows/test/aospapp/run.sh <stage> <deps>   (AOSPAPP_TESTS=tasks for this one alone)
 //
@@ -60,6 +64,27 @@ public class TaskRulesTest {
         return a >= 0 && (b < 0 || a < b);
     }
 
+    /** The place in the log of the `n`th `s` (from 1), or -1. */
+    static synchronized int nth(String s, int n) {
+        for (int i = 0; i < log.size(); i++) if (log.get(i).equals(s) && --n == 0) return i;
+        return -1;
+    }
+
+    static final String TOP = ".onTopResumedActivityChanged ";
+
+    /** Whether no activity was told the same top resumed state twice in a row, the first true. */
+    static synchronized boolean topResumedAlternates() {
+        java.util.Map<String, Boolean> last = new java.util.HashMap<>();
+        for (String l : log) {
+            int at = l.indexOf(TOP);
+            if (at < 0) continue;
+            boolean onTop = l.endsWith("true");
+            if (last.getOrDefault(l.substring(0, at), false) == onTop) return false;
+            last.put(l.substring(0, at), onTop);
+        }
+        return true;
+    }
+
     static void fail(String what) {
         System.out.println("FAILED: " + what + "; callbacks " + log);
         System.out.flush();
@@ -87,6 +112,9 @@ public class TaskRulesTest {
             } else {
                 check(n == 2 && count("Root.onStop") == 2, "it comes again the next time the task goes behind: " + n);
             }
+            // Windows tells a minimized window that it lost the focus, after the task went behind:
+            // nothing more for its activity, told already.
+            if (n == 1) AospAppHost.INSTANCE.hostFocusChanged(false);
             // The window comes back.
             main().postDelayed(AospAppHost.INSTANCE::taskToFront, 300);
         }
@@ -105,9 +133,19 @@ public class TaskRulesTest {
             note(name() + ".onResume");
         }
 
+        @Override protected void onPause() {
+            super.onPause();
+            note(name() + ".onPause");
+        }
+
         @Override protected void onStop() {
             super.onStop();
             note(name() + ".onStop");
+        }
+
+        @Override public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
+            super.onTopResumedActivityChanged(isTopResumedActivity);
+            note(name() + TOP + isTopResumedActivity);
         }
 
         @Override protected void onDestroy() {
@@ -195,15 +233,47 @@ public class TaskRulesTest {
                         check(count("Root.onCreate") == 1, "the record under startActivities' top is not made yet");
                         check(count("App.onTrimMemory " + ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) == 0,
                                 "no TRIM_MEMORY_UI_HIDDEN while activities change places in front");
-                        // The window minimized: the task behind.
-                        AospAppHost.INSTANCE.hostMinimized();
+                        check(count("Detail" + TOP + "true") == 1 && count("Detail" + TOP + "false") == 0
+                                        && before("Detail.onResume", "Detail" + TOP + "true"),
+                                "the resumed activity is told it is the top resumed one, after onResume");
+                        check(count("Next" + TOP + "true") == 1
+                                        && nth("Next" + TOP + "false", 1) < nth("Next.onPause", 1),
+                                "the one it was started over was told it no longer is, before onPause");
+                        // Another program's window takes the focus.
+                        AospAppHost.INSTANCE.hostFocusChanged(false);
+                        main().postDelayed(() -> {
+                            check(count("Detail" + TOP + "false") == 1 && count("Detail.onPause") == 0,
+                                    "the host's window without the focus: told it is not the top, still resumed");
+                            AospAppHost.INSTANCE.hostFocusChanged(false);
+                            AospAppHost.INSTANCE.hostFocusChanged(true);
+                            main().postDelayed(() -> {
+                                check(count("Detail" + TOP + "false") == 1 && count("Detail" + TOP + "true") == 2
+                                                && count("Detail.onResume") == 1,
+                                        "the focus back: onTopResumedActivityChanged(true), once per change");
+                                // The window minimized: the task behind.
+                                AospAppHost.INSTANCE.hostMinimized();
+                            }, 300);
+                        }, 300);
                     }, 1500);
                     break;
                 case 2:
                     check(count("App.onTrimMemory " + ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) == 1,
                             "TRIM_MEMORY_UI_HIDDEN came once for the task behind");
-                    // With the package named, the unexported activity is the app's to start.
-                    startActivity(new Intent(ACTION_HIDDEN).setPackage(PKG));
+                    check(count("Detail" + TOP + "false") == 2
+                                    && nth("Detail" + TOP + "false", 2) < nth("Detail.onPause", 1),
+                            "the task behind: its top was told once, before onPause, and not again for the focus");
+                    // Restored, the window has not the focus yet: resumed, and the top resumed one
+                    // only once Windows says it has.
+                    main().postDelayed(() -> {
+                        check(count("Detail" + TOP + "true") == 2, "resumed in a window without the focus: not told");
+                        AospAppHost.INSTANCE.hostFocusChanged(true);
+                        main().postDelayed(() -> {
+                            check(count("Detail" + TOP + "true") == 3 && count("Detail.onResume") == 2,
+                                    "told once the window has the focus");
+                            // With the package named, the unexported activity is the app's to start.
+                            startActivity(new Intent(ACTION_HIDDEN).setPackage(PKG));
+                        }, 300);
+                    }, 300);
                     break;
                 default:
                     finish();
@@ -290,6 +360,7 @@ public class TaskRulesTest {
                             "the task ended once the host's page over its last activity had gone");
                     check(count("Gate.onCreate") == 1 && count("Hidden.onCreate") == 1 && count("Web.onCreate") == 0,
                             "each activity was made as often as Android makes it");
+                    check(topResumedAlternates(), "no activity was told the same top resumed state twice");
                     System.out.println("ALL PASSED");
                     System.out.flush();
                     Runtime.getRuntime().halt(0);

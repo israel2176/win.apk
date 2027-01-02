@@ -545,7 +545,8 @@ public:
     void remember_maximized(bool maximized, int w_dp, int h_dp) override {
         save_window_maximized(maximized, w_dp, h_dp);
     }
-    // InputRouter.hostFocus: the focused window hears windowFocusChanged.
+    // InputRouter.hostFocus: the focused window hears windowFocusChanged, and the task's resumed
+    // activity onTopResumedActivityChanged (it stays resumed, as in multi-window).
     void focus_changed(bool focused) override {
         JNIEnv* env = ui_thread_env();
         if (!env || !g_dispatcher || !g_focus_mid) return;
