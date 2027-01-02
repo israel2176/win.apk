@@ -2391,6 +2391,9 @@ every such change is listed here:
   (`KEY_INTENT`). The Play licence check of an app runs in the token service (`TX_LICENSE`,
   `PlayLicenseClient.checkAsOwner`), about the caller's own package; the offer to sign in stays in the app's
   process, which has the window. A request the running service does not know is no answer, never read as one.
+  Who a caller is comes from its command line (`GmsTokenService.appOf`, `WinProcesses.arguments`): `--apk`'s app,
+  or the account's own side for `--gms`; any other process, one whose command line is not known among them (an
+  app's child program), is refused.
 - `runtime/java/com/macapk/gms/GmsStore.java`: a cached copy of
   `gms_state.properties` is used only while the file is unchanged (another
   process, the launcher's Settings or an app, signs in or out), and the file
