@@ -199,13 +199,15 @@ HANDLE handle_for(const Source& src, bool child_reads) {
 }
 
 // The program at `path` (UTF-8, Android's or a host path), and whether it is one --exec runs:
-// 0, or the errno a kernel's execve would give.
+// 0, or the errno a kernel's execve would give. ProcessBuilder goes by the same rule
+// (jdk.internal.util.WinApkExec, elfMachine).
 int check_program(const char* path, std::wstring* host) {
     if (!path || !*path) return kENOENT;
     *host = host_path(path);
     HANDLE f = CreateFileW(file_path(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED ? kEPERM : kENOENT;
+    // A directory, or a file that may not be read: EACCES, as execve answers for both.
+    if (f == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED ? kEACCES : kENOENT;
     unsigned char h[20] = {};
     DWORD got = 0;
     const bool ok = ReadFile(f, h, sizeof h, &got, nullptr) && got == sizeof h;
@@ -232,7 +234,10 @@ int resolve_program(const char* file, bool search, std::string* path, std::wstri
     for (char** e = guest_environ(); e && *e; ++e) {
         if (std::strncmp(*e, "PATH=", 5) == 0) env_path = *e + 5;
     }
-    std::string dirs = env_path ? env_path : "/system/bin";
+    // With no PATH, Bionic's execvpe searches _PATH_DEFPATH.
+    std::string dirs = env_path ? env_path
+                                : "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:"
+                                  "/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin";
     int err = kENOENT;
     for (size_t at = 0; at <= dirs.size();) {
         size_t end = dirs.find(':', at);

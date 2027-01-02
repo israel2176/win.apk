@@ -23,11 +23,23 @@
  * quotes around an argument with a space, so one with a quote of its own, or a backslash at its end,
  * would reach the program as other arguments than the app gave, or as the runtime's.
  *
- * Any other command (a Windows program) is left as it is, and outside Win.apk's runtime (no
- * winapk.android.root) nothing changes.
+ * Which file is a program is the shim's rule (process.cpp, check_program), with a device's errors: an
+ * ELF executable for x86_64 runs; an ELF file for another machine (an arm64 program) is ENOEXEC, as
+ * the kernel of an x86_64 device answers; and an Android path names an Android file, so one that is
+ * not there is ENOENT, a directory EACCES and a file that is no ELF program ENOEXEC (a script too:
+ * there is no /system/bin/sh here to run it), each the IOException a device's ProcessBuilder throws
+ * ("Cannot run program ...: error=2, No such file or directory"), instead of the path handed to
+ * Windows, which reads it from the root of the current drive.
+ *
+ * Any other command (a Windows program, which the runtime's own Java starts too) is left as it is: a
+ * host path that is no ELF file, and a bare name, which Windows looks up, not Android's PATH as the
+ * shim's execvp and posix_spawnp do. Outside Win.apk's runtime (no winapk.android.root) nothing changes.
  */
 package jdk.internal.util;
 
+import java.io.EOFException;
+import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.util.ArrayList;
@@ -41,18 +53,27 @@ public final class WinApkExec {
 
     /** The command ProcessImpl should start for `cmd`; `env` is the ProcessBuilder's environment
      *  (null when the app never asked for it). */
-    public static String[] command(String[] cmd, Map<String, String> env) {
+    public static String[] command(String[] cmd, Map<String, String> env) throws IOException {
         return command(cmd, env, guestEnvironment());
     }
 
     /** The same, with the environment of the app's native code given: `guest`, each "NAME=value". */
-    public static String[] command(String[] cmd, Map<String, String> env, String[] guest) {
+    public static String[] command(String[] cmd, Map<String, String> env, String[] guest) throws IOException {
         String root = System.getProperty("winapk.android.root");
         String runtime = System.getProperty("winapk.runtime.exe");
         if (root == null || runtime == null || cmd.length == 0) return cmd;
         String prog = cmd[0];
-        String host = WinApkPaths.isAndroid(prog) ? WinApkPaths.hostPath(prog) : prog;
-        if (!isAndroidProgram(host)) return cmd;
+        boolean android = WinApkPaths.isAndroid(prog);
+        String host = android ? WinApkPaths.hostPath(prog) : prog;
+        int machine = elfMachine(host);
+        if (machine < 0 && !android) return cmd;  // no Android program: Windows' own, or nothing, as Windows says
+        int error = machine < 0 ? -machine : machine != EM_X86_64 ? ENOEXEC : 0;
+        if (error != 0) {
+            // The exception of a device's ProcessBuilder.start (its cause the message of libcore's forkAndExec).
+            IOException cause = new IOException("error=" + error + ", " + (error == ENOENT ? "No such file or directory"
+                    : error == EACCES ? "Permission denied" : "Exec format error"));
+            throw new IOException("Cannot run program \"" + prog + "\": " + cause.getMessage(), cause);
+        }
         List<String> out = new ArrayList<>();
         out.add("--exec");
         out.add("--android-root");
@@ -154,13 +175,23 @@ public final class WinApkExec {
         return WinApkPaths.isAndroid(dir) ? WinApkPaths.hostPath(dir) : dir;
     }
 
-    /** Whether `path` is an ELF executable, the kind of program an Android app runs. */
-    private static boolean isAndroidProgram(String path) {
+    private static final int ENOENT = 2, ENOEXEC = 8, EACCES = 13;  // Linux's numbers
+    private static final int EM_X86_64 = 62;
+
+    /** The machine the ELF file at `path` is for (its header's e_machine), or the negated errno execve
+     *  gives for a file that is no ELF program: the shim's check_program (src/bionic/process.cpp). */
+    private static int elfMachine(String path) {
+        byte[] h = new byte[20];
         try (RandomAccessFile f = new RandomAccessFile(path, "r")) {
-            byte[] magic = new byte[4];
-            return f.read(magic) == 4 && magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
+            f.readFully(h);
+        } catch (EOFException e) {
+            return -ENOEXEC;
+        } catch (FileNotFoundException e) {
+            return new File(path).exists() ? -EACCES : -ENOENT;  // a directory, or a file that may not be read
         } catch (IOException | SecurityException e) {
-            return false;
+            return -EACCES;
         }
+        if (h[0] != 0x7f || h[1] != 'E' || h[2] != 'L' || h[3] != 'F') return -ENOEXEC;
+        return (h[18] & 0xff) | (h[19] & 0xff) << 8;
     }
 }

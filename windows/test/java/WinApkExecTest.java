@@ -33,7 +33,7 @@ public final class WinApkExecTest {
         String runtime = System.getProperty("winapk.runtime.exe");
         File elf = File.createTempFile("winapk-elf", ".bin");
         try (OutputStream o = new FileOutputStream(elf)) {
-            o.write(new byte[] {0x7f, 'E', 'L', 'F', 2, 1, 1, 0});
+            o.write(elfHeader(62));  // EM_X86_64
         }
         File text = File.createTempFile("winapk-text", ".txt");
         try (OutputStream o = new FileOutputStream(text)) {
@@ -67,7 +67,8 @@ public final class WinApkExecTest {
         }
         check("the native code's environment, the builder's changes over it", vars.equals(Arrays.asList(
                 "PATH=/system/bin", "SET_BY_NATIVE=with setenv", "SET_BY_BOTH=the builder's", "EMPTY=")), vars);
-        List<String> untouched = readBack(jdk.internal.util.WinApkExec.command(new String[] {elf.getPath()}, null, guest));
+        List<String> untouched =
+                readBack(jdk.internal.util.WinApkExec.command(new String[] {elf.getPath()}, null, guest));
         check("the same for a builder whose environment the app never asked for",
                 untouched.stream().filter("--env"::equals).count() == 4 && untouched.contains("SET_BY_BOTH=native's"),
                 untouched);
@@ -94,6 +95,42 @@ public final class WinApkExecTest {
         String[] plain = {text.getPath(), "x"};
         check("any other file as it is", jdk.internal.util.WinApkExec.command(plain.clone(), null)[0]
                 .equals(text.getPath()), null);
+        // Which file is a program: the shim's rule, with the exception a device's ProcessBuilder throws.
+        File arm = File.createTempFile("winapk-arm64", ".bin");
+        try (OutputStream w = new FileOutputStream(arm)) {
+            w.write(elfHeader(183));  // EM_AARCH64
+        }
+        check("an ELF program for another machine: ENOEXEC", refusal(arm.getPath()).equals("Cannot run program \""
+                + arm.getPath() + "\": error=8, Exec format error"), refusal(arm.getPath()));
+        arm.delete();
+        String root = System.getProperty("winapk.android.root");
+        while (root.endsWith("\\") || root.endsWith("/")) root = root.substring(0, root.length() - 1);
+        File tmp = new File(root + "\\data\\local\\tmp\\winapk-exec-dir");
+        new File(root + "\\data\\local\\tmp").mkdirs();
+        tmp.mkdir();
+        File script = new File(root + "\\data\\local\\tmp\\winapk-exec-script.sh");
+        try (OutputStream w = new FileOutputStream(script)) {
+            w.write("#!/system/bin/sh\necho hi\n".getBytes(StandardCharsets.UTF_8));
+        }
+        File program = new File(root + "\\data\\local\\tmp\\winapk-exec-program");
+        try (OutputStream w = new FileOutputStream(program)) {
+            w.write(elfHeader(62));
+        }
+        check("an Android path with no file: ENOENT", refusal("/data/local/tmp/winapk-exec-none")
+                .endsWith("\"/data/local/tmp/winapk-exec-none\": error=2, No such file or directory"),
+                refusal("/data/local/tmp/winapk-exec-none"));
+        check("an Android path to a script: ENOEXEC (no shell here)", refusal("/data/local/tmp/winapk-exec-script.sh")
+                .endsWith("error=8, Exec format error"), refusal("/data/local/tmp/winapk-exec-script.sh"));
+        check("an Android path to a directory: EACCES", refusal("/data/local/tmp/winapk-exec-dir")
+                .endsWith("error=13, Permission denied"), refusal("/data/local/tmp/winapk-exec-dir"));
+        List<String> mapped = readBack(jdk.internal.util.WinApkExec.command(
+                new String[] {"/data/local/tmp/winapk-exec-program", "x"}, null));
+        check("an Android path to a program: its host file, its argv as given", mapped.size() > 3
+                && mapped.subList(mapped.indexOf("--") + 1, mapped.size()).equals(Arrays.asList(program.getPath(),
+                        "/data/local/tmp/winapk-exec-program", "x")), mapped);
+        script.delete();
+        program.delete();
+        tmp.delete();
         String[] windows = {"cmd.exe", "/c", "echo"};
         check("a Windows program as it is", Arrays.equals(jdk.internal.util.WinApkExec.command(windows.clone(), null),
                 windows), null);
@@ -126,6 +163,26 @@ public final class WinApkExecTest {
 
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    /** The first 20 bytes of a 64-bit little-endian ELF executable for `machine` (e_machine, at 18). */
+    private static byte[] elfHeader(int machine) {
+        byte[] h = new byte[20];
+        System.arraycopy(new byte[] {0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, 0, h, 0, 8);
+        h[16] = 3;  // ET_DYN: a PIE
+        h[18] = (byte) machine;
+        h[19] = (byte) (machine >> 8);
+        return h;
+    }
+
+    /** The message of the exception starting `program` ends with, or "started". */
+    private static String refusal(String program) {
+        try {
+            jdk.internal.util.WinApkExec.command(new String[] {program}, null);
+            return "started";
+        } catch (java.io.IOException e) {
+            return e.getMessage();
+        }
     }
 
     /** The arguments of `cmd` as the process it starts reads them: the line ProcessImpl writes (an
